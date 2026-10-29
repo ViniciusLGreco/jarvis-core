@@ -3,8 +3,9 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
+import { configureHttpApp } from './../src/http-setup.js';
 
-describe('AppController (e2e)', () => {
+describe('Health API (e2e)', () => {
   let app: INestApplication<App>;
 
   beforeEach(async () => {
@@ -13,14 +14,22 @@ describe('AppController (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
+    configureHttpApp(app);
+
     await app.init();
   });
 
-  it('/ (GET)', () => {
-    return request(app.getHttpServer())
-      .get('/')
+  it('GET /api/v1/health should return 200 and status ok', async () => {
+    await request(app.getHttpServer())
+      .get('/api/v1/health')
       .expect(200)
-      .expect('Hello World!');
+      .expect({ status: 'ok' });
+  });
+
+  it('should not expose the health route without the version prefix', async () => {
+    await request(app.getHttpServer())
+      .get('/health')
+      .expect(404);
   });
 
   afterEach(async () => {
