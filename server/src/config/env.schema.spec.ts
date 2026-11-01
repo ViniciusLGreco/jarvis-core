@@ -1,8 +1,16 @@
 ﻿import { environmentSchema } from './env.schema.js';
 
+const validEnvironment = {
+  DATABASE_HOST: '127.0.0.1',
+  DATABASE_PORT: '5432',
+  DATABASE_NAME: 'jarvis_core',
+  DATABASE_USER: 'jarvis_app',
+  DATABASE_PASSWORD_FILE: '../secrets/jarvis_app_password.txt',
+};
+
 describe('environmentSchema', () => {
   it('should apply default values', () => {
-    const result = environmentSchema.parse({});
+    const result = environmentSchema.parse(validEnvironment);
 
     expect(result.NODE_ENV).toBe('development');
     expect(result.PORT).toBe(3000);
@@ -10,6 +18,7 @@ describe('environmentSchema', () => {
 
   it('should convert a valid port to a number', () => {
     const result = environmentSchema.parse({
+      ...validEnvironment,
       PORT: '4321',
     });
 
@@ -17,9 +26,17 @@ describe('environmentSchema', () => {
     expect(typeof result.PORT).toBe('number');
   });
 
+  it('should convert the database port to a number', () => {
+    const result = environmentSchema.parse(validEnvironment);
+
+    expect(result.DATABASE_PORT).toBe(5432);
+    expect(typeof result.DATABASE_PORT).toBe('number');
+  });
+
   it('should reject a port outside the valid range', () => {
     expect(() =>
       environmentSchema.parse({
+        ...validEnvironment,
         PORT: '70000',
       }),
     ).toThrow();
@@ -28,7 +45,16 @@ describe('environmentSchema', () => {
   it('should reject an unsupported environment', () => {
     expect(() =>
       environmentSchema.parse({
+        ...validEnvironment,
         NODE_ENV: 'staging',
+      }),
+    ).toThrow();
+  });
+
+  it('should reject missing database configuration', () => {
+    expect(() =>
+      environmentSchema.parse({
+        NODE_ENV: 'test',
       }),
     ).toThrow();
   });
