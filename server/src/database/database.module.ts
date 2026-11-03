@@ -18,38 +18,29 @@ import { isAbsolute, resolve } from 'node:path';
           ? passwordFile
           : resolve(process.cwd(), passwordFile);
 
-        const password = (
-          await readFile(passwordPath, 'utf8')
-        ).trim();
+        const password = (await readFile(passwordPath, 'utf8')).trim();
 
         if (!password) {
-          throw new Error(
-            'The database password file is empty.',
-          );
+          throw new Error('The database password file is empty.');
         }
 
         return {
           type: 'postgres' as const,
 
-          host: configService.getOrThrow<string>(
-            'DATABASE_HOST',
-          ),
+          host: configService.getOrThrow<string>('DATABASE_HOST'),
 
-          port: configService.getOrThrow<number>(
-            'DATABASE_PORT',
-          ),
+          port: configService.getOrThrow<number>('DATABASE_PORT'),
 
-          username: configService.getOrThrow<string>(
-            'DATABASE_USER',
-          ),
+          username: configService.getOrThrow<string>('DATABASE_USER'),
 
           password,
 
-          database: configService.getOrThrow<string>(
-            'DATABASE_NAME',
-          ),
+          database: configService.getOrThrow<string>('DATABASE_NAME'),
 
           schema: 'app',
+
+          uuidExtension: 'pgcrypto',
+          installExtensions: false,
 
           autoLoadEntities: true,
 
@@ -69,8 +60,7 @@ import { isAbsolute, resolve } from 'node:path';
           },
 
           logging:
-            configService.get<string>('NODE_ENV') ===
-            'development'
+            configService.get<string>('NODE_ENV') === 'development'
               ? ['error', 'warn']
               : ['error'],
         };
