@@ -1,6 +1,8 @@
 import {
   createKnowledgeSourceSchema,
+  knowledgeSourceIdSchema,
   listKnowledgeSourcesQuerySchema,
+  updateKnowledgeSourceSchema,
 } from './knowledge.schemas.js';
 
 describe('createKnowledgeSourceSchema', () => {
@@ -150,6 +152,78 @@ describe('listKnowledgeSourcesQuerySchema', () => {
       page: '1',
       unexpected: 'value',
     });
+
+    expect(result.success).toBe(false);
+  });
+});
+describe('updateKnowledgeSourceSchema', () => {
+  it('should accept a partial update', () => {
+    const result = updateKnowledgeSourceSchema.safeParse({
+      title: 'Novo título',
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('should reject an empty update', () => {
+    const result = updateKnowledgeSourceSchema.safeParse({});
+
+    expect(result.success).toBe(false);
+  });
+
+  it('should allow clearing the source URL with null', () => {
+    const result = updateKnowledgeSourceSchema.safeParse({
+      sourceUrl: null,
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('should reject invalid URLs', () => {
+    const result = updateKnowledgeSourceSchema.safeParse({
+      sourceUrl: 'ftp://example.com',
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('should trim updated titles', () => {
+    const result = updateKnowledgeSourceSchema.parse({
+      title: '  Novo título  ',
+    });
+
+    expect(result.title).toBe('Novo título');
+  });
+
+  it('should reject unexpected properties', () => {
+    const result = updateKnowledgeSourceSchema.safeParse({
+      title: 'Novo título',
+      unexpectedField: true,
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('should reject content containing only whitespace', () => {
+    const result = updateKnowledgeSourceSchema.safeParse({
+      content: '   ',
+    });
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('knowledgeSourceIdSchema', () => {
+  it('should accept a valid UUID', () => {
+    const result = knowledgeSourceIdSchema.safeParse(
+      '0e791ac1-adc5-4bf4-853e-15d235d21d46',
+    );
+
+    expect(result.success).toBe(true);
+  });
+
+  it('should reject an invalid UUID', () => {
+    const result = knowledgeSourceIdSchema.safeParse('123-invalid-id');
 
     expect(result.success).toBe(false);
   });

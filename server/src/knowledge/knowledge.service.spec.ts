@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,14 +8,10 @@ import { KnowledgeService } from './knowledge.service.js';
 
 import type {
   CreateKnowledgeSourceInput,
+  KnowledgeSourceId,
   ListKnowledgeSourcesQuery,
+  UpdateKnowledgeSourceInput,
 } from './knowledge.schemas.js';
-
-type KnowledgeRepositoryMock = {
-  create: ReturnType<typeof vi.fn>;
-  save: ReturnType<typeof vi.fn>;
-  findAndCount: ReturnType<typeof vi.fn>;
-};
 
 function makeKnowledgeSource(
   overrides: Partial<KnowledgeSource> = {},
@@ -38,13 +35,46 @@ function makeKnowledgeSource(
 
 describe('KnowledgeService', () => {
   let service: KnowledgeService;
-  let repository: KnowledgeRepositoryMock;
+
+  let repository: {
+    create: ReturnType<typeof vi.fn>;
+    save: ReturnType<typeof vi.fn>;
+    findAndCount: ReturnType<typeof vi.fn>;
+    findOneBy: ReturnType<typeof vi.fn>;
+    softDelete: ReturnType<typeof vi.fn>;
+    manager: {
+      transaction: ReturnType<typeof vi.fn>;
+    };
+  };
+
+  let transactionalRepository: {
+    findOne: ReturnType<typeof vi.fn>;
+    save: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(async () => {
+    transactionalRepository = {
+      findOne: vi.fn(),
+      save: vi.fn(),
+    };
+
+    const transactionManager = {
+      getRepository: vi.fn(() => transactionalRepository),
+    };
+
     repository = {
       create: vi.fn(),
       save: vi.fn(),
       findAndCount: vi.fn(),
+      findOneBy: vi.fn(),
+      softDelete: vi.fn(),
+      manager: {
+        transaction: vi.fn(
+          async (
+            callback: (manager: typeof transactionManager) => Promise<unknown>,
+          ) => callback(transactionManager),
+        ),
+      },
     };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -105,9 +135,8 @@ describe('KnowledgeService', () => {
     });
 
     it('should propagate repository errors during save', async () => {
-      const source = makeKnowledgeSource();
+      repository.create.mockReturnValue(makeKnowledgeSource());
 
-      repository.create.mockReturnValue(source);
       repository.save.mockRejectedValue(new Error('Database unavailable'));
 
       await expect(service.create(input)).rejects.toThrow(
@@ -148,6 +177,7 @@ describe('KnowledgeService', () => {
       });
 
       expect(result.items).toHaveLength(1);
+
       expect(result.items[0]).toEqual({
         id: source.id,
         title: source.title,
@@ -186,6 +216,114 @@ describe('KnowledgeService', () => {
 
       await expect(service.findAll(query)).rejects.toThrow(
         'Database unavailable',
+      );
+    });
+  });
+
+  describe('findOne', () => {
+    const id: KnowledgeSourceId = '0e791ac1-adc5-4bf4-853e-15d235d21d46';
+
+    it('should return an existing knowledge source', async () => {
+      const source = makeKnowledgeSource();
+
+      repository.findOneBy.mockResolvedValue(source);
+
+      const result = await service.findOne(id);
+
+      expect(repository.findOneBy).toHaveBeenCalledWith({ id });
+      expect(result).toBe(source);
+    });
+
+    it('should throw NotFoundException when the source does not exist', async () => {
+      repository.findOneBy.mockResolvedValue(null);
+
+      await expect(service.findOne(id)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('update', () => {
+    const id: KnowledgeSourceId = '0e791ac1-adc5-4bf4-853e-15d235d21d46';
+
+    it('should update a source inside a transaction', async () => {
+      const source = makeKnowledgeSource();
+
+      const input: UpdateKnowledgeSourceInput = {
+        title: 'Título atualizado',
+        metadata: { origin: 'updated-test' },
+      };
+
+      transactionalRepository.findOne.mockResolvedValue(source);
+      transactionalRepository.save.mockImplementation(async (entity) => entity);
+
+      const result = await service.update(id, input);
+
+      expect(repository.manager.transaction).toHaveBeenCalledOnce();
+
+      expect(transactionalRepository.findOne).toHaveBeenCalledWith({
+        where: {
+          id,
+          deletedAt: expect.anything(),
+        },
+        lock: {
+          mode: 'pessimistic_write',
+        },
+      });
+
+      expect(source.title).toBe('Título atualizado');
+      expect(source.metadata).toEqual({
+        origin: 'updated-test',
+      });
+
+      expect(transactionalRepository.save).toHaveBeenCalledWith(source);
+      expect(result).toBe(source);
+    });
+
+    it('should throw NotFoundException when the source is inactive or missing', async () => {
+      transactionalRepository.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.update(id, { title: 'Novo título' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(transactionalRepository.save).not.toHaveBeenCalled();
+    });
+
+    it('should propagate transaction errors', async () => {
+      transactionalRepository.findOne.mockRejectedValue(
+        new Error('Database unavailable'),
+      );
+
+      await expect(
+        service.update(id, { title: 'Novo título' }),
+      ).rejects.toThrow('Database unavailable');
+    });
+  });
+
+  describe('remove', () => {
+    const id: KnowledgeSourceId = '0e791ac1-adc5-4bf4-853e-15d235d21d46';
+
+    it('should logically delete an existing source', async () => {
+      repository.softDelete.mockResolvedValue({
+        affected: 1,
+      });
+
+      await expect(service.remove(id)).resolves.toBeUndefined();
+
+      expect(repository.softDelete).toHaveBeenCalledWith({
+        id,
+        deletedAt: expect.anything(),
+      });
+    });
+
+    it('should throw NotFoundException when the source does not exist or is already deleted', async () => {
+      repository.softDelete.mockResolvedValue({
+        affected: 0,
+      });
+
+      await expect(service.remove(id)).rejects.toBeInstanceOf(
+        NotFoundException,
       );
     });
   });

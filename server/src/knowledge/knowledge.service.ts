@@ -1,11 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 
 import { KnowledgeSource } from './entities/knowledge-source.entity.js';
+
 import type {
   CreateKnowledgeSourceInput,
+  KnowledgeSourceId,
   ListKnowledgeSourcesQuery,
+  UpdateKnowledgeSourceInput,
 } from './knowledge.schemas.js';
 
 export type KnowledgeSourceListItem = Pick<
@@ -81,5 +84,52 @@ export class KnowledgeService {
         totalPages: Math.ceil(total / query.limit),
       },
     };
+  }
+
+  async findOne(id: KnowledgeSourceId): Promise<KnowledgeSource> {
+    const source = await this.repository.findOneBy({ id });
+
+    if (!source) {
+      throw new NotFoundException(`Knowledge source "${id}" not found.`);
+    }
+
+    return source;
+  }
+
+  async update(
+    id: KnowledgeSourceId,
+    input: UpdateKnowledgeSourceInput,
+  ): Promise<KnowledgeSource> {
+    return this.repository.manager.transaction(async (manager) => {
+      const transactionalRepository = manager.getRepository(KnowledgeSource);
+
+      const source = await transactionalRepository.findOne({
+        where: {
+          id,
+          deletedAt: IsNull(),
+        },
+        lock: {
+          mode: 'pessimistic_write',
+        },
+      });
+
+      if (!source) {
+        throw new NotFoundException(`Knowledge source "${id}" not found.`);
+      }
+
+      Object.assign(source, input);
+
+      return transactionalRepository.save(source);
+    });
+  }
+  async remove(id: KnowledgeSourceId): Promise<void> {
+    const result = await this.repository.softDelete({
+      id,
+      deletedAt: IsNull(),
+    });
+
+    if (!result.affected) {
+      throw new NotFoundException(`Knowledge source "${id}" not found.`);
+    }
   }
 }
