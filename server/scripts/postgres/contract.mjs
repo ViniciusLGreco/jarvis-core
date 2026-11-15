@@ -121,3 +121,56 @@ export function parseWorkerContext(input) {
   if (!result.success) throw new Error('E2E_CONTEXT_INVALID');
   return result.data;
 }
+
+// Physical resources exist before a cluster/broker can be attested. This is
+// intentionally NOT a worker context and cannot authorize application startup.
+export const resourceIdentitySchema = z.strictObject({
+  ...identityShape,
+  containerId: hash,
+  volume: z.string(),
+  network: z.strictObject({ id: hash, name: z.string() }),
+  imageId: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+}).superRefine((value, context) => {
+  identityBinding(value, context);
+  if (value.volume !== `${value.project}_provision_data` || value.network.name !== `${value.project}_default`) {
+    context.addIssue({ code: 'custom', message: 'Invalid resource binding.' });
+  }
+});
+
+export const executionOptionsSchema = z.strictObject({
+  authorizeExecution: z.literal(true),
+  port: port.default(55433),
+  timeoutSeconds: z.number().int().min(60).max(1800).default(600),
+  cleanupOnSuccess: z.boolean().default(false),
+});
+
+export const attestationRequestSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  operation: z.literal('attest-session'),
+  runId,
+  contextDigest: hash,
+  challenge: hash,
+  issuedAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative(),
+  pid: z.number().int().positive(),
+  applicationName: z.string().regex(/^je2e-[a-f0-9]{8}-[a-f0-9]{32}$/),
+}).superRefine((value, context) => {
+  if (value.expiresAt <= value.issuedAt || value.expiresAt - value.issuedAt > 5000 ||
+      !value.applicationName.startsWith(`je2e-${value.runId.slice(0, 8)}-`)) {
+    context.addIssue({ code: 'custom', message: 'Invalid request binding.' });
+  }
+});
+
+export const manifestSchema = z.strictObject({
+  ...identityShape,
+  phase: z.enum(['authorized', 'preconditions', 'reserved', 'private', 'compiled', 'configured', 'created', 'identified', 'started', 'ready', 'cluster', 'verified', 'migrated', 'broker', 'published', 'testing', 'closed', 'logs', 'succeeded', 'failed', 'preserved', 'cleaned']),
+  cleanupAuthorized: z.boolean(),
+  identityFailed: z.boolean(),
+  outcome: z.enum(['pending', 'passed', 'failed']),
+  resources: z.strictObject({
+    containerId: hash.optional(), volume: z.string().optional(), networkId: hash.optional(),
+    uncertain: z.boolean().optional(),
+  }),
+  remaining: z.array(z.enum(['container', 'volume', 'network', 'directory', 'lock', 'artifacts'])),
+  error: z.enum(['PRECONDITION_FAILED', 'PORT_RESERVED', 'PORT_OCCUPIED', 'DIRECTORY_EXISTS', 'ACL_FAILED', 'PATH_REJECTED', 'PATH_REPARSE_POINT', 'CREDENTIAL_INVALID', 'COMPOSE_REJECTED', 'IDENTITY_MISMATCH', 'CLUSTER_MISMATCH', 'AUTHENTICATION_FAILED', 'PROVISIONING_FAILED', 'MIGRATION_FAILED', 'ATTESTATION_FAILED', 'SESSION_MISMATCH', 'VITEST_FAILED', 'INTEGRATION_PENDING', 'CANCELLED', 'TIMEOUT', 'CLEANUP_FAILED', 'PROCESS_FAILED', 'LOG_SECRET_DETECTED', 'ISOLATION_FAILED']).nullable(),
+}).superRefine(identityBinding);

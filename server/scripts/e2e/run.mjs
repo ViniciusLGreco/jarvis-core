@@ -1,28 +1,170 @@
-// Deliberately closed in 3.11.3. No Docker, SQL, filesystem or runner imports.
-// No argument or environment variable enables execution in this increment.
+// Public CLI stays closed in 4A. Imports declare functions and contracts only;
+// no argument or environment variable enables native execution in this increment.
 import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { executionOptionsSchema, manifestSchema, resourceIdentitySchema, workerContextSchema } from '../postgres/contract.mjs';
+import { IsolationFailure, assertCluster, assertVerificationRows, ensure, newRun } from '../postgres/isolation.mjs';
 
-const unavailable = 'E2E_ORCHESTRATOR_NOT_OPERATIONAL: orquestrador ainda nao operacional (Etapa 3.11.4).';
+const unavailable = 'E2E_ORCHESTRATOR_NOT_OPERATIONAL: integracao das factories e testes ainda pendente; nenhuma infraestrutura sera iniciada.';
 
-try {
-  const { values } = parseArgs({
-    options: {
-      help: { type: 'boolean' },
-      'authorize-execution': { type: 'boolean' },
-      port: { type: 'string' },
-      'timeout-seconds': { type: 'string' },
-      'cleanup-on-success': { type: 'boolean' },
-    },
-    strict: true,
-    allowPositionals: false,
+function parseArguments(args) {
+  const { values } = parseArgs({ args, options: {
+    help: { type: 'boolean' }, 'authorize-execution': { type: 'boolean' },
+    port: { type: 'string' }, 'timeout-seconds': { type: 'string' }, 'cleanup-on-success': { type: 'boolean' },
+  }, strict: true, allowPositionals: false });
+  if (values.help) return { help: true };
+  const parsed = executionOptionsSchema.safeParse({
+    authorizeExecution: values['authorize-execution'] === true,
+    port: values.port === undefined ? 55433 : Number(values.port),
+    timeoutSeconds: values['timeout-seconds'] === undefined ? 600 : Number(values['timeout-seconds']),
+    cleanupOnSuccess: values['cleanup-on-success'] === true,
   });
-  const port = values.port === undefined ? 55433 : Number(values.port);
-  const timeout = values['timeout-seconds'] === undefined ? 600 : Number(values['timeout-seconds']);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 5432 ||
-      !Number.isInteger(timeout) || timeout < 60 || timeout > 1800) {
-    throw new Error();
+  if (!parsed.success) throw new IsolationFailure('PRECONDITION_FAILED');
+  return parsed.data;
+}
+
+export function parseExecutionArguments(args) {
+  try { return parseArguments(args); }
+  catch { throw new IsolationFailure('PRECONDITION_FAILED'); }
+}
+
+export function installCancellationHandlers(target = process) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(new IsolationFailure('CANCELLED'));
+  target.on('SIGINT', cancel); target.on('SIGTERM', cancel);
+  return { signal: controller.signal, dispose() { target.removeListener('SIGINT', cancel); target.removeListener('SIGTERM', cancel); } };
+}
+
+const order = ['authorized', 'preconditions', 'reserved', 'private', 'compiled', 'configured', 'created', 'identified', 'started', 'ready', 'cluster', 'verified', 'migrated', 'broker', 'published', 'testing', 'logs', 'closed', 'succeeded'];
+const errorCodes = new Set(['PRECONDITION_FAILED', 'PORT_RESERVED', 'PORT_OCCUPIED', 'DIRECTORY_EXISTS', 'ACL_FAILED', 'PATH_REJECTED', 'PATH_REPARSE_POINT', 'CREDENTIAL_INVALID', 'COMPOSE_REJECTED', 'IDENTITY_MISMATCH', 'CLUSTER_MISMATCH', 'AUTHENTICATION_FAILED', 'PROVISIONING_FAILED', 'MIGRATION_FAILED', 'ATTESTATION_FAILED', 'SESSION_MISMATCH', 'VITEST_FAILED', 'INTEGRATION_PENDING', 'CANCELLED', 'TIMEOUT', 'CLEANUP_FAILED', 'PROCESS_FAILED', 'LOG_SECRET_DETECTED']);
+
+/** Full lifecycle core. Effects are explicit, testable adapters; no ambient
+ * configuration or fallback. Native assembly stays disabled until integration.
+ * An adapter must await recordResource as soon as each resource is discovered,
+ * including after a partially failed create, and honor signal before mutations.
+ */
+export async function orchestrateE2e(input, effects, { signal, now = Date.now, identify = newRun } = {}) {
+  const parsedOptions = executionOptionsSchema.safeParse(input);
+  if (!parsedOptions.success) throw new IsolationFailure('PRECONDITION_FAILED');
+  const options = parsedOptions.data;
+  const run = identify(options.port);
+  const manifest = manifestSchema.parse({ ...run, phase: 'authorized', cleanupAuthorized: options.cleanupOnSuccess,
+    identityFailed: false, outcome: 'pending', resources: {}, remaining: [], error: null });
+  const deadline = now() + options.timeoutSeconds * 1000;
+  const abort = new AbortController();
+  const cancel = () => abort.abort(new IsolationFailure('CANCELLED'));
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
+  let privateReady = false, resources, clusterId, worker, closed = false, closeAttempted = false;
+  const close = async () => {
+    closeAttempted = true;
+    let timer;
+    try {
+      await Promise.race([effects.close(), new Promise((_, fail) => { timer = setTimeout(() => fail(new IsolationFailure('CLEANUP_FAILED')), 20000); })]);
+      closed = true;
+    } finally { clearTimeout(timer); }
+  };
+  const persist = async () => { if (privateReady) await effects.persist(manifestSchema.parse(manifest)); };
+  const recordResource = async (kind, value) => {
+    ensure(['containerId', 'networkId', 'volume'].includes(kind), 'IDENTITY_MISMATCH');
+    ensure(kind === 'volume' ? value === `${run.project}_provision_data` : /^[a-f0-9]{64}$/.test(value), 'IDENTITY_MISMATCH');
+    ensure(!manifest.resources[kind] || manifest.resources[kind] === value, 'IDENTITY_MISMATCH');
+    manifest.resources[kind] = value;
+    await persist();
+  };
+  async function phase(name, action, limit = 60000) {
+    ensure(!manifest.identityFailed && order.indexOf(name) === order.indexOf(manifest.phase) + 1, 'IDENTITY_MISMATCH');
+    if (abort.signal.aborted) throw new IsolationFailure('CANCELLED');
+    const timeout = Math.min(limit, deadline - now());
+    ensure(timeout > 0, 'TIMEOUT');
+    let timer, cancelPhase;
+    const expired = new Promise((_, fail) => { timer = setTimeout(() => { fail(new IsolationFailure('TIMEOUT')); abort.abort(new IsolationFailure('TIMEOUT')); }, timeout); });
+    const cancelled = new Promise((_, fail) => {
+      cancelPhase = () => fail(abort.signal.reason instanceof IsolationFailure ? abort.signal.reason : new IsolationFailure('CANCELLED'));
+      abort.signal.addEventListener('abort', cancelPhase, { once: true });
+    });
+    try {
+      const result = await Promise.race([Promise.resolve().then(() => action({ signal: abort.signal, recordResource, deadline })), expired, cancelled]);
+      manifest.phase = name; await persist(); return result;
+    } finally { clearTimeout(timer); abort.signal.removeEventListener('abort', cancelPhase); }
   }
-  if (values.help) {
+  try {
+    await phase('preconditions', (control) => effects.preconditions(run, control));
+    manifest.remaining = ['lock'];
+    await phase('reserved', (control) => effects.reserve(run, control));
+    manifest.remaining.push('directory');
+    await phase('private', async (control) => { await effects.private(run, control); privateReady = true; });
+    manifest.remaining.push('artifacts');
+    await phase('compiled', (control) => effects.compile(run, control), 120000);
+    await phase('configured', (control) => effects.configure(run, control));
+    manifest.resources.uncertain = true;
+    manifest.remaining.unshift('container', 'volume', 'network');
+    resources = await phase('created', async (control) => {
+      const result = resourceIdentitySchema.parse(await effects.create(run, control));
+      ensure(result.runId === run.runId && result.project === run.project && result.port === run.port, 'IDENTITY_MISMATCH');
+      await recordResource('containerId', result.containerId); await recordResource('volume', result.volume); await recordResource('networkId', result.network.id);
+      manifest.resources.uncertain = false;
+      return result;
+    });
+    await phase('identified', (control) => effects.identity(resources, false, control));
+    await phase('started', (control) => effects.start(resources, control));
+    await phase('ready', (control) => effects.ready(resources, control), 120000);
+    clusterId = await phase('cluster', async (control) => {
+      await effects.identity(resources, true, control);
+      const ids = await effects.authenticate(resources, control);
+      ensure(/^[1-9][0-9]{0,19}$/.test(ids.socketId), 'CLUSTER_MISMATCH');
+      assertCluster(ids.socketId, ids.socketId, ids.tcpId);
+      return ids.socketId;
+    });
+    await phase('verified', async (control) => assertVerificationRows(await effects.verify(resources, control)));
+    await phase('migrated', async (control) => {
+      await effects.identity(resources, true, control);
+      const ids = await effects.cluster(resources, control); assertCluster(clusterId, ids.socketId, ids.tcpId);
+      await effects.migrate(resources, control);
+    }, 120000);
+    worker = await phase('broker', async (control) => {
+      const context = workerContextSchema.parse(await effects.broker(resources, clusterId, control));
+      ensure(context.containerId === resources.containerId && context.runId === run.runId && context.systemIdentifier === clusterId, 'IDENTITY_MISMATCH');
+      return context;
+    });
+    await phase('published', (control) => effects.publish(worker, control));
+    await phase('testing', async (control) => {
+      const result = await effects.vitest(worker, control);
+      ensure(result?.passed === 15 && result.failed === 0 && result.skipped === 0 && result.errors === 0, 'VITEST_FAILED');
+    }, 180000);
+    await phase('logs', async (control) => { await effects.identity(resources, true, control); await effects.logs(resources, control); });
+    await phase('closed', close);
+    await phase('succeeded', async () => {});
+    manifest.outcome = 'passed'; await persist();
+    if (options.cleanupOnSuccess) {
+      const cleanup = await effects.cleanup(manifest, resources);
+      const cleanupManifest = manifestSchema.safeParse(cleanup?.manifest);
+      ensure(cleanupManifest.success && cleanupManifest.data.runId === run.runId && cleanupManifest.data.project === run.project, 'CLEANUP_FAILED');
+      manifest.remaining = cleanupManifest.data.remaining;
+      if (cleanupManifest.data.identityFailed) throw new IsolationFailure('IDENTITY_MISMATCH');
+      ensure(cleanup.code === 0 && manifest.remaining.length === 0, 'CLEANUP_FAILED');
+      manifest.phase = 'cleaned'; manifest.remaining = [];
+      // Directory has been removed; never recreate it to write a final status.
+    } else { manifest.phase = 'preserved'; await persist(); }
+  } catch (error) {
+    const code = error instanceof IsolationFailure && errorCodes.has(error.code) ? error.code : 'ISOLATION_FAILED';
+    manifest.identityFailed = ['IDENTITY_MISMATCH', 'CLUSTER_MISMATCH', 'SESSION_MISMATCH'].includes(code);
+    if (['TIMEOUT', 'CANCELLED'].includes(code)) manifest.resources.uncertain = true;
+    manifest.phase = 'failed'; manifest.outcome = 'failed'; manifest.error = code;
+    if (!closed && !closeAttempted) {
+      try { await close(); } catch { manifest.resources.uncertain = true; }
+    }
+    try { await persist(); } catch { /* No unsafe fallback path for a manifest. */ }
+  } finally { signal?.removeEventListener('abort', cancel); }
+  const code = manifest.outcome === 'passed' ? 0 : ({ CANCELLED: 130, TIMEOUT: 4, IDENTITY_MISMATCH: 3, CLUSTER_MISMATCH: 3, SESSION_MISMATCH: 3, CLEANUP_FAILED: 5 }[manifest.error] ?? 1);
+  return { code, manifest: manifestSchema.parse(manifest) };
+}
+
+// Public entry point deliberately stays closed: unchanged factories and E2E
+// helpers cannot consume broker proofs yet. Never provision just to discover it.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) try {
+  const values = parseExecutionArguments(process.argv.slice(2));
+  if ('help' in values) {
     console.log('E2E fechado. Opcoes reservadas: --authorize-execution --port --timeout-seconds --cleanup-on-success --help.');
     console.log(unavailable);
   } else {

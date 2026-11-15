@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import pg from 'pg';
 import { DataSource } from 'typeorm';
+import { stripPsqlMetaCommands } from './postgres/isolation.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const expectedImage = 'pgvector/pgvector:0.8.7-pg17-bookworm';
@@ -73,11 +74,7 @@ function canonical(value) {
     .toLowerCase();
 }
 const sha = (value) => createHash('sha256').update(value).digest('hex');
-const stripPsql = (sql) =>
-  sql
-    .split(/\r?\n/)
-    .filter((line) => !line.startsWith('\\'))
-    .join('\n');
+const stripPsql = stripPsqlMetaCommands;
 
 async function main() {
   outcomes.set('parametros', 'REPROVADO');

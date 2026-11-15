@@ -56,3 +56,40 @@ export const preparationContextSchema: z.ZodType<PreparationContext>;
 export const workerContextSchema: z.ZodType<WorkerContext>;
 export const bootstrapAttestationClaimsSchema: z.ZodType<BootstrapAttestationClaims>;
 export function parseWorkerContext(input: unknown): WorkerContext;
+
+export interface ResourceIdentity extends RunIdentifiers {
+  containerId: string;
+  volume: string;
+  network: { id: string; name: string };
+  imageId: string;
+}
+export interface ExecutionOptions {
+  authorizeExecution: true;
+  port: number;
+  timeoutSeconds: number;
+  cleanupOnSuccess: boolean;
+}
+export interface AttestationRequest {
+  schemaVersion: 1;
+  operation: 'attest-session';
+  runId: string;
+  contextDigest: string;
+  challenge: string;
+  issuedAt: number;
+  expiresAt: number;
+  pid: number;
+  applicationName: string;
+}
+export interface Manifest extends RunIdentifiers {
+  phase: string;
+  cleanupAuthorized: boolean;
+  identityFailed: boolean;
+  outcome: 'pending' | 'passed' | 'failed';
+  resources: { containerId?: string; volume?: string; networkId?: string; uncertain?: boolean };
+  remaining: string[];
+  error: string | null;
+}
+export const resourceIdentitySchema: z.ZodType<ResourceIdentity>;
+export const executionOptionsSchema: z.ZodType<ExecutionOptions>;
+export const attestationRequestSchema: z.ZodType<AttestationRequest>;
+export const manifestSchema: z.ZodType<Manifest>;
