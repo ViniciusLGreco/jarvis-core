@@ -4,7 +4,7 @@ import { AppModule } from './app.module.js';
 import { configureHttpApp } from './http-setup.js';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule.forRuntime());
   const configService = app.get(ConfigService);
 
   configureHttpApp(app);

@@ -1,23 +1,49 @@
-import { Module } from '@nestjs/common';
+import { Inject, Module, Optional, type DynamicModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { environmentSchema } from './config/env.schema.js';
+import {
+  assertE2eBootstrapAuthorization,
+  createE2eConfigOptions,
+  createRuntimeConfigOptions,
+  parseE2eApplicationConfig,
+} from './config/application-config.js';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { KnowledgeModule } from './knowledge/knowledge.module.js';
 
-@Module({
-  imports: [
-    ConfigModule.forRoot({
-      isGlobal: true,
-      envFilePath: '.env',
-      validate: (config) => environmentSchema.parse(config),
-    }),
+const bootstrapMode = Symbol('application-bootstrap-mode');
 
-    DatabaseModule,
+// Importing this declaration performs no configuration or connection setup.
+@Module({})
+export class AppModule {
+  constructor(@Optional() @Inject(bootstrapMode) mode?: 'runtime' | 'e2e') {
+    if (!mode) throw new Error('APPLICATION_COMPOSITION_REQUIRED');
+  }
 
-    HealthModule,
+  static forRuntime(): DynamicModule {
+    return {
+      module: AppModule,
+      providers: [{ provide: bootstrapMode, useValue: 'runtime' }],
+      imports: [
+        ConfigModule.forRoot(createRuntimeConfigOptions()),
+        DatabaseModule.forRuntime(),
+        HealthModule,
+        KnowledgeModule,
+      ],
+    };
+  }
 
-    KnowledgeModule,
-  ],
-})
-export class AppModule {}
+  static forE2e(input: unknown, authorization?: unknown): DynamicModule {
+    const config = parseE2eApplicationConfig(input);
+    assertE2eBootstrapAuthorization(authorization);
+    return {
+      module: AppModule,
+      providers: [{ provide: bootstrapMode, useValue: 'e2e' }],
+      imports: [
+        ConfigModule.forRoot(createE2eConfigOptions(config)),
+        DatabaseModule.forE2e(config, authorization),
+        HealthModule,
+        KnowledgeModule,
+      ],
+    };
+  }
+}
