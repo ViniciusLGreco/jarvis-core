@@ -13,7 +13,13 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | `DatabaseModule` | Conexão TypeORM; leitura da senha por arquivo |
 | `HealthModule` | Resposta estática de saúde |
 | `KnowledgeModule` | Controller HTTP, serviço e repositório de fontes |
-| `database/data-source.ts` | Configuração independente do migrador |
+| `database/migration-options.ts` | Fábrica de opções explícitas, sem carregar ambiente, ler credenciais ou conectar |
+| `database/data-source.ts` | Adaptador CLI independente; carrega ambiente e senha, delegando opções à fábrica |
+| `compose.provision.yaml` | Serviço PostgreSQL exclusivo para instalações novas, com parâmetros obrigatórios |
+| `infra/postgres/init/10-provision.sh` e `sql/provision.sql` | Preparação dos segredos e bootstrap transacional de papéis, schema, extensão e permissões |
+| `infra/postgres/sql/verify.sql` | Verificação por catálogos em transação somente de leitura; não corrige desvios |
+| `scripts/Test-PostgresProvisioning.ps1` | Orquestra instância descartável e verifica configuração e identidade Docker |
+| `server/scripts/validate-postgres-provisioning.mjs` | Confirma identidade por Docker e TCP antes das escritas; valida migrações, permissões e persistência |
 
 Fluxo atual: HTTP → validação Zod → controller → serviço → repositório TypeORM → PostgreSQL. O frontend ainda não chama a API; não tem persistência de mensagens nem IA. Componente e estilos do template permanecem no repositório.
 
@@ -42,7 +48,7 @@ PATCH rejeita objeto vazio e permite limpar URL com `null`. Etiquetas e metadado
 
 ## Banco e migrações
 
-Banco principal `jarvis_core`, schema `app`. PostgreSQL 17, extensão `vector` e papéis foram validados manualmente pelo responsável; não houve nova inspeção do banco nesta etapa.
+Banco de negócio `jarvis_core`, schema `app`. A instalação principal foi preparada manualmente pelo responsável. O fluxo novo foi validado em outra instância PostgreSQL 17.11, sem reprovisionar ou reconciliar a principal.
 
 | Papel | Responsabilidade |
 | --- | --- |
@@ -54,7 +60,15 @@ A única migração, `1793661623318-CreateKnowledgeSources.ts`, cria tabela, con
 
 Runtime e migrador mantêm `synchronize: false` e `migrationsRun: false`. O runtime também desabilita instalação automática de extensões. O migrador exige `jarvis_migrator`, carrega `.env.migrations` e usa migrações compiladas em `dist/database/migrations/`.
 
-A criação de papéis, schema, extensões e concessões iniciais ainda não é reproduzível por scripts versionados; a migração pressupõe essa preparação.
+Para instalações novas, o bootstrap cria `app` com proprietário `jarvis_migrator`, instala `vector` em `public` como `jarvis_admin` e concede somente CONNECT/USAGE à aplicação antes das migrações. Revoga acessos de `PUBLIC` ao banco e aos schemas envolvidos e o EXECUTE padrão de funções futuras do migrador. Não concede acesso automático a tabelas futuras. O `search_path` por papel e banco é `app, public`, mantendo `pg_catalog` implícito e `app` como destino de DDL não qualificado.
+
+`compose.yaml` preserva a instalação existente e não executa esse bootstrap. `compose.provision.yaml` é independente, exige projeto, porta e caminhos de segredos explícitos e usa recursos com namespace do projeto. Os dois arquivos não devem ser combinados para provisionar a mesma instalação.
+
+Os scripts em `/docker-entrypoint-initdb.d` só são processados ao inicializar dados vazios. Reiniciar não reaplica o bootstrap nem retoma falha parcial; não há reconciliação ou rotação automática de senhas. Migrações continuam independentes da API e concedem permissões por objeto.
+
+Na validação descartável, o PowerShell cria credenciais e diretório com ACL restrita, confere rótulos, imagem, volumes, rede, mounts e porta, e registra evidências. O Node reconfirma esses metadados e compara o identificador do cluster obtido pelo socket do container com aquele recebido por TCP antes de inicializar as operações de migração ou escrita. A fábrica permite usar configuração explícita sem importar o datasource CLI que carrega `.env.migrations`.
+
+O procedimento central, incluindo as diferenças para uma instalação existente, está em [PROVISIONING.md](PROVISIONING.md). O verificador de catálogos não substitui autenticação real, migrações ou testes de persistência. O isolamento dos E2E da aplicação ainda pertence à Etapa 3.11.
 
 ## Arquitetura futura
 

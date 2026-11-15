@@ -2,16 +2,30 @@
 
 ## Proteções atuais
 
-- Papéis separados: `jarvis_admin`, `jarvis_migrator` e `jarvis_app`, confirmados pelo responsável.
+- Papéis separados: `jarvis_admin`, `jarvis_migrator` e `jarvis_app`, confirmados pelo responsável no ambiente principal e testados na instância nova descartável.
 - A migração concede SELECT, INSERT e UPDATE à aplicação, sem DELETE físico; o responsável confirmou essa restrição no banco existente.
 - Exclusão lógica e filtragem de registros excluídos nas consultas comuns do ORM.
 - `synchronize` e `migrationsRun` desabilitados; a API não instala extensões automaticamente.
 - Senhas lidas de arquivos; Compose usa referência de segredo, sem senha literal na configuração examinada.
 - `.gitignore` contempla ambiente, segredos e chaves. Isso não substitui controle de acesso nem comprova ausência de exposição histórica.
-- PostgreSQL publicado somente em `127.0.0.1:5432` no Compose.
+- PostgreSQL do Compose existente publicado somente em `127.0.0.1:5432`. O Compose de provisionamento exige outra porta local explícita e rejeita 5432.
 - Zod valida entradas e rejeita campos desconhecidos; repositórios TypeORM usam parâmetros nas operações de negócio.
 
-Permissões efetivas e segredos não foram consultados nesta etapa. A configuração de runtime aceita usuário configurável e não impede por si só o uso indevido de administrador.
+Na validação real da Etapa 3.10, permissões efetivas foram testadas apenas no cluster descartável. O banco principal não foi reprovisionado ou reconciliado, e não recebeu automaticamente as novas políticas. Suas credenciais não foram lidas. A configuração de runtime aceita usuário configurável e não impede por si só o uso indevido de administrador.
+
+## Controles do provisionamento novo
+
+`jarvis_admin` é proprietário do banco, do schema `public` e da extensão `vector`; `jarvis_migrator` possui `app` e os objetos que cria nas migrações. `jarvis_app` recebe CONNECT e USAGE, sem CREATE no banco/schemas nem TEMPORARY. Migrador e aplicação são LOGIN, sem superusuário, criação de bancos/papéis, replicação, bypass de RLS ou associações privilegiadas.
+
+O bootstrap revoga privilégios de `PUBLIC` no banco e nos schemas envolvidos. Funções futuras do migrador não concedem EXECUTE a `PUBLIC` por padrão. Não há grants automáticos para tabelas futuras; cada migração concede explicitamente o acesso necessário. A migração atual preserva a exclusão lógica e não concede DELETE físico à aplicação.
+
+Conexões TCP exigem SCRAM-SHA-256. A autenticação local por socket é `trust`, usada pelo bootstrap e por operações administrativas dentro do container: quem obtiver acesso adequado ao container pode contornar a senha pelo socket. Não é uma proteção contra administradores do host/Docker nem uma configuração suficiente, isoladamente, para implantação remota.
+
+Os segredos entram por arquivos. O wrapper restringe o diretório dos mounts de entrada e copia os valores para `tmpfs` com diretório 0700 e arquivos 0600 pertencentes a `postgres`. O entrypoint oficial manipula a senha administrativa internamente; acesso administrativo ao host, daemon e processos continua sendo fronteira de confiança. Arquivos locais precisam de ACL apropriada; secrets do Compose não cifram o arquivo de origem.
+
+O orquestrador usa projeto, volume, rede e credenciais exclusivos; seu diretório temporário tem ACL restrita ao usuário e SYSTEM. O Node reconfirma recursos e identificador do cluster por Docker/socket e TCP antes de escritas. A evidência é uma defesa contra destino incorreto, não contra um administrador hostil do Docker. Recursos são preservados em falha; a limpeza exige autorização própria e não existe como ação automática do orquestrador.
+
+O SQL limita logging na sessão sensível, e os validadores suprimem erros brutos e configurações dos drivers. A execução observada não encontrou correspondências das credenciais descartáveis, Base64 ou hexadecimal nos logs disponíveis, antes e depois do reinício. Isso não garante confidencialidade absoluta, não cobre todas as transformações possíveis e não resolve os riscos de logs da API.
 
 ## Lacunas
 
@@ -31,6 +45,8 @@ Não foi constatado vazamento ocorrido; o risco de logs decorre da configuraçã
 ## Segredos, retenção e recuperação
 
 Não acessar ou expor valores de credenciais sem autorização específica; nunca incluí-los em commits, relatórios ou exemplos. Revisar dados e destinos antes de habilitar observabilidade. Observe não está integrado no código examinado.
+
+Não há rotação automática: trocar arquivos de segredos não altera senhas de papéis existentes. A geração, os contratos de formato e os procedimentos autorizados estão em [PROVISIONING.md](PROVISIONING.md). Os limites 32 e 256 foram revisados estaticamente; a validação real usou 64 caracteres.
 
 Exclusão lógica mantém os dados fisicamente, não é backup e não garante recuperação operacional. Não há fluxo implementado de restauração ou expurgo. Política de retenção, acesso a excluídos e exclusão definitiva exigem decisão e autorização próprias.
 

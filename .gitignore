@@ -19,6 +19,7 @@ coverage/
 !**/.env.example
 !.env.migrations.example
 !**/.env.migrations.example
+!.env.provision.example
 .secrets/
 secrets/
 

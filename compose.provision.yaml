@@ -1,0 +1,64 @@
+# Somente instalações NOVAS. Não combinar com compose.yaml nem reutilizar seu volume.
+# Exige projeto, porta e três caminhos explícitos; não contém credenciais.
+# Os volumes/rede recebem o prefixo do projeto, sem nomes globais ou external.
+name: ${JARVIS_PROVISION_PROJECT:?Informe um projeto exclusivo de provisionamento}
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    restart: "no"
+    entrypoint: ["/bin/bash", "/docker-entrypoint-initdb.d/10-provision.sh", "--entrypoint"]
+    command: ["postgres", "-c", "password_encryption=scram-sha-256"]
+    environment:
+      JARVIS_PROVISION_PROJECT: ${JARVIS_PROVISION_PROJECT:?Informe o projeto exclusivo}
+      JARVIS_PROVISION_PORT: ${JARVIS_PROVISION_PORT:?Informe uma porta local exclusiva}
+      POSTGRES_DB: jarvis_core
+      POSTGRES_USER: jarvis_admin
+      POSTGRES_PASSWORD_FILE: /run/jarvis-secrets/admin
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --auth-local=trust --auth-host=scram-sha-256"
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:${JARVIS_PROVISION_PORT:?Informe uma porta exclusiva}:5432"
+    secrets:
+      - provision_admin
+      - provision_migrator
+      - provision_app
+    volumes:
+      - provision_data:/var/lib/postgresql/data
+      - type: bind
+        source: ./infra/postgres/init/10-provision.sh
+        target: /docker-entrypoint-initdb.d/10-provision.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infra/postgres/sql
+        target: /opt/jarvis-provision/sql
+        read_only: true
+        bind:
+          create_host_path: false
+    # O wrapper root cria cópias 0600 pertencentes a postgres, independentemente
+    # de uid/gid/mode de secrets por bind mount (Docker Desktop).
+    tmpfs:
+      - /run/jarvis-secrets:rw,noexec,nosuid,nodev,size=64k,mode=0700
+    shm_size: 128mb
+    stop_grace_period: 1m
+    healthcheck:
+      # Apenas disponibilidade TCP; NÃO comprova autenticação ou provisionamento.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "jarvis_admin", "-d", "jarvis_core"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  provision_data:
+
+secrets:
+  provision_admin:
+    file: ${JARVIS_PROVISION_ADMIN_FILE:?Informe o arquivo administrativo exclusivo}
+  provision_migrator:
+    file: ${JARVIS_PROVISION_MIGRATOR_FILE:?Informe o arquivo do migrador exclusivo}
+  provision_app:
+    file: ${JARVIS_PROVISION_APP_FILE:?Informe o arquivo da aplicação exclusivo}

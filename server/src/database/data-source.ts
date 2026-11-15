@@ -1,4 +1,4 @@
-﻿import 'reflect-metadata';
+import 'reflect-metadata';
 
 import { readFile } from 'node:fs/promises';
 import { loadEnvFile } from 'node:process';
@@ -6,6 +6,7 @@ import { isAbsolute, resolve } from 'node:path';
 
 import { z } from 'zod';
 import { DataSource } from 'typeorm';
+import { createMigrationOptions } from './migration-options.js';
 
 const migrationEnvironmentSchema = z.object({
   DATABASE_HOST: z.string().trim().min(1),
@@ -33,34 +34,19 @@ if (!password) {
   throw new Error('The migration database password file is empty.');
 }
 
-const dataSource = new DataSource({
-  type: 'postgres',
+const dataSource = new DataSource(
+  createMigrationOptions(
+    {
+      host: environment.DATABASE_HOST,
+      port: environment.DATABASE_PORT,
 
-  host: environment.DATABASE_HOST,
-  port: environment.DATABASE_PORT,
+      username: environment.MIGRATOR_DATABASE_USER,
+      password,
 
-  username: environment.MIGRATOR_DATABASE_USER,
-  password,
-
-  database: environment.DATABASE_NAME,
-  schema: 'app',
-
-  entities: [],
-
-  migrations: [resolve(process.cwd(), 'dist/database/migrations/*.js')],
-
-  migrationsTableName: 'typeorm_migrations',
-
-  synchronize: false,
-  migrationsRun: false,
-
-  logging: false,
-
-  extra: {
-    application_name: 'jarvis-migrator',
-    connectionTimeoutMillis: 5000,
-    idleTimeoutMillis: 30000,
-  },
-});
+      database: environment.DATABASE_NAME,
+    },
+    resolve(process.cwd(), 'dist'),
+  ),
+);
 
 export default dataSource;

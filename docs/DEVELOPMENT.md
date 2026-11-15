@@ -2,7 +2,7 @@
 
 ## Ambiente e preparação
 
-Use Windows/PowerShell, Git, Node.js/npm e Docker com Compose. Utilize `npm.cmd`, sem alterar políticas do PowerShell. Frontend e backend têm pacotes e lockfiles independentes; não há `engines` ou `packageManager` fixados. O diagnóstico observou Node 26.13.0, Vite 8.3.5 e TypeScript 6.0.3; isso não constitui política de versões.
+Use Windows/PowerShell, Git, Node.js/npm e Docker com Compose. Utilize `npm.cmd`; não altere políticas persistentes do PowerShell. A execução autorizada do validador foi feita com `RemoteSigned` limitado ao processo, conforme [PROVISIONING.md](PROVISIONING.md). Frontend e backend têm pacotes e lockfiles independentes; não há `engines` ou `packageManager` fixados. O diagnóstico observou Node 26.13.0, Vite 8.3.5 e TypeScript 6.0.3; isso não constitui política de versões.
 
 Quando autorizada a instalação, `npm.cmd ci` deve ser executado separadamente na raiz e em `server/`, usando os lockfiles. Nenhuma instalação foi executada na etapa documental.
 
@@ -14,11 +14,11 @@ O migrador carrega `.env.migrations` no diretório corrente e exige host, porta,
 
 Existem exemplos de ambiente versionados, não lidos nesta etapa. A configuração deve ser preparada pelo responsável, sem compartilhar valores de segredos. Não abrir arquivos de ambiente ou credenciais sem autorização específica.
 
-O Compose referencia um arquivo local de segredo e prepara PostgreSQL com usuário administrativo e volume. Não reproduz sozinho papéis de aplicação/migrador, schema `app`, extensão `vector` e concessões. Essas etapas foram realizadas manualmente no ambiente existente; não há script completo de provisionamento para executar. A Etapa 3.10 tratará dessa lacuna.
+`compose.yaml` permanece destinado à instalação existente e não reproduz sozinho o bootstrap completo. Para instalações novas, `compose.provision.yaml` e os scripts de `infra/postgres/` implementam esse fluxo, validado separadamente. Não combinar os arquivos nem apontar o bootstrap para o volume principal. [PROVISIONING.md](PROVISIONING.md) centraliza parâmetros, credenciais, instalação, verificação, reinício, falhas e limpeza autorizada.
 
 ## Inicialização e encerramento
 
-Com banco e segredos previamente preparados, use terminais separados:
+Para o ambiente existente, com banco e segredos previamente preparados, use terminais separados. Esses comandos não adotam o novo provisionamento:
 
 ```powershell
 # Na raiz: banco definido no Compose
@@ -73,14 +73,18 @@ Os scripts abaixo existem em `server/package.json`. São um inventário de capac
 
 | Comando | Efeito |
 | --- | --- |
-| `npm.cmd run db:migration:show` | Faz build e consulta migrações; escreve arquivos de build |
+| `npm.cmd run db:migration:show` | Faz build e consulta migrações; pode também criar o histórico TypeORM ausente, portanto não é somente leitura |
 | `npm.cmd run db:migration:run` | Faz build e aplica migrações pendentes, alterando o banco |
 | Script `db:migration:revert` (somente inventário; não executar como rotina) | Faz build e reverte a última migração; a reversão atual remove a tabela de conhecimentos e sua função |
 
 Papéis e schema precisam existir antes da migração atual. Não alterar migrações aplicadas, habilitar sincronização automática ou executar reversão destrutiva sem autorização específica.
+
+As opções comuns estão em `migration-options.ts`, sem I/O ou carregamento de ambiente. O datasource CLI continua lendo `.env.migrations`; o validador usa a fábrica diretamente com parâmetros explícitos. Para uma instalação nova manual, preparar configuração própria em checkout dedicado, sem sobrescrever ou reutilizar a configuração principal.
 
 Em uma futura reversão autorizada, o plano deve identificar o banco de destino, o impacto nos dados e a recuperação prevista antes de qualquer execução.
 
 ## Validação documental
 
 Use `git diff --check`, `git status --short` e `git diff --stat`. Revise também links, conteúdo e arquivos não rastreados, ausentes do diff normal. Não executar E2E ou migrações para validar Markdown.
+
+Os resultados já observados da Etapa 3.10 (47 unitários, build, lint e validação real descartável) estão em [PROJECT_STATUS.md](PROJECT_STATUS.md). Nenhum deles foi repetido na atualização documental 3.10.7; os E2E existentes não foram executados nessa etapa de provisionamento.

@@ -11,7 +11,7 @@ O registro distingue decisões observadas no código ou confirmadas pelo respons
 | TypeScript estrito e Zod | Verifica tipos e entradas externas | Novos contratos precisam de validação explícita |
 | Prefixo `/api/v1` | Explicita versão HTTP | Mudanças incompatíveis exigem decisão de evolução |
 | PostgreSQL 17, pgvector e TypeORM | Persistência relacional e possibilidade de recuperação vetorial | Extensão disponível não significa busca implementada |
-| `jarvis_core`, schema `app` e três papéis, confirmados pelo responsável | Separa administração, DDL e operação | Provisionamento precisa preservar permissões e tornar-se reproduzível |
+| `jarvis_core`, schema `app` e três papéis, confirmados pelo responsável e validados em nova instância | Separa administração, DDL e operação | Provisionamento reproduzível implementado sem reconciliar a instalação principal |
 | Migrações independentes, `synchronize` e `migrationsRun` desabilitados | Alterações estruturais explícitas e revisáveis | Preparação e migrações são procedimentos próprios |
 | Senhas por arquivo e segredos ignorados pelo Git | Evita valores literais nas configurações examinadas | Depende também de controle de acesso aos arquivos |
 | Exclusão lógica e ausência de DELETE físico para a aplicação | Reduz capacidade destrutiva e preserva dados | Retenção, restauração e expurgo precisam de política |
@@ -20,9 +20,28 @@ O registro distingue decisões observadas no código ou confirmadas pelo respons
 | Frontend demonstrativo em memória | Permite desenvolver interface antes da integração | Sem persistência ou geração por IA |
 | Vitest/Supertest | Verifica regras e integração HTTP | E2E precisa de banco isolado |
 
+## Decisões confirmadas na Etapa 3.10
+
+As decisões anteriores permanecem registradas acima. A Etapa 3.10 foi tecnicamente validada e aguarda revisão final e commit; os procedimentos estão em [PROVISIONING.md](PROVISIONING.md).
+
+| Decisão | Justificativa | Consequência |
+| --- | --- | --- |
+| Compose independente para instalações novas | Preserva a infraestrutura existente | Não combinar `compose.yaml` e `compose.provision.yaml`; parâmetros e recursos novos explícitos |
+| Bootstrap só na inicialização de dados vazios | Delimita a criação inicial de papéis e schema | Falha parcial não é retomada automaticamente; reinício não reaplica os scripts |
+| Sem reconciliação automática | Evita modificar silenciosamente instalação existente | Verificar divergências não autoriza corrigi-las ou rotacionar senhas |
+| `search_path = app, public` | Mantém `pg_catalog` implícito e `app` como destino do DDL não qualificado | Compatível com o fluxo de migrações validado, sem conceder CREATE adicional |
+| `vector` em `public`, instalada pelo administrador | Separa extensão dos objetos de negócio do migrador | Aplicação e migrador usam o schema sem poder criar nele |
+| Permissões explícitas por objeto | Evita acesso automático a tabelas futuras | Migrações precisam declarar grants; EXECUTE padrão de funções do migrador é revogado de PUBLIC |
+| Fábrica de opções sem efeitos colaterais | Reutiliza configuração sem carregar ambiente principal | CLI mantém seu adaptador; validador fornece conexão e raiz do build explicitamente |
+| Validação em instância descartável | Permite testes negativos e reinício sem afetar o banco principal | Projeto, volume, rede, porta, credenciais e diretório próprios |
+| Identificação do cluster antes das escritas | Porta e nomes de papéis não bastam para identificar destino | Conferir Docker e comparar identificador recebido por socket e TCP |
+| Limpeza somente mediante autorização | Evita perder diagnóstico ou remover recursos indevidos | Verificar IDs, rótulos, uso de volumes/redes e reparse points; sem limpeza global |
+
+O ajuste do limite de senha manteve 32..256 caracteres: comprimento por `char_length`, caracteres por regex sem limite numérico incompatível. Os incidentes e evidências estão em [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 ## Propostas ainda não implementadas
 
-- Provisionamento reproduzível e isolamento de E2E nas Etapas 3.10 e 3.11.
+- Isolamento dos E2E na Etapa 3.11; o validador de infraestrutura não substitui essa etapa.
 - Modelo de acesso, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).

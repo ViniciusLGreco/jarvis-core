@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# Scripts executados em containers Linux: LF mesmo em checkout Windows.
+infra/postgres/**/*.sh text eol=lf
+infra/postgres/**/*.sql text eol=lf
