@@ -1,46 +1,33 @@
 # Jarvis Core
 
-Projeto em desenvolvimento de um Cérebro Digital Inteligente: um sistema pessoal para centralizar conhecimentos, recuperar informações relevantes, manter memórias persistentes e executar tarefas de forma controlada.
+Cérebro digital inteligente pessoal para centralizar conhecimentos, documentos, memórias, preferências, decisões e aprendizados. O objetivo é oferecer recuperação contextual, conversas fundamentadas em fontes e execução autorizada de tarefas, por etapas.
 
-## Objetivos
+## Estado atual
 
-- Centralizar notas, links, documentos e referências.
-- Recuperar informações por significado, utilizando busca semântica.
-- Produzir respostas fundamentadas nas fontes armazenadas.
-- Manter histórico de conversas e memórias de longo prazo.
-- Executar ações por ferramentas autorizadas e auditáveis.
+O backend NestJS implementa saúde e CRUD de fontes textuais, com validação Zod, persistência TypeORM, paginação e exclusão lógica. O frontend Vue tem interface própria e conversa demonstrativa, sem integração com a API, IA ou persistência de mensagens.
 
-## Arquitetura planejada
+PostgreSQL 17, papéis separados, schema `app` e extensão `vector` foram preparados e validados manualmente, conforme informado pelo responsável. O provisionamento ainda não é reproduzível pelo repositório. Busca textual, ingestão, embeddings, busca semântica, RAG, memórias e ferramentas permanecem planejados.
 
-- **Frontend:** Vue 3, TypeScript e Vite.
-- **Backend:** Node.js e TypeScript.
-- **Dados:** PostgreSQL e busca vetorial com pgvector.
-- **Inteligência artificial:** modelos de linguagem e embeddings.
-- **Qualidade:** testes automatizados, validação e logs.
+Último commit validado: `9ed86bb` — `feat: add individual knowledge source operations`. A validação histórica informou 44 testes unitários e 15 E2E aprovados, build bem-sucedido, lint sem erros e npm audit sem vulnerabilidades. Não são resultados de uma nova execução nem comprovação atual de segurança.
 
-A arquitetura será implementada por etapas. Os componentes planejados ainda não devem ser considerados funcionalidades concluídas.
+## Stack e desenvolvimento
 
-## Requisitos atuais
+- Frontend: Vue 3, TypeScript e Vite, na raiz.
+- Backend: NestJS, TypeScript, Zod e TypeORM, em `server/`.
+- Dados: PostgreSQL 17 com pgvector; Docker Compose executa somente o banco.
+- Qualidade do backend: Vitest, Supertest, Oxlint e Prettier.
+- Ambiente: Windows e PowerShell; utilizar `npm.cmd`.
 
-- Node.js compatível com a versão do Vite instalada.
-- npm.
+Os pacotes e lockfiles são independentes. Na raiz, `npm.cmd run dev` inicia o frontend; em `server/`, `npm.cmd run start:dev` inicia a API com ambiente e banco já preparados. Antes de executar testes ou migrações, consulte os procedimentos: os E2E atuais escrevem no banco configurado pela aplicação.
 
-## Executar o frontend no Windows
+## Documentação
 
-Instalar as dependências:
+- [Instruções permanentes](AGENTS.md)
+- [Arquitetura atual e futura](docs/ARCHITECTURE.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Estado e evidências históricas](docs/PROJECT_STATUS.md)
+- [Desenvolvimento e comandos](docs/DEVELOPMENT.md)
+- [Segurança](docs/SECURITY.md)
+- [Decisões arquiteturais](docs/DECISIONS.md)
 
-`npm.cmd install`
-
-Iniciar o ambiente de desenvolvimento:
-
-`npm.cmd run dev`
-
-Verificar a compilação de produção:
-
-`npm.cmd run build`
-
-O uso de `npm.cmd` no PowerShell evita o bloqueio de execução do script `npm.ps1`, sem exigir alteração na política de segurança.
-
-## Estado do projeto
-
-A fundação inicial utiliza o template Vue 3 + TypeScript + Vite. O backend, a persistência de dados e os recursos de inteligência artificial serão desenvolvidos nas próximas etapas.
+A Etapa 3.9 consolida somente documentação. A Etapa 3.10 depende de nova autorização.

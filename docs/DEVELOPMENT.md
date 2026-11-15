@@ -1,0 +1,86 @@
+# Desenvolvimento
+
+## Ambiente e preparação
+
+Use Windows/PowerShell, Git, Node.js/npm e Docker com Compose. Utilize `npm.cmd`, sem alterar políticas do PowerShell. Frontend e backend têm pacotes e lockfiles independentes; não há `engines` ou `packageManager` fixados. O diagnóstico observou Node 26.13.0, Vite 8.3.5 e TypeScript 6.0.3; isso não constitui política de versões.
+
+Quando autorizada a instalação, `npm.cmd ci` deve ser executado separadamente na raiz e em `server/`, usando os lockfiles. Nenhuma instalação foi executada na etapa documental.
+
+## Configuração e provisionamento
+
+Iniciada de `server/`, a API carrega `.env`. O código exige `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER` e `DATABASE_PASSWORD_FILE`. `NODE_ENV` e `PORT` têm padrões `development` e 3000.
+
+O migrador carrega `.env.migrations` no diretório corrente e exige host, porta, banco, `MIGRATOR_DATABASE_USER` e `MIGRATOR_DATABASE_PASSWORD_FILE`; o papel exigido é `jarvis_migrator`. Caminhos relativos de arquivos de senha dependem do diretório corrente. Execute os scripts de backend de `server/`.
+
+Existem exemplos de ambiente versionados, não lidos nesta etapa. A configuração deve ser preparada pelo responsável, sem compartilhar valores de segredos. Não abrir arquivos de ambiente ou credenciais sem autorização específica.
+
+O Compose referencia um arquivo local de segredo e prepara PostgreSQL com usuário administrativo e volume. Não reproduz sozinho papéis de aplicação/migrador, schema `app`, extensão `vector` e concessões. Essas etapas foram realizadas manualmente no ambiente existente; não há script completo de provisionamento para executar. A Etapa 3.10 tratará dessa lacuna.
+
+## Inicialização e encerramento
+
+Com banco e segredos previamente preparados, use terminais separados:
+
+```powershell
+# Na raiz: banco definido no Compose
+docker compose up -d postgres
+docker compose ps
+# Na raiz: frontend
+npm.cmd run dev
+```
+
+```powershell
+# Em outro terminal, a partir da raiz: API
+Set-Location server
+npm.cmd run start:dev
+```
+
+Esses comandos não aplicam migrações automaticamente. Banco novo requer provisionamento e migração autorizados. A API usa `/api/v1`; a porta depende da configuração. O Vite informa sua URL no terminal e não possui proxy da API configurado.
+
+Encerre processos interativos com `Ctrl+C`. Na raiz, `docker compose stop postgres` para somente o banco e preserva o volume; `docker compose start postgres` retoma o contêiner existente. Parar o banco afeta a API. Nunca execute `docker compose down -v`.
+
+## Comandos existentes
+
+Esta tabela documenta comandos; não registra execução nesta etapa.
+
+Os procedimentos operacionais deste documento não autorizam sua execução por agentes. Instalações, inicialização de serviços, testes com escrita e migrações precisam estar no escopo da tarefa autorizada.
+
+| Diretório | Comando | Efeito |
+| --- | --- | --- |
+| Raiz | `npm.cmd run dev` | Desenvolvimento Vite |
+| Raiz | `npm.cmd run build` | Verificação Vue/TypeScript e build; escreve artefatos |
+| Raiz | `npm.cmd run preview` | Prévia do build, não implantação de produção |
+| `server/` | `npm.cmd run build` | Build NestJS, recriando saída compilada |
+| `server/` | `npm.cmd run start` | Inicia pelo Nest CLI |
+| `server/` | `npm.cmd run start:dev` | Desenvolvimento com observação |
+| `server/` | `npm.cmd run start:debug` | API com depuração |
+| `server/` | `npm.cmd run start:prod` | Executa build existente |
+| `server/` | `npm.cmd run lint` | Oxlint com análise de tipos |
+| `server/` | `npm.cmd run format` | Prettier com escrita no código e testes |
+| `server/` | `npm.cmd test` | Unitários Vitest |
+| `server/` | `npm.cmd run test:watch` | Testes em observação |
+| `server/` | `npm.cmd run test:debug` | Testes com depuração |
+| `server/` | `npm.cmd run test:cov` | Testes e artefatos de cobertura |
+| `server/` | `npm.cmd run test:e2e` | HTTP com acesso e escrita no banco |
+| Ambos, separadamente | `npm.cmd audit` | Consulta vulnerabilidades no registro; requer rede |
+
+Não existem scripts de teste ou lint no frontend. Não execute correções automáticas de dependências sem autorização. Auditoria não substitui revisão de segurança.
+
+## E2E e migrações
+
+E2E importa `AppModule`, usa a configuração da aplicação e limpa por exclusão lógica. Não há banco exclusivo imposto pela configuração. Não executar presumindo ausência de impacto em `jarvis_core`; o isolamento está previsto na Etapa 3.11.
+
+Os scripts abaixo existem em `server/package.json`. São um inventário de capacidades, não uma sequência de preparação ou validação. Consultas e aplicações autorizadas devem partir de `server/`:
+
+| Comando | Efeito |
+| --- | --- |
+| `npm.cmd run db:migration:show` | Faz build e consulta migrações; escreve arquivos de build |
+| `npm.cmd run db:migration:run` | Faz build e aplica migrações pendentes, alterando o banco |
+| Script `db:migration:revert` (somente inventário; não executar como rotina) | Faz build e reverte a última migração; a reversão atual remove a tabela de conhecimentos e sua função |
+
+Papéis e schema precisam existir antes da migração atual. Não alterar migrações aplicadas, habilitar sincronização automática ou executar reversão destrutiva sem autorização específica.
+
+Em uma futura reversão autorizada, o plano deve identificar o banco de destino, o impacto nos dados e a recuperação prevista antes de qualquer execução.
+
+## Validação documental
+
+Use `git diff --check`, `git status --short` e `git diff --stat`. Revise também links, conteúdo e arquivos não rastreados, ausentes do diff normal. Não executar E2E ou migrações para validar Markdown.
