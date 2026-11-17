@@ -115,4 +115,115 @@ describe('simulated attestation broker and physical pool connections', () => {
     const acquired = await new Promise<PoolClient>((ok, fail) => pool.connect((error, value) => error ? fail(error) : ok(value!)));
     acquired.release(); await expect(acquired.query('SELECT 1')).rejects.toThrow('SESSION_MISMATCH');
   });
+  it('closes active and idle sockets once, including incomplete HTTP requests', async () => {
+    const f = fixture();
+    const server = Object.assign(new EventEmitter(), { listen: vi.fn((_options, done: () => void) => done()), address: () => ({ address: '127.0.0.1', port: 55434 }),
+      close: vi.fn((done: () => void) => done()), closeAllConnections: vi.fn() });
+    const service = await broker.startBroker(f.options, { serverFactory: () => server });
+    const socket = Object.assign(new EventEmitter(), { destroy: vi.fn() }); server.emit('connection', socket);
+    await Promise.all([service.close(), service.close()]);
+    expect(server.close).toHaveBeenCalledOnce(); expect(server.closeAllConnections).toHaveBeenCalledOnce(); expect(socket.destroy).toHaveBeenCalledOnce();
+    expect(server.listenerCount('error')).toBe(1);
+  });
+  it('does not inspect PostgreSQL if stopped while identity verification was pending', async () => {
+    const f = fixture(); let verified!: () => void;
+    f.verifyIdentity.mockImplementation(() => new Promise<void>((ok) => { verified = ok; }));
+    const controller = broker.createBrokerController(f.options);
+    const operation = controller.attest(f.capability, JSON.stringify(f.request));
+    controller.stop(); verified();
+    await expect(operation).rejects.toThrow('ATTESTATION_FAILED'); expect(f.admin.query).not.toHaveBeenCalled();
+  });
+  it('does not inspect PostgreSQL after the HTTP request was cancelled during identity verification', async () => {
+    const f = fixture(); let verified!: () => void; const abort = new AbortController();
+    f.verifyIdentity.mockImplementation(() => new Promise<void>((ok) => { verified = ok; }));
+    const operation = broker.createBrokerController(f.options).attest(f.capability, JSON.stringify(f.request), abort.signal);
+    abort.abort(); verified();
+    await expect(operation).rejects.toThrow('ATTESTATION_FAILED'); expect(f.admin.query).not.toHaveBeenCalled();
+  });
+  it.each(['oversized', 'arbitrary-sql'])('returns only fixed HTTP errors for %s bodies without querying PostgreSQL', async (kind) => {
+    const f = fixture();
+    const request = Object.assign(new EventEmitter(), { method: 'POST', url: '/attest', headers: { authorization: `Bearer ${f.capability}` }, setTimeout: vi.fn(), destroy: vi.fn() });
+    const response = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false, writeHead: vi.fn(), end: vi.fn() });
+    let handler!: (input: typeof request, output: typeof response) => void;
+    const server = Object.assign(new EventEmitter(), { listen: vi.fn((_options, done: () => void) => done()), address: () => ({ address: '127.0.0.1', port: 55434 }), close: vi.fn((done: () => void) => done()) });
+    const service = await broker.startBroker(f.options, { serverFactory: (_options: unknown, listener: typeof handler) => { handler = listener; return server; } });
+    handler(request, response);
+    request.emit('data', Buffer.from(kind === 'oversized' ? 'S'.repeat(4097) : JSON.stringify({ ...f.request, sql: 'synthetic-sensitive-statement' })));
+    request.emit('end');
+    await vi.waitFor(() => expect(response.end).toHaveBeenCalledWith('{"error":"ATTESTATION_FAILED"}'));
+    expect(f.admin.query).not.toHaveBeenCalled(); await service.close();
+  });
+  it('never exposes original pg methods, mutable properties or the underlying connection', async () => {
+    const raw = Object.assign(client(100), { connection: { query: vi.fn() }, unsafe: vi.fn(), password: 'synthetic-private' });
+    const pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, vi.fn());
+    const guarded = await pool.connect();
+    expect(Object.keys(guarded).sort()).toEqual(['query', 'release']);
+    expect(Object.getPrototypeOf(guarded)).toBeNull(); expect(Object.isFrozen(guarded)).toBe(true);
+    expect(Object.keys(pool).sort()).toEqual(['connect', 'query']);
+    await expect(guarded.query({ submit: raw.unsafe } as unknown as string)).rejects.toThrow('SESSION_MISMATCH');
+    expect(raw.unsafe).not.toHaveBeenCalled(); guarded.release();
+  });
+  it('does not release a physical client while an attestation or queued query is pending', async () => {
+    const raw = client(100); let resume!: () => void;
+    const attest = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(() => new Promise<void>((ok) => { resume = ok; }));
+    const acquired = await broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, attest).connect();
+    const operation = acquired.query('SELECT pending');
+    await vi.waitFor(() => expect(attest).toHaveBeenCalledTimes(2));
+    acquired.release(); expect(raw.release).not.toHaveBeenCalled();
+    resume(); await expect(operation).rejects.toThrow('SESSION_MISMATCH');
+    expect(raw.query).not.toHaveBeenCalledWith('SELECT pending'); expect(raw.release).toHaveBeenCalledOnce();
+  });
+  it('waits for a callback-style pool query to finish before releasing its client', async () => {
+    const raw = client(100); let complete!: (value: { rows: { value: number }[] }) => void;
+    raw.query.mockImplementation(async (sql) => sql === SESSION_SQL
+      ? { rows: [{ pid: 100, username: 'jarvis_app', database: 'jarvis_core', application_name: 'fixed-session-identity' }] }
+      : new Promise((ok) => { complete = ok; }));
+    const pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, vi.fn());
+    const callback = vi.fn();
+    // Runtime pg compatibility includes callbacks; the minimal query interface
+    // is expanded below with its safe overload.
+    pool.query('SELECT pending', callback);
+    await vi.waitFor(() => expect(raw.query).toHaveBeenCalledWith('SELECT pending'));
+    expect(raw.release).not.toHaveBeenCalled(); expect(callback).not.toHaveBeenCalled();
+    complete({ rows: [{ value: 1 }] });
+    await vi.waitFor(() => expect(callback).toHaveBeenCalledWith(null, { rows: [{ value: 1 }] }));
+    expect(raw.release).toHaveBeenCalledOnce();
+  });
+  it('poisons all subsequent checkouts and queries when a later session changes', async () => {
+    const first = client(100), second = client(200), attest = vi.fn();
+    const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const pool = broker.createAttestedPool({ connect }, attest);
+    const a = await pool.connect(), b = await pool.connect();
+    second.query.mockResolvedValue({ rows: [{ pid: 201, username: 'jarvis_app', database: 'jarvis_core', application_name: 'fixed-session-identity' }] });
+    await expect(b.query('SELECT forbidden')).rejects.toThrow('SESSION_MISMATCH');
+    await expect(a.query('SELECT forbidden')).rejects.toThrow('SESSION_MISMATCH');
+    await expect(pool.connect()).rejects.toThrow('SESSION_MISMATCH');
+    expect(connect).toHaveBeenCalledTimes(2); expect(first.query).not.toHaveBeenCalledWith('SELECT forbidden');
+  });
+  it('sanitizes native query errors without forwarding driver values to callbacks', async () => {
+    const raw = client(100); const pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, vi.fn());
+    const acquired = await pool.connect();
+    const sessionQuery = raw.query.getMockImplementation()!;
+    raw.query.mockImplementation(async (sql) => { if (sql === SESSION_SQL) return sessionQuery(sql); throw new Error('synthetic-private-driver-error'); });
+    await expect(acquired.query('SELECT 1')).rejects.toThrow('PROCESS_FAILED'); acquired.release();
+    expect(raw.release).toHaveBeenCalledOnce();
+  });
+  it('poisons a run on asynchronous physical-client errors without exposing the raw emitter', async () => {
+    const raw = Object.assign(new EventEmitter(), client(100));
+    const pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, vi.fn());
+    const acquired = await pool.connect();
+    expect(() => raw.emit('error', new Error('synthetic-private-driver-error'))).not.toThrow();
+    await expect(acquired.query('SELECT forbidden')).rejects.toThrow('SESSION_MISMATCH');
+    await expect(pool.connect()).rejects.toThrow('SESSION_MISMATCH');
+    expect(raw.release).toHaveBeenCalledOnce(); expect(raw.listenerCount('error')).toBe(0);
+  });
+  it('blocks the business query when cancellation follows an earlier successful attestation', async () => {
+    const abort = new AbortController(), raw = client(100);
+    const attest = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(async () => { abort.abort(); });
+    const pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, attest, { signal: abort.signal });
+    const acquired = await pool.connect();
+    await expect(acquired.query('SELECT forbidden')).rejects.toThrow('SESSION_MISMATCH');
+    expect(raw.query).not.toHaveBeenCalledWith('SELECT forbidden'); expect(raw.release).toHaveBeenCalledWith(expect.any(IsolationFailure));
+    await expect(pool.connect()).rejects.toThrow('SESSION_MISMATCH');
+  });
 });

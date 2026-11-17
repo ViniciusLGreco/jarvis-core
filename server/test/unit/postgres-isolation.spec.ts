@@ -5,8 +5,8 @@ import { vi } from 'vitest';
 import type { spawn } from 'node:child_process';
 import { createNativeEffects, newRun, childEnvironment, commandPlan, resourcePlan, executeAction, checkPathTree,
   createPrivateFiles, reservePort, assertResourceIdentity, assertCluster, assertVerificationRows,
-  assertNoSecretOutput, validateCompose, stripPsqlMetaCommands } from '../../scripts/postgres/isolation.mjs';
-import { resourceIdentitySchema } from '../../scripts/postgres/contract.mjs';
+  assertNoSecretOutput, validateCompose, stripPsqlMetaCommands, SESSION_SQL, assertRemainingResourceIdentity, createManifestJournal } from '../../scripts/postgres/isolation.mjs';
+import { manifestSchema, resourceIdentitySchema } from '../../scripts/postgres/contract.mjs';
 
 const forbidden = vi.hoisted(() => ({ spawn: vi.fn(() => { throw new Error('REAL_PROCESS_FORBIDDEN'); }), clients: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn: forbidden.spawn }));
@@ -27,11 +27,12 @@ function fixture() {
   const labels = { 'com.docker.compose.project': run.project };
   const snapshot = {
     container: { Id: resource.containerId, Image: resource.imageId, State: { Running: true }, Config: { Image: run.image, Labels: { ...labels, 'com.docker.compose.service': 'postgres' } },
+      HostConfig: { PortBindings: { '5432/tcp': [{ HostIp: run.host, HostPort: String(run.port) }] } },
       NetworkSettings: { Ports: { '5432/tcp': [{ HostIp: run.host, HostPort: String(run.port) }] }, Networks: { default: { NetworkID: resource.network.id } } },
       Mounts: [{ Type: 'volume', Name: resource.volume, Destination: '/var/lib/postgresql/data' }, ...binds.map((b) => ({ Type: 'bind', Source: b.source, Destination: b.target, RW: false }))] },
     volume: { Name: resource.volume, Driver: 'local', Options: {}, Labels: { ...labels, 'com.docker.compose.volume': 'provision_data' } },
-    network: { Id: resource.network.id, Name: resource.network.name, Labels: labels, Containers: { [resource.containerId]: {} } },
-    binds, volumeUsers: [resource.containerId],
+    network: { Id: resource.network.id, Name: resource.network.name, Labels: { ...labels, 'com.docker.compose.network': 'default' }, Containers: { [resource.containerId]: {} } },
+    binds, volumeUsers: [resource.containerId], projectContainers: [resource.containerId],
   };
   const model = { name: run.project,
     volumes: { provision_data: { name: resource.volume } }, networks: { default: { name: resource.network.name } },
@@ -93,7 +94,7 @@ describe('PostgreSQL isolation primitives without native infrastructure', () => 
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), connected: true, send: vi.fn(), kill: vi.fn() });
     const promise = executeAction(new Map([['fixed', { executable: process.execPath, args: [] }]]), 'fixed', { timeout: 10, spawnProcess: vi.fn(() => child) as unknown as typeof spawn });
     const rejected = expect(promise).rejects.toThrow('TIMEOUT'); await vi.advanceTimersByTimeAsync(10); await rejected;
-    expect(child.send).toHaveBeenCalledWith({ type: 'cancel' }); expect(child.kill).not.toHaveBeenCalled();
+    expect(child.send).toHaveBeenCalledWith({ type: 'cancel' }, expect.any(Function)); expect(child.kill).not.toHaveBeenCalled();
   });
   it.each(['container', 'volume', 'network', 'image', 'cluster', 'port', 'bind', 'external user', 'external endpoint'])('rejects simulated divergent %s identity', (kind) => {
     const f = fixture();
@@ -197,4 +198,122 @@ describe('PostgreSQL isolation primitives without native infrastructure', () => 
     expect(() => assertNoSecretOutput(output, { app: secret })).toThrow('LOG_SECRET_DETECTED');
   });
   it('rejects the primary port even before a command plan exists', () => { expect(() => newRun(5432)).toThrow(); });
+  it('validates a stopped container using configured bindings after Docker clears runtime ports', () => {
+    const f = fixture(); f.snapshot.container.State.Running = false;
+    f.snapshot.container.NetworkSettings.Ports = {} as typeof f.snapshot.container.NetworkSettings.Ports;
+    expect(() => assertResourceIdentity(f.resource, f.snapshot, { running: false })).not.toThrow();
+    f.snapshot.container.HostConfig.PortBindings['5432/tcp'][0]!.HostPort = '5432';
+    expect(() => assertResourceIdentity(f.resource, f.snapshot, { running: false })).toThrow('IDENTITY_MISMATCH');
+  });
+  it('checks every still-existing Docker resource before deleting the next one', () => {
+    const f = fixture();
+    const snapshot = { ...f.snapshot, projectContainers: [], volumeUsers: [], network: { ...f.snapshot.network, Containers: {} } };
+    expect(() => assertRemainingResourceIdentity(f.resource, snapshot, ['volume', 'network', 'directory'])).not.toThrow();
+    snapshot.network.Containers = { ['f'.repeat(64)]: {} };
+    expect(() => assertRemainingResourceIdentity(f.resource, snapshot, ['volume', 'network', 'directory'])).toThrow('IDENTITY_MISMATCH');
+    expect(() => assertRemainingResourceIdentity(f.resource, { projectContainers: ['f'.repeat(64)] }, ['directory'])).toThrow('IDENTITY_MISMATCH');
+  });
+  it.each(['0', '18446744073709551616', 'not-a-cluster'])('refuses invalid cluster identifier %s even when all sources agree', (id) => {
+    expect(() => assertCluster(id, id, id)).toThrow('CLUSTER_MISMATCH');
+  });
+  it.each(['privileged', 'network_mode', 'devices', 'logging'])('rejects unsafe Compose option %s before creation', (option) => {
+    const f = fixture(); Object.assign(f.model.services.postgres, { [option]: true });
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+  it('does not grow private output buffers after subprocess timeout or expose IPC send errors', async () => {
+    vi.useFakeTimers(); const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), connected: true,
+      send: vi.fn(() => { throw new Error('synthetic-sensitive-ipc'); }) });
+    const operation = executeAction(new Map([['fixed', { executable: process.execPath, args: [] }]]), 'fixed', { timeout: 10, spawnProcess: vi.fn(() => child) as unknown as typeof spawn });
+    const rejected = expect(operation).rejects.toThrow('TIMEOUT'); await vi.advanceTimersByTimeAsync(10); await rejected;
+    expect(() => child.stdout.write(Buffer.alloc(2 * 1024 * 1024 + 1))).not.toThrow();
+    expect(() => child.emit('error', new Error('synthetic-late-driver-error'))).not.toThrow();
+  });
+  it('blocks new native effects and connections once cooperative closure starts', async () => {
+    const f = fixture(), action = vi.fn(); const native = createNativeEffects(f.run,
+      { docker: resolve('tools/docker.exe'), compose: resolve('tools/compose.exe'), powershell: resolve('tools/powershell.exe'), node: process.execPath }, f.root, { runAction: action });
+    await native.close(); forbidden.clients.mockClear();
+    await expect(native.authenticate(f.resource, { signal: new AbortController().signal, deadline: Date.now() + 10000, recordResource: vi.fn() })).rejects.toThrow('CANCELLED');
+    expect(forbidden.clients).not.toHaveBeenCalled(); expect(action).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('re-identifies the cleanup cluster after closing ordinary clients (mismatch=%s)', async (mismatch) => {
+    const f = fixture(); let created = false, removed = false, cleanup = false;
+    const io = { ...privateIo(), readdir: vi.fn().mockResolvedValue([]), rename: vi.fn(), unlink: vi.fn(), rm: vi.fn(),
+      readFile: vi.fn(async (path: string) => path.endsWith('.lock') ? JSON.stringify(f.run) : 'synthetic-source') };
+    const action = vi.fn(async (_plan, name: string) => {
+      let out = '';
+      if (name === 'acl') out = 'ACL_VERIFIED';
+      else if (name === 'engine') out = 'linux';
+      else if (name === 'image') out = '[{}]';
+      else if (name === 'configure') out = JSON.stringify(f.model);
+      else if (name === 'create') created = true;
+      else if (name === 'existing' || name === 'container') out = created && !removed ? f.resource.containerId : '';
+      else if (name === 'volume' || name === 'inspect-volume') out = JSON.stringify([f.snapshot.volume]);
+      else if (name === 'network' || name === 'inspect-network') out = JSON.stringify([f.snapshot.network]);
+      else if (name === 'inspect') out = JSON.stringify([f.snapshot.container]);
+      else if (name === 'volume-users') out = removed ? '' : f.resource.containerId;
+      else if (name === 'cluster') out = cleanup && mismatch ? '456' : '123';
+      else if (name === 'stop') { f.snapshot.container.State.Running = false; f.snapshot.container.NetworkSettings.Ports = {} as typeof f.snapshot.container.NetworkSettings.Ports; }
+      else if (name === 'remove-container') { removed = true; f.snapshot.network.Containers = {}; }
+      return { code: 0, out, err: '' };
+    });
+    const native = createNativeEffects(f.run, { docker: resolve('tools/docker.exe'), compose: resolve('tools/compose.exe'), powershell: resolve('tools/powershell.exe'), node: process.execPath }, f.root, { io, runAction: action });
+    const control = { signal: new AbortController().signal, deadline: Date.now() + 60000, recordResource: vi.fn() };
+    await native.private(f.run, control); await native.configure(f.run, control);
+    await native.create(f.run, control); await native.authenticate(f.resource, control); await native.close(); cleanup = true;
+    forbidden.clients.mockClear(); action.mockClear();
+    const manifest = manifestSchema.parse({ ...f.run, phase: 'succeeded', cleanupAuthorized: true, identityFailed: false, outcome: 'passed',
+      resources: { containerId: f.resource.containerId, networkId: f.resource.network.id, volume: f.resource.volume, uncertain: false },
+      remaining: ['container', 'volume', 'network', 'artifacts', 'lock', 'directory'], error: null });
+    const result = await native.cleanup(manifest, f.resource, control);
+    const calls = action.mock.calls.map(([, name]) => name);
+    expect(forbidden.clients).toHaveBeenCalledOnce();
+    expect(forbidden.clients.mock.calls[0]![0]).toMatchObject({ user: 'jarvis_admin', application_name: 'jarvis-e2e-cleanup' });
+    expect(result.code).toBe(mismatch ? 3 : 0);
+    if (mismatch) { expect(calls).not.toContain('stop'); expect(io.rm).not.toHaveBeenCalled(); }
+    else { expect(result.manifest.remaining).toEqual([]); expect(calls).toContain('remove-volume'); expect(io.rm).toHaveBeenCalledTimes(2); }
+  });
+  it('serializes manifest snapshots so a delayed phase write cannot replace a later failure', async () => {
+    const f = fixture(); let finishWrite!: () => void;
+    const io = { ...privateIo(), readdir: vi.fn().mockResolvedValue([]), rename: vi.fn() };
+    io.writeFile.mockImplementationOnce(() => new Promise<void>((ok) => { finishWrite = ok; }));
+    const native = createNativeEffects(f.run, { docker: resolve('tools/docker.exe'), compose: resolve('tools/compose.exe'), powershell: resolve('tools/powershell.exe'), node: process.execPath }, f.root,
+      { io, runAction: vi.fn(async () => ({ code: 0, out: 'ACL_VERIFIED', err: '' })) });
+    const manifest = manifestSchema.parse({ ...f.run, phase: 'private', cleanupAuthorized: false, identityFailed: false, outcome: 'pending', resources: {}, remaining: ['directory'], error: null });
+    const first = native.persist(manifest);
+    await vi.waitFor(() => expect(io.writeFile).toHaveBeenCalledOnce());
+    const last = native.persist({ ...manifest, phase: 'failed', outcome: 'failed', error: 'TIMEOUT' });
+    expect(io.writeFile).toHaveBeenCalledOnce(); finishWrite(); await Promise.all([first, last]);
+    expect(JSON.parse(String(io.writeFile.mock.calls[1]![1]))).toMatchObject({ phase: 'failed', error: 'TIMEOUT' });
+    expect(io.rename).toHaveBeenCalledTimes(2);
+    await native.persist(manifest);
+    expect(JSON.parse(String(io.writeFile.mock.calls[2]![1]))).toMatchObject({ phase: 'failed', error: 'TIMEOUT' });
+  });
+  it('requires explicit removal acknowledgements and rejects inventory rollback from old snapshots', () => {
+    const f = fixture(), journal = createManifestJournal();
+    const snapshot = manifestSchema.parse({ ...f.run, phase: 'succeeded', cleanupAuthorized: true, identityFailed: false, outcome: 'passed',
+      resources: { containerId: f.resource.containerId, volume: f.resource.volume, networkId: f.resource.network.id }, remaining: ['container', 'volume', 'network', 'directory'], error: null });
+    const first = journal.accept(snapshot);
+    journal.confirmRemoval('container');
+    const old = journal.accept(snapshot);
+    expect(old.revision).toBeGreaterThan(first.revision);
+    expect(old.manifest.remaining).toEqual(['volume', 'network', 'directory']);
+    const incompleteOld = journal.accept({ ...snapshot, resources: {}, phase: 'private', outcome: 'pending', remaining: ['directory'] });
+    expect(incompleteOld.manifest.remaining).toEqual(['volume', 'network', 'directory']);
+    expect(incompleteOld.manifest.resources).toMatchObject(snapshot.resources);
+    journal.accept({ ...snapshot, phase: 'failed', outcome: 'failed', error: 'TIMEOUT', resources: { uncertain: true } });
+    const late = journal.accept({ ...snapshot, phase: 'failed', outcome: 'failed', error: 'CLEANUP_FAILED' });
+    expect(late.manifest).toMatchObject({ error: 'TIMEOUT', resources: { uncertain: true } });
+    expect(late.manifest.remaining).not.toContain('container');
+  });
+  it('retains the original failure after a failed persistence and a stale retry', async () => {
+    const f = fixture(); const io = { ...privateIo(), readdir: vi.fn().mockResolvedValue([]), rename: vi.fn() };
+    io.writeFile.mockRejectedValueOnce(new Error('synthetic-write-failed'));
+    const native = createNativeEffects(f.run, { docker: resolve('tools/docker.exe'), compose: resolve('tools/compose.exe'), powershell: resolve('tools/powershell.exe'), node: process.execPath }, f.root,
+      { io, runAction: vi.fn(async () => ({ code: 0, out: 'ACL_VERIFIED', err: '' })) });
+    const snapshot = manifestSchema.parse({ ...f.run, phase: 'private', cleanupAuthorized: false, identityFailed: false, outcome: 'pending', resources: {}, remaining: ['directory'], error: null });
+    await expect(native.persist({ ...snapshot, phase: 'failed', outcome: 'failed', error: 'TIMEOUT', resources: { uncertain: true } })).rejects.toThrow('synthetic-write-failed');
+    await native.persist(snapshot);
+    expect(JSON.parse(String(io.writeFile.mock.calls[1]![1]))).toMatchObject({ phase: 'failed', error: 'TIMEOUT', resources: { uncertain: true } });
+    expect(io.rename).toHaveBeenCalledOnce();
+  });
 });

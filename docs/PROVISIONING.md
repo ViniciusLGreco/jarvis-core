@@ -1,6 +1,6 @@
 # Provisionamento do PostgreSQL
 
-Referência operacional da Etapa 3.10, tecnicamente validada e ainda aguardando revisão final e commit. Os comandos abaixo documentam capacidades existentes; não autorizam sua execução. Instalações, leitura de credenciais, migrações, validação com escrita e limpeza exigem autorização compatível. Nenhum comando operacional foi executado na atualização documental 3.10.7.
+Referência operacional da Etapa 3.10, tecnicamente validada e implementada no commit `e9d2e21`. Os comandos abaixo documentam capacidades existentes; não autorizam sua execução. Instalações, leitura de credenciais, migrações, validação com escrita e limpeza exigem autorização compatível. Nenhum comando operacional foi executado na atualização documental 3.10.7. Os componentes E2E posteriores e seus limites estão em [E2E_ISOLATION.md](E2E_ISOLATION.md).
 
 ## Três modalidades distintas
 

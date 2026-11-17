@@ -27,13 +27,19 @@ O orquestrador usa projeto, volume, rede e credenciais exclusivos; seu diretóri
 
 O SQL limita logging na sessão sensível, e os validadores suprimem erros brutos e configurações dos drivers. A execução observada não encontrou correspondências das credenciais descartáveis, Base64 ou hexadecimal nos logs disponíveis, antes e depois do reinício. Isso não garante confidencialidade absoluta, não cobre todas as transformações possíveis e não resolve os riscos de logs da API.
 
+## Isolamento E2E em implementação
+
+Na Etapa 3.11.4A, os componentes de ciclo de vida, broker, pool protegido e limpeza foram revisados e testados com efeitos simulados. A CLI e a autorização de bootstrap continuam bloqueadas. Atestações são refeitas por conexão e consulta; fachadas não expõem o cliente original. Timeout/falha invalida novas ações; limpeza reconfirma cluster e recursos restantes. A documentação de escopo e evidências está em [E2E_ISOLATION.md](E2E_ISOLATION.md).
+
+As claims HMAC usam capacidade compartilhada e não autorizam bootstrap: o detentor da capacidade pode assiná-las. A integração precisa preservar a autorização interna confiável. Cancelamento cooperativo não garante interrupção de operações nativas já iniciadas; recursos incertos são preservados para inspeção. ACLs, Docker Desktop e o caminho real dos 15 E2E ainda não foram validados nesta etapa.
+
 ## Lacunas
 
 | Situação atual | Impacto e tratamento planejado |
 | --- | --- |
 | Sem autenticação/autorização na API | Quem alcançar a API pode acessar e alterar conhecimentos; definir modelo de acesso antes de exposição |
 | API sem host explícito em `app.listen(port)` | Loopback do PostgreSQL não restringe a API; definir escuta e proteção de rede |
-| E2E usa configuração da aplicação | Pode escrever no banco principal e acumular registros; isolar e bloquear destino indevido |
+| E2E real bloqueado; componentes de isolamento ainda sem integração completa | Manter bloqueios até integrar factories, atestação e pool; validar destino isolado antes de autorizar escrita |
 | Logs TypeORM de erros ativos | Logger padrão instalado pode registrar parâmetros SQL e conteúdo pessoal; definir redação e retenção |
 | Limites de domínio incompletos | Definir tamanho de conteúdo, etiquetas e metadados, além de controles de corpo HTTP e frequência |
 | Sem TLS de banco explicitamente configurado | Revisar conforme implantação e conexões fora da máquina local |

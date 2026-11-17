@@ -22,7 +22,7 @@ O registro distingue decisões observadas no código ou confirmadas pelo respons
 
 ## Decisões confirmadas na Etapa 3.10
 
-As decisões anteriores permanecem registradas acima. A Etapa 3.10 foi tecnicamente validada e aguarda revisão final e commit; os procedimentos estão em [PROVISIONING.md](PROVISIONING.md).
+As decisões anteriores permanecem registradas acima. A Etapa 3.10 foi tecnicamente validada e sua implementação está no commit `e9d2e21`; os procedimentos estão em [PROVISIONING.md](PROVISIONING.md).
 
 | Decisão | Justificativa | Consequência |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ O ajuste do limite de senha manteve 32..256 caracteres: comprimento por `char_le
 
 ## Propostas ainda não implementadas
 
-- Isolamento dos E2E na Etapa 3.11; o validador de infraestrutura não substitui essa etapa.
+- Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
 - Modelo de acesso, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).

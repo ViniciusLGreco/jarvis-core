@@ -1,6 +1,14 @@
 # Estado do projeto
 
-Registro atualizado em 15/11/2026 na Etapa 3.10.7. Fontes: código existente, resultados efetivamente observados nas subetapas anteriores e informações do responsável. Nesta atualização documental não foram executados testes, containers, SQL ou migrações.
+Registro atualizado em 17/11/2026 na Etapa 3.11.4A. Fontes: código, testes simulados executados e informações do responsável. Os registros de validação real da Etapa 3.10 abaixo são históricos.
+
+## Retomada da Etapa 3.11.4A
+
+A retomada partiu de `main`, HEAD `56aa67c`, com árvore limpa; os 15 arquivos do checkpoint foram revisados. O núcleo da orquestração e os adaptadores foram corrigidos e validados por simulações, especialmente cancelamento após timeout, encerramento do broker, revalidação da limpeza, IPC e conexões posteriores do pool. A revisão e os limites estão em [E2E_ISOLATION.md](E2E_ISOLATION.md).
+
+Resultado atual: **292 testes unitários sem banco aprovados**, build, lint do backend e scripts, TypeScript sem emissão, sintaxe de 8 módulos Node e 2 scripts PowerShell e `git diff --check` aprovados. A execução inicial do checkpoint teve 246 aprovados e 1 reprovado por import ausente no teste; os 238 informados pelo responsável são intermediários históricos.
+
+A CLI, o runner real e a autorização de bootstrap permanecem bloqueados. A integração das factories/setup e a execução dos 15 E2E em destino realmente isolado continuam pendentes; a Etapa 3.11 completa não está concluída. Não foram acessados banco principal ou credenciais existentes, iniciados recursos Docker, executadas migrações ou limpeza real, nem criados commits/pushes nesta retomada.
 
 ## Implementado
 
@@ -68,7 +76,7 @@ Os limites 32 e 256 foram revisados estaticamente, não testados no PostgreSQL e
 | Situação | Tratamento previsto |
 | --- | --- |
 | Instalação principal continua com preparação manual, sem reconciliação automática | Não aplicar políticas novas ao principal sem decisão e autorização específicas |
-| E2E compartilha configuração da aplicação e mantém dados logicamente excluídos | Etapa 3.11 |
+| CLI e bootstrap E2E bloqueados; integração e execução isolada ainda pendentes | Etapa 3.11; componentes simulados em [E2E_ISOLATION.md](E2E_ISOLATION.md) |
 | API sem autenticação e sem host de escuta explicitamente restrito ao loopback | Etapa 3.12 |
 | Possível exposição de parâmetros SQL em logs de erro | Etapa 3.12 |
 | Limites de conteúdo/metadados e retenção indefinidos | Segurança e contratos |
@@ -84,6 +92,6 @@ O responsável relatou falha anterior na consulta `to_regconfig`. A mensagem exa
 
 ## Etapa e próxima atividade
 
-A Etapa 3.9 foi concluída no commit `ab6a868`. A Etapa 3.10 está tecnicamente validada; a Etapa 3.10.7 consolida sua documentação, aguardando revisão final, preparação do índice e commit mediante autorização. Nenhum commit da Etapa 3.10 foi realizado. A próxima implementação prevista é a Etapa 3.11, sem início automático.
+A Etapa 3.9 foi concluída no commit `ab6a868`; a implementação da Etapa 3.10 está no commit `e9d2e21`, os bloqueios iniciais E2E em `819f052` e o checkpoint dos componentes em `56aa67c`. A revisão e os testes simulados da Etapa 3.11.4A estão registrados acima e em [E2E_ISOLATION.md](E2E_ISOLATION.md). A próxima atividade é a integração controlada dos componentes com as factories e os E2E, preservando os bloqueios até sua revisão; validação real depende de autorização e confirmação de destino/isolamento.
 
 O README principal foi atualizado. `server/README.md` permanece genérico do NestJS e fora do escopo de edição. `server/AGENTS.md` foi preservado: sua referência a Observe não comprova integração nem autoriza ativá-la. A orientação local sobre evidências de produção exige acesso autorizado e dados disponíveis; sem eles, deve-se declarar a limitação, sem instalar ou conectar telemetria automaticamente. Não foi identificado conflito operacional para esta etapa documental; permanece a ambiguidade descritiva sobre telemetria no arquivo local preservado.

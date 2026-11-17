@@ -5,8 +5,8 @@ Planejamento não representa funcionalidade disponível nem autorização para i
 | Etapa | Escopo | Condição proposta de conclusão |
 | --- | --- | --- |
 | 3.9 | Documentação e instruções permanentes | Concluída no commit `ab6a868` |
-| 3.10 | Provisionamento reproduzível do PostgreSQL | Tecnicamente validado em ambiente descartável; documentação 3.10.7 aguarda revisão final e commit |
-| 3.11 | Isolamento dos testes E2E | Banco exclusivo, bloqueio de destino indevido e limpeza controlada |
+| 3.10 | Provisionamento reproduzível do PostgreSQL | Validado em ambiente descartável; implementação no commit `e9d2e21` |
+| 3.11 | Isolamento dos testes E2E | Bloqueios iniciais e componentes 3.11.4A validados por simulações; integração e validação real pendentes |
 | 3.12 | Segurança, proteção de dados e logs | Modelo de acesso, proteção da API, limites e redação de logs definidos e testados |
 | 4 | Busca textual em português | Configuração confirmada pelo catálogo, consulta parametrizada, índices e testes de relevância |
 | 5 | Ingestão e processamento de conhecimentos | Formatos e limites definidos; extração, origem e processamento testados |
@@ -18,7 +18,7 @@ Planejamento não representa funcionalidade disponível nem autorização para i
 
 A Etapa 3.10 incluiu scripts/infraestrutura (3.10.3), fábrica e validadores (3.10.4), validação real (3.10.5), limpeza autorizada dos oito recursos (3.10.6) e documentação (3.10.7). As evidências estão em [PROJECT_STATUS.md](PROJECT_STATUS.md) e os procedimentos em [PROVISIONING.md](PROVISIONING.md). O principal foi preservado, sem reprovisionamento ou adoção automática das políticas novas.
 
-A Etapa 3.11 continua pendente: isolar o banco dos E2E existentes, com proteção de destino e limpeza controlada. Validar o bootstrap em outra instância não conclui o isolamento da suíte da aplicação.
+A Etapa 3.11 está em andamento. A revisão e os testes simulados da 3.11.4A estão em [E2E_ISOLATION.md](E2E_ISOLATION.md); CLI, runner e bootstrap continuam bloqueados. Integrar as factories/setup e validar os 15 E2E em banco realmente isolado ainda são pendências. As simulações não concluem a etapa nem autorizam sua execução real.
 
 - Integrar o frontend após estabilização dos contratos, começando pelo CRUD existente e estados de carregamento, erro e vazio.
 - Planejar implantação e configuração por ambiente, incluindo proteção de rede.

@@ -20,6 +20,8 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | `infra/postgres/sql/verify.sql` | Verificação por catálogos em transação somente de leitura; não corrige desvios |
 | `scripts/Test-PostgresProvisioning.ps1` | Orquestra instância descartável e verifica configuração e identidade Docker |
 | `server/scripts/validate-postgres-provisioning.mjs` | Confirma identidade por Docker e TCP antes das escritas; valida migrações, permissões e persistência |
+| `server/scripts/e2e/` e `server/scripts/postgres/` | Núcleo/adaptadores de isolamento, broker e limpeza, validados por simulações na 3.11.4A; CLI e integração real bloqueadas |
+| `scripts/Set-PostgresValidationDirectoryAcl.ps1` | Adaptador de ACL Windows para os diretórios exclusivos do E2E; sintaxe verificada, execução real pendente |
 
 Fluxo atual: HTTP → validação Zod → controller → serviço → repositório TypeORM → PostgreSQL. O frontend ainda não chama a API; não tem persistência de mensagens nem IA. Componente e estilos do template permanecem no repositório.
 
@@ -68,7 +70,7 @@ Os scripts em `/docker-entrypoint-initdb.d` só são processados ao inicializar 
 
 Na validação descartável, o PowerShell cria credenciais e diretório com ACL restrita, confere rótulos, imagem, volumes, rede, mounts e porta, e registra evidências. O Node reconfirma esses metadados e compara o identificador do cluster obtido pelo socket do container com aquele recebido por TCP antes de inicializar as operações de migração ou escrita. A fábrica permite usar configuração explícita sem importar o datasource CLI que carrega `.env.migrations`.
 
-O procedimento central, incluindo as diferenças para uma instalação existente, está em [PROVISIONING.md](PROVISIONING.md). O verificador de catálogos não substitui autenticação real, migrações ou testes de persistência. O isolamento dos E2E da aplicação ainda pertence à Etapa 3.11.
+O procedimento central, incluindo as diferenças para uma instalação existente, está em [PROVISIONING.md](PROVISIONING.md). O verificador de catálogos não substitui autenticação real, migrações ou testes de persistência. Os componentes de isolamento E2E foram implementados e validados por simulações na Etapa 3.11.4A; a integração real permanece bloqueada. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
 
 ## Arquitetura futura
 

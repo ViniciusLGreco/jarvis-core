@@ -12,6 +12,22 @@ function fixture() {
   return { resource, manifest, effects };
 }
 describe('simulated scoped cleanup', () => {
+  it('notifies confirmed inventory before persistence fails and starts no next removal', async () => {
+    const f = fixture(), inventory = vi.fn();
+    vi.mocked(f.effects.persist).mockRejectedValue(new Error('synthetic-disk-error'));
+    const result = await cleanup.cleanupResources(f.manifest, f.resource, f.effects, { inventoryChanged: inventory });
+    expect(result.manifest.remaining).not.toContain('container'); expect(result.manifest.remaining).toContain('volume');
+    expect(result.manifest.error).toBe('CLEANUP_FAILED'); expect(f.effects.remove).toHaveBeenCalledTimes(1);
+    expect(inventory.mock.calls[0]![0].remaining).not.toContain('container');
+  });
+  it('keeps an operation pending if cancellation occurs before its acknowledgement', async () => {
+    const f = fixture(), abort = new AbortController(), inventory = vi.fn();
+    vi.mocked(f.effects.remove).mockImplementation(async () => { abort.abort(); });
+    const result = await cleanup.cleanupResources(f.manifest, f.resource, f.effects, { signal: abort.signal, inventoryChanged: inventory });
+    expect(result.manifest.remaining).toContain('container'); expect(result.manifest.resources.uncertain).toBe(true);
+    expect(result.manifest.error).toBe('CANCELLED'); expect(f.effects.remove).toHaveBeenCalledTimes(1);
+    expect(inventory).toHaveBeenCalledOnce();
+  });
   it.each(['no authorization', 'failed run', 'identity failed', 'uncertain resources'])('refuses cleanup for %s before a single removal', async (kind) => {
     const f = fixture();
     if (kind === 'no authorization') f.manifest.cleanupAuthorized = false;
@@ -50,5 +66,23 @@ describe('simulated scoped cleanup', () => {
     const f = fixture(); vi.mocked(f.effects.verifyRemaining).mockRejectedValue(new IsolationFailure('IDENTITY_MISMATCH'));
     const result = await cleanup.cleanupResources(f.manifest, f.resource, f.effects);
     expect(result.code).toBe(3); expect(f.effects.stop).toHaveBeenCalledOnce(); expect(f.effects.remove).not.toHaveBeenCalled();
+  });
+  it('preserves every remaining resource on an identity change after the first removal', async () => {
+    const f = fixture(); vi.mocked(f.effects.verifyRemaining).mockResolvedValueOnce().mockRejectedValueOnce(new IsolationFailure('IDENTITY_MISMATCH'));
+    const result = await cleanup.cleanupResources(f.manifest, f.resource, f.effects);
+    expect(result.code).toBe(3); expect(result.manifest.remaining).not.toContain('container');
+    expect(result.manifest.remaining).toContain('volume'); expect(result.manifest.identityFailed).toBe(true);
+    expect(f.effects.remove).toHaveBeenCalledTimes(1);
+  });
+  it('stops before the next destructive effect after cancellation during path verification', async () => {
+    const f = fixture(); const abort = new AbortController();
+    vi.mocked(f.effects.verifyPaths).mockImplementation(async () => { abort.abort(); });
+    const result = await cleanup.cleanupResources(f.manifest, f.resource, f.effects, { signal: abort.signal });
+    expect(result.manifest.resources.uncertain).toBe(true); expect(result.manifest.outcome).toBe('failed');
+    expect(f.effects.stop).not.toHaveBeenCalled(); expect(f.effects.remove).not.toHaveBeenCalled();
+  });
+  it('does not start verification or removal after the global deadline', async () => {
+    const f = fixture(); const result = await cleanup.cleanupResources(f.manifest, f.resource, f.effects, { deadline: 1000, now: () => 1000 });
+    expect(result.code).toBe(5); expect(f.effects.verifyAll).not.toHaveBeenCalled(); expect(f.effects.stop).not.toHaveBeenCalled();
   });
 });

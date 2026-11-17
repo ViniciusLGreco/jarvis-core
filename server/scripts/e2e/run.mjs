@@ -55,7 +55,11 @@ export async function orchestrateE2e(input, effects, { signal, now = Date.now, i
   const cancel = () => abort.abort(new IsolationFailure('CANCELLED'));
   signal?.addEventListener('abort', cancel, { once: true });
   if (signal?.aborted) cancel();
-  let privateReady = false, resources, clusterId, worker, closed = false, closeAttempted = false;
+  let privateReady = false, resources, clusterId, worker, closed = false, closeAttempted = false, terminal = false;
+  const active = () => {
+    if (abort.signal.aborted) throw abort.signal.reason;
+    ensure(!terminal, 'CANCELLED');
+  };
   const close = async () => {
     closeAttempted = true;
     let timer;
@@ -65,18 +69,27 @@ export async function orchestrateE2e(input, effects, { signal, now = Date.now, i
     } finally { clearTimeout(timer); }
   };
   const persist = async () => { if (privateReady) await effects.persist(manifestSchema.parse(manifest)); };
+  const inventoryChanged = (input) => {
+    const observation = manifestSchema.parse(input);
+    ensure(observation.runId === run.runId && observation.project === run.project, 'IDENTITY_MISMATCH');
+    // This is the authoritative lifecycle inventory, updated synchronously
+    // before cleanup awaits persistence. It remains current if the race times out.
+    manifest.remaining = manifest.remaining.filter((name) => observation.remaining.includes(name));
+    manifest.resources.uncertain ||= Boolean(observation.resources.uncertain);
+    manifest.identityFailed ||= observation.identityFailed;
+  };
   const recordResource = async (kind, value) => {
+    active();
     ensure(['containerId', 'networkId', 'volume'].includes(kind), 'IDENTITY_MISMATCH');
     ensure(kind === 'volume' ? value === `${run.project}_provision_data` : /^[a-f0-9]{64}$/.test(value), 'IDENTITY_MISMATCH');
     ensure(!manifest.resources[kind] || manifest.resources[kind] === value, 'IDENTITY_MISMATCH');
     manifest.resources[kind] = value;
     await persist();
   };
-  async function phase(name, action, limit = 60000) {
-    ensure(!manifest.identityFailed && order.indexOf(name) === order.indexOf(manifest.phase) + 1, 'IDENTITY_MISMATCH');
-    if (abort.signal.aborted) throw new IsolationFailure('CANCELLED');
+  async function bounded(action, limit = 60000) {
+    active();
     const timeout = Math.min(limit, deadline - now());
-    ensure(timeout > 0, 'TIMEOUT');
+    if (timeout <= 0) { abort.abort(new IsolationFailure('TIMEOUT')); active(); }
     let timer, cancelPhase;
     const expired = new Promise((_, fail) => { timer = setTimeout(() => { fail(new IsolationFailure('TIMEOUT')); abort.abort(new IsolationFailure('TIMEOUT')); }, timeout); });
     const cancelled = new Promise((_, fail) => {
@@ -84,16 +97,26 @@ export async function orchestrateE2e(input, effects, { signal, now = Date.now, i
       abort.signal.addEventListener('abort', cancelPhase, { once: true });
     });
     try {
-      const result = await Promise.race([Promise.resolve().then(() => action({ signal: abort.signal, recordResource, deadline })), expired, cancelled]);
-      manifest.phase = name; await persist(); return result;
+      return await Promise.race([Promise.resolve().then(async () => {
+        active();
+        const result = await action({ signal: abort.signal, recordResource, deadline, inventoryChanged });
+        active(); return result;
+      }), expired, cancelled]);
     } finally { clearTimeout(timer); abort.signal.removeEventListener('abort', cancelPhase); }
+  }
+  async function phase(name, action, limit = 60000) {
+    ensure(!manifest.identityFailed && order.indexOf(name) === order.indexOf(manifest.phase) + 1, 'IDENTITY_MISMATCH');
+    return bounded(async (control) => {
+      const result = await action(control); active();
+      manifest.phase = name; await persist(); active(); return result;
+    }, limit);
   }
   try {
     await phase('preconditions', (control) => effects.preconditions(run, control));
     manifest.remaining = ['lock'];
     await phase('reserved', (control) => effects.reserve(run, control));
     manifest.remaining.push('directory');
-    await phase('private', async (control) => { await effects.private(run, control); privateReady = true; });
+    await phase('private', async (control) => { await effects.private(run, control); active(); privateReady = true; });
     manifest.remaining.push('artifacts');
     await phase('compiled', (control) => effects.compile(run, control), 120000);
     await phase('configured', (control) => effects.configure(run, control));
@@ -103,6 +126,7 @@ export async function orchestrateE2e(input, effects, { signal, now = Date.now, i
       const result = resourceIdentitySchema.parse(await effects.create(run, control));
       ensure(result.runId === run.runId && result.project === run.project && result.port === run.port, 'IDENTITY_MISMATCH');
       await recordResource('containerId', result.containerId); await recordResource('volume', result.volume); await recordResource('networkId', result.network.id);
+      active();
       manifest.resources.uncertain = false;
       return result;
     });
@@ -120,11 +144,13 @@ export async function orchestrateE2e(input, effects, { signal, now = Date.now, i
     await phase('migrated', async (control) => {
       await effects.identity(resources, true, control);
       const ids = await effects.cluster(resources, control); assertCluster(clusterId, ids.socketId, ids.tcpId);
+      active();
       await effects.migrate(resources, control);
     }, 120000);
     worker = await phase('broker', async (control) => {
       const context = workerContextSchema.parse(await effects.broker(resources, clusterId, control));
-      ensure(context.containerId === resources.containerId && context.runId === run.runId && context.systemIdentifier === clusterId, 'IDENTITY_MISMATCH');
+      ensure(context.containerId === resources.containerId && context.runId === run.runId && context.systemIdentifier === clusterId &&
+        context.port === resources.port && context.imageId === resources.imageId && context.network.id === resources.network.id, 'IDENTITY_MISMATCH');
       return context;
     });
     await phase('published', (control) => effects.publish(worker, control));
@@ -135,27 +161,37 @@ export async function orchestrateE2e(input, effects, { signal, now = Date.now, i
     await phase('logs', async (control) => { await effects.identity(resources, true, control); await effects.logs(resources, control); });
     await phase('closed', close);
     await phase('succeeded', async () => {});
-    manifest.outcome = 'passed'; await persist();
+    manifest.outcome = 'passed'; await bounded(persist);
     if (options.cleanupOnSuccess) {
-      const cleanup = await effects.cleanup(manifest, resources);
+      const cleanup = await bounded((control) => effects.cleanup(manifestSchema.parse(manifest), resources, control), 180000);
       const cleanupManifest = manifestSchema.safeParse(cleanup?.manifest);
       ensure(cleanupManifest.success && cleanupManifest.data.runId === run.runId && cleanupManifest.data.project === run.project, 'CLEANUP_FAILED');
-      manifest.remaining = cleanupManifest.data.remaining;
-      if (cleanupManifest.data.identityFailed) throw new IsolationFailure('IDENTITY_MISMATCH');
-      ensure(cleanup.code === 0 && manifest.remaining.length === 0, 'CLEANUP_FAILED');
+      inventoryChanged(cleanupManifest.data);
+      manifest.resources.uncertain ||= Boolean(cleanupManifest.data.resources.uncertain);
+      if (cleanupManifest.data.identityFailed) { manifest.identityFailed = true; throw new IsolationFailure('IDENTITY_MISMATCH'); }
+      ensure(cleanup.code === 0 && cleanupManifest.data.outcome === 'passed' && cleanupManifest.data.phase === 'cleaned' && !manifest.resources.uncertain && manifest.remaining.length === 0, 'CLEANUP_FAILED');
       manifest.phase = 'cleaned'; manifest.remaining = [];
       // Directory has been removed; never recreate it to write a final status.
-    } else { manifest.phase = 'preserved'; await persist(); }
+    } else { manifest.phase = 'preserved'; await bounded(persist); }
   } catch (error) {
     const code = error instanceof IsolationFailure && errorCodes.has(error.code) ? error.code : 'ISOLATION_FAILED';
-    manifest.identityFailed = ['IDENTITY_MISMATCH', 'CLUSTER_MISMATCH', 'SESSION_MISMATCH'].includes(code);
+    terminal = true;
+    // Poison every adapter on any failure, before closing shared connections.
+    abort.abort(new IsolationFailure(code));
+    manifest.identityFailed ||= ['IDENTITY_MISMATCH', 'CLUSTER_MISMATCH', 'SESSION_MISMATCH'].includes(code);
     if (['TIMEOUT', 'CANCELLED'].includes(code)) manifest.resources.uncertain = true;
     manifest.phase = 'failed'; manifest.outcome = 'failed'; manifest.error = code;
     if (!closed && !closeAttempted) {
       try { await close(); } catch { manifest.resources.uncertain = true; }
     }
-    try { await persist(); } catch { /* No unsafe fallback path for a manifest. */ }
-  } finally { signal?.removeEventListener('abort', cancel); }
+    if (!closed) manifest.resources.uncertain = true;
+    if (manifest.remaining.includes('directory')) {
+      let timer;
+      try { await Promise.race([persist(), new Promise((_, fail) => { timer = setTimeout(() => fail(new IsolationFailure('TIMEOUT')), 5000); })]); }
+      catch { /* No unsafe fallback path for a manifest. */ }
+      finally { clearTimeout(timer); }
+    }
+  } finally { terminal = true; signal?.removeEventListener('abort', cancel); }
   const code = manifest.outcome === 'passed' ? 0 : ({ CANCELLED: 130, TIMEOUT: 4, IDENTITY_MISMATCH: 3, CLUSTER_MISMATCH: 3, SESSION_MISMATCH: 3, CLEANUP_FAILED: 5 }[manifest.error] ?? 1);
   return { code, manifest: manifestSchema.parse(manifest) };
 }

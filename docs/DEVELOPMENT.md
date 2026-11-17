@@ -60,14 +60,14 @@ Os procedimentos operacionais deste documento não autorizam sua execução por 
 | `server/` | `npm.cmd run test:watch` | Testes em observação |
 | `server/` | `npm.cmd run test:debug` | Testes com depuração |
 | `server/` | `npm.cmd run test:cov` | Testes e artefatos de cobertura |
-| `server/` | `npm.cmd run test:e2e` | HTTP com acesso e escrita no banco |
+| `server/` | `npm.cmd run test:e2e` | CLI bloqueada; ainda não inicia infraestrutura ou E2E reais |
 | Ambos, separadamente | `npm.cmd audit` | Consulta vulnerabilidades no registro; requer rede |
 
 Não existem scripts de teste ou lint no frontend. Não execute correções automáticas de dependências sem autorização. Auditoria não substitui revisão de segurança.
 
 ## E2E e migrações
 
-E2E importa `AppModule`, usa a configuração da aplicação e limpa por exclusão lógica. Não há banco exclusivo imposto pela configuração. Não executar presumindo ausência de impacto em `jarvis_core`; o isolamento está previsto na Etapa 3.11.
+A CLI, o setup E2E e a autorização interna de bootstrap estão bloqueados. Os componentes da orquestração isolada foram revisados e validados por simulações na 3.11.4A, conforme [E2E_ISOLATION.md](E2E_ISOLATION.md). A integração das factories/setup e os 15 E2E reais continuam pendentes; não contornar esses bloqueios nem presumir segurança para `jarvis_core`.
 
 Os scripts abaixo existem em `server/package.json`. São um inventário de capacidades, não uma sequência de preparação ou validação. Consultas e aplicações autorizadas devem partir de `server/`:
 

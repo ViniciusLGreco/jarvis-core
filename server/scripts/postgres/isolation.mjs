@@ -84,7 +84,7 @@ export async function executeAction(plan, action, { env = {}, timeout = 60000, s
   if (signal?.aborted) throw new IsolationFailure('CANCELLED');
   return new Promise((ok, fail) => {
     let child;
-    let out = '', err = '', bytes = 0, terminal = false, aborted;
+    let out = '', err = '', bytes = 0, terminal = false;
     const finish = (error, result) => {
       if (terminal) return;
       terminal = true; clearTimeout(timer); signal?.removeEventListener('abort', cancel);
@@ -92,13 +92,19 @@ export async function executeAction(plan, action, { env = {}, timeout = 60000, s
     };
     // Do not force-kill a process or delete resources on timeout. IPC is the
     // cooperative channel; unresolved native children are recorded by caller.
-    const cancel = () => { aborted = 'CANCELLED'; if (child?.connected) child.send({ type: 'cancel' }); finish(new IsolationFailure(aborted)); };
-    const timer = setTimeout(() => { aborted = 'TIMEOUT'; if (child?.connected) child.send({ type: 'cancel' }); finish(new IsolationFailure(aborted)); }, timeout);
+    const stop = (code) => {
+      if (terminal) return;
+      try { if (child?.connected) child.send({ type: 'cancel' }, () => {}); } catch { /* Closed IPC never exposes native errors. */ }
+      finish(new IsolationFailure(code));
+    };
+    const cancel = () => stop(signal?.reason instanceof IsolationFailure && signal.reason.code === 'TIMEOUT' ? 'TIMEOUT' : 'CANCELLED');
+    const timer = setTimeout(() => stop('TIMEOUT'), timeout);
     try {
       child = spawnProcess(command.executable, [...command.args], { shell: false, windowsHide: true, env: childEnvironment(env, Object.fromEntries(Object.entries(env).filter(([key]) => /^(DOCKER_|JARVIS_|NODE_ENV$)/.test(key)))), stdio: ['ignore', 'pipe', 'pipe'] });
       const capture = (kind) => (chunk) => {
+        if (terminal) return;
         bytes += Buffer.byteLength(chunk);
-        if (bytes > 2 * 1024 * 1024) { finish(new IsolationFailure('OUTPUT_LIMIT')); return; }
+        if (bytes > 2 * 1024 * 1024) { stop('OUTPUT_LIMIT'); return; }
         if (kind === 'out') out += chunk.toString('utf8'); else err += chunk.toString('utf8');
       };
       child.stdout.on('data', capture('out')); child.stderr.on('data', capture('err'));
@@ -149,8 +155,8 @@ export async function reservePort(run, { io = fs, verifyDirectory, checkPort } =
   catch { throw new IsolationFailure('PORT_RESERVED'); }
   // Initial private ownership record also identifies a run that fails before
   // its credential directory can safely contain the detailed manifest.
-  await handle.writeFile(JSON.stringify({ ...run, phase: 'reserved' }));
-  await handle.close();
+  try { await handle.writeFile(JSON.stringify({ ...run, phase: 'reserved' })); }
+  finally { await handle.close(); }
   try { await checkPort(run.host, run.port); }
   catch { throw new IsolationFailure('PORT_OCCUPIED'); }
   // Retained with the manifest until scoped, authorized cleanup.
@@ -183,6 +189,7 @@ export function validateCompose(model, run, root, credentials) {
   const s = model?.services?.postgres;
   ensure(model?.name === run.project && Object.keys(model.services ?? {}).length === 1 && s && !s.container_name, 'COMPOSE_REJECTED');
   ensure(s.image === EXPECTED_IMAGE && s.restart === 'no', 'COMPOSE_REJECTED');
+  ensure(!s.privileged && !s.network_mode && !s.pid && !s.ipc && !s.devices && !s.cap_add && !s.build && !s.env_file && !s.logging && !s.volumes_from, 'COMPOSE_REJECTED');
   ensure(JSON.stringify(s.entrypoint) === JSON.stringify(['/bin/bash', '/docker-entrypoint-initdb.d/10-provision.sh', '--entrypoint']), 'COMPOSE_REJECTED');
   ensure(JSON.stringify(s.command) === JSON.stringify(['postgres', '-c', 'password_encryption=scram-sha-256']), 'COMPOSE_REJECTED');
   const environment = {
@@ -193,7 +200,7 @@ export function validateCompose(model, run, root, credentials) {
   };
   ensure(JSON.stringify(Object.keys(s.environment ?? {}).sort()) === JSON.stringify(Object.keys(environment).sort()), 'COMPOSE_REJECTED');
   for (const [key, value] of Object.entries(environment)) ensure(s.environment[key] === value, 'COMPOSE_REJECTED');
-  ensure(s.ports?.length === 1 && s.ports[0].host_ip === run.host && Number(s.ports[0].published) === run.port && s.ports[0].target === 5432, 'COMPOSE_REJECTED');
+  ensure(s.ports?.length === 1 && s.ports[0].host_ip === run.host && Number(s.ports[0].published) === run.port && s.ports[0].target === 5432 && (!s.ports[0].protocol || s.ports[0].protocol === 'tcp'), 'COMPOSE_REJECTED');
   ensure(Object.keys(model.volumes ?? {}).length === 1 && model.volumes.provision_data?.name === `${run.project}_provision_data` && !model.volumes.provision_data.external, 'COMPOSE_REJECTED');
   ensure(Object.keys(model.networks ?? {}).length === 1 && model.networks.default?.name === `${run.project}_default` && !model.networks.default.external, 'COMPOSE_REJECTED');
   ensure(s.tmpfs?.length === 1 && s.tmpfs[0] === '/run/jarvis-secrets:rw,noexec,nosuid,nodev,size=64k,mode=0700', 'COMPOSE_REJECTED');
@@ -223,16 +230,19 @@ export function assertResourceIdentity(context, snapshot, { running = true } = {
   const { container: c, volume: v, network: n, binds, volumeUsers } = snapshot;
   ensure(c?.Id === e.containerId && c.State?.Running === running && c.Config?.Image === e.image && c.Image === e.imageId);
   ensure(c.Config.Labels?.['com.docker.compose.project'] === e.project && c.Config.Labels?.['com.docker.compose.service'] === 'postgres');
-  const ports = c.NetworkSettings?.Ports?.['5432/tcp'];
-  ensure(Object.keys(c.NetworkSettings?.Ports ?? {}).length === 1 && ports?.length === 1 && ports[0].HostIp === e.host && ports[0].HostPort === String(e.port));
+  // Docker clears runtime port mappings on stop; configured bindings persist.
+  const mappings = running ? c.NetworkSettings?.Ports : c.HostConfig?.PortBindings;
+  const ports = mappings?.['5432/tcp'];
+  ensure(Object.keys(mappings ?? {}).length === 1 && ports?.length === 1 && ports[0].HostIp === e.host && ports[0].HostPort === String(e.port));
   const volumes = c.Mounts?.filter((m) => m.Type === 'volume');
   ensure(volumes?.length === 1 && volumes[0].Name === e.volume && volumes[0].Destination === '/var/lib/postgresql/data');
   ensure(v?.Name === e.volume && v.Driver === 'local' && Object.keys(v.Options ?? {}).length === 0 && v.Labels?.['com.docker.compose.project'] === e.project && v.Labels?.['com.docker.compose.volume'] === 'provision_data');
   const networks = Object.values(c.NetworkSettings?.Networks ?? {});
   ensure(networks.length === 1 && networks[0].NetworkID === e.network.id);
-  ensure(n?.Id === e.network.id && n.Name === e.network.name && n.Labels?.['com.docker.compose.project'] === e.project);
+  ensure(n?.Id === e.network.id && n.Name === e.network.name && n.Labels?.['com.docker.compose.project'] === e.project && n.Labels?.['com.docker.compose.network'] === 'default');
   ensure(Object.keys(n.Containers ?? {}).every((id) => id === e.containerId));
   ensure(Array.isArray(volumeUsers) && volumeUsers.length === 1 && volumeUsers[0] === e.containerId);
+  ensure(snapshot.projectContainers?.length === 1 && snapshot.projectContainers[0] === e.containerId);
   const actualBinds = c.Mounts.filter((m) => m.Type === 'bind');
   ensure(binds?.length === 5 && actualBinds.length === 5);
   for (const b of binds) ensure(actualBinds.some((m) => m.Destination === b.target && m.RW === false && canonicalDockerPath(m.Source) === canonicalDockerPath(b.source)));
@@ -240,8 +250,26 @@ export function assertResourceIdentity(context, snapshot, { running = true } = {
   return true;
 }
 
+export function assertRemainingResourceIdentity(context, snapshot, remaining) {
+  const e = resourceIdentitySchema.parse(context);
+  if (remaining.includes('container')) return assertResourceIdentity(e, snapshot, { running: false });
+  ensure(Array.isArray(snapshot.projectContainers) && snapshot.projectContainers.length === 0);
+  if (remaining.includes('volume')) {
+    const v = snapshot.volume;
+    ensure(v?.Name === e.volume && v.Driver === 'local' && Object.keys(v.Options ?? {}).length === 0 &&
+      v.Labels?.['com.docker.compose.project'] === e.project && v.Labels?.['com.docker.compose.volume'] === 'provision_data');
+    ensure(Array.isArray(snapshot.volumeUsers) && snapshot.volumeUsers.length === 0);
+  }
+  if (remaining.includes('network')) {
+    const n = snapshot.network;
+    ensure(n?.Id === e.network.id && n.Name === e.network.name && n.Labels?.['com.docker.compose.project'] === e.project &&
+      n.Labels?.['com.docker.compose.network'] === 'default' && Object.keys(n.Containers ?? {}).length === 0);
+  }
+  return true;
+}
+
 export function assertCluster(expected, socketId, tcpId) {
-  ensure(expected === socketId && expected === tcpId, 'CLUSTER_MISMATCH');
+  ensure(typeof expected === 'string' && /^[1-9][0-9]{0,19}$/.test(expected) && BigInt(expected) <= 18446744073709551615n && expected === socketId && expected === tcpId, 'CLUSTER_MISMATCH');
 }
 export function assertVerificationRows(rows) {
   ensure(Array.isArray(rows) && rows.length === 16 && new Set(rows.map((r) => r.verificacao)).size === 16 && rows.every((r) => /^[a-z0-9_]+$/.test(r.verificacao) && r.ok === true), 'PROVISIONING_FAILED');
@@ -253,6 +281,46 @@ export function assertNoSecretOutput(output, passwords) {
   for (const secret of Object.values(passwords)) for (const form of [secret, Buffer.from(secret).toString('base64'), Buffer.from(secret).toString('hex')]) ensure(!output.includes(form), 'LOG_SECRET_DETECTED');
 }
 
+// In-process journal only. Revisions do not claim durability across crashes.
+// Once cleanup can begin, inventory may only shrink. Old callers may still
+// report diagnostics, but cannot resurrect confirmed removals or erase failure.
+export function createManifestJournal() {
+  let latest, revision = 0, cleanup = false;
+  return {
+    accept(input) {
+      const next = manifestSchema.parse(input);
+      if (latest) {
+        ensure(next.runId === latest.runId && next.project === latest.project, 'IDENTITY_MISMATCH');
+        for (const key of ['containerId', 'volume', 'networkId']) {
+          if (latest.resources[key]) {
+            ensure(!next.resources[key] || next.resources[key] === latest.resources[key], 'IDENTITY_MISMATCH');
+            next.resources[key] = latest.resources[key];
+          }
+        }
+        // Snapshots cannot confirm removals. Only the cleanup acknowledgement
+        // channel below may change this inventory after cleanup becomes possible.
+        if (cleanup) next.remaining = [...latest.remaining];
+        if (cleanup || latest.outcome === 'failed') next.resources.uncertain ||= Boolean(latest.resources.uncertain);
+        next.identityFailed ||= latest.identityFailed;
+        if (latest.outcome === 'failed') {
+          next.phase = 'failed'; next.outcome = 'failed'; next.error = latest.error;
+        } else if (cleanup && next.outcome === 'pending') {
+          next.phase = latest.phase; next.outcome = latest.outcome; next.error = latest.error;
+        }
+      }
+      cleanup ||= next.outcome === 'passed' && ['succeeded', 'preserved'].includes(next.phase);
+      latest = next; revision++;
+      return { revision, manifest: manifestSchema.parse(latest) };
+    },
+    confirmRemoval(name) {
+      ensure(cleanup && latest && latest.remaining.includes(name), 'IDENTITY_MISMATCH');
+      latest.remaining = latest.remaining.filter((value) => value !== name);
+      revision++;
+    },
+    current() { return latest ? { revision, manifest: manifestSchema.parse(latest) } : undefined; },
+  };
+}
+
 /** Native adapters, assembled explicitly by a trusted caller only. The public
  * executor does not instantiate them in 4A. No credentials/config are read here.
  * Windows is enforced; Linux transport/ACL support is not silently inferred.
@@ -260,8 +328,8 @@ export function assertNoSecretOutput(output, passwords) {
 export function createNativeEffects(run, tools, root, { io = fs, runAction = executeAction, baseEnv = process.env } = {}) {
   runIdentifiersSchema.parse(run);
   const rawIo = io;
-  let activeControl = {};
-  const active = () => ensure(!activeControl.signal?.aborted, 'CANCELLED');
+  let activeControl = {}, closing = false;
+  const active = () => ensure(!closing && !activeControl.signal?.aborted, 'CANCELLED');
   io = new Proxy(rawIo, { get(target, key) {
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? (...args) => { active(); return value.apply(target, args); } : value;
@@ -277,8 +345,11 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
     JARVIS_PROVISION_ADMIN_FILE: expectedCredentials.admin, JARVIS_PROVISION_MIGRATOR_FILE: expectedCredentials.migrator,
     JARVIS_PROVISION_APP_FILE: expectedCredentials.app,
   });
-  let credentials, passwords, binds, identity, clients = {}, source, broker, hashes;
+  let credentials, passwords, binds, identity, clients = {}, source, broker, hashes, persistence = Promise.resolve();
+  const journal = createManifestJournal();
   const command = async (action, control = activeControl, commands = plan, allowFailure = false) => {
+    ensure(!control.signal?.aborted, 'CANCELLED');
+    ensure(control.deadline === undefined || Date.now() < control.deadline, 'TIMEOUT');
     ensure(!control.signal?.aborted, 'CANCELLED');
     const result = await runAction(commands, action, { env, signal: control.signal, timeout: Math.max(1, Math.min(60000, (control.deadline ?? Date.now() + 60000) - Date.now())) });
     ensure(allowFailure || result.code === 0, 'PROCESS_FAILED'); return result;
@@ -296,6 +367,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
       volume: json((await command('inspect-volume', control, commands)).out)[0],
       network: json((await command('inspect-network', control, commands)).out)[0],
       volumeUsers: (await command('volume-users', control, commands)).out.trim().split(/\r?\n/).filter(Boolean), binds,
+      projectContainers: (await command('existing', control)).out.trim().split(/\r?\n/).filter(Boolean),
     };
   };
   const native = {
@@ -336,13 +408,24 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
       ({ credentials, passwords } = await createPrivateFiles(run, { io, verifyAcl: acl }));
     },
     async persist(manifest) {
-      manifest = manifestSchema.parse(manifest);
-      // Bookkeeping after cancellation is limited to this already secured path.
-      await acl(directory, 'Verify', true); await checkPathTree(directory, { io: rawIo, recursive: true });
-      const path = join(directory, 'manifest.json');
-      const temporary = join(directory, 'manifest.next.json');
-      await rawIo.writeFile(temporary, JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
-      await rawIo.rename(temporary, path); // Never fall back to repository/.env paths.
+      const accepted = journal.accept(manifest);
+      // Serialize snapshots: a late phase write cannot overwrite the final
+      // failure inventory. Cancellation bookkeeping uses only secured paths.
+      const operation = persistence.then(async () => {
+        // Reconcile at execution time, not only when queued. A newer observation
+        // may have arrived while an older filesystem operation was pending.
+        ensure(journal.current().revision >= accepted.revision, 'IDENTITY_MISMATCH');
+        const snapshot = journal.current();
+        await acl(directory, 'Verify', true); await checkPathTree(directory, { io: rawIo, recursive: true });
+        const path = join(directory, 'manifest.json');
+        const temporary = join(directory, 'manifest.next.json');
+        const current = journal.current();
+        ensure(current.revision >= snapshot.revision, 'IDENTITY_MISMATCH');
+        await rawIo.writeFile(temporary, JSON.stringify(current.manifest), { flag: 'wx', mode: 0o600 });
+        await rawIo.rename(temporary, path); // Never fall back to repository/.env paths.
+      });
+      persistence = operation.catch(() => {});
+      return operation;
     },
     async compile(_run, control) {
       let path = join(root, 'server');
@@ -400,10 +483,11 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
       const { default: pg } = await import('pg');
       try {
         for (const role of ['admin', 'migrator', 'app']) {
+          active();
           const client = new pg.Client({ host: run.host, port: run.port, database: run.database, user: `jarvis_${role}`, password: passwords[role], ssl: false,
             options: '', replication: false, client_encoding: 'UTF8',
             connectionTimeoutMillis: 5000, query_timeout: 15000, statement_timeout: 15000, application_name: 'jarvis-e2e-parent' });
-          clients[role] = client; client.on('error', () => {}); await client.connect();
+          clients[role] = client; client.on('error', () => {}); await client.connect(); active();
           const query = client.query.bind(client);
           client.query = (...args) => { active(); return query(...args); };
           const row = (await client.query(SESSION_SQL)).rows[0];
@@ -428,6 +512,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
         const { createMigrationOptions } = await import(pathToFileURL(join(build, 'database/migration-options.js')).href);
         const { DataSource } = await import('typeorm');
         const { default: pg } = await import('pg');
+        active();
         class AbortAwareClient extends pg.Client {
           connect(...args) { active(); return super.connect(...args); }
           query(...args) { active(); return super.query(...args); }
@@ -435,7 +520,9 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
         class AbortAwarePool extends pg.Pool { constructor(options) { super({ ...options, Client: AbortAwareClient }); } }
         const options = createMigrationOptions({ host: run.host, port: run.port, database: run.database, username: 'jarvis_migrator', password: passwords.migrator }, build);
         source = new DataSource({ ...options, driver: { ...pg, Pool: AbortAwarePool }, extra: { ...options.extra, options: '', replication: false, client_encoding: 'UTF8', statement_timeout: 15000, query_timeout: 15000 } });
-        await source.initialize(); ensure((await source.query('SELECT current_user AS role'))[0].role === 'jarvis_migrator', 'MIGRATION_FAILED');
+        await source.initialize();
+        if (closing || activeControl.signal?.aborted) { await source.destroy(); active(); }
+        ensure((await source.query('SELECT current_user AS role'))[0].role === 'jarvis_migrator', 'MIGRATION_FAILED');
         await source.runMigrations(); ensure(!(await source.showMigrations()), 'MIGRATION_FAILED');
         const permissions = await clients.admin.query(`SELECT
           has_table_privilege('jarvis_app','app.knowledge_sources','SELECT') AND
@@ -452,6 +539,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
       const capability = randomBytes(48).toString('base64url'); passwords.broker = capability;
       await io.writeFile(join(directory, 'broker.capability'), capability, { flag: 'wx', mode: 0o600 });
       const { startBroker } = await import('../e2e/broker.mjs');
+      active();
       let context;
       broker = await startBroker({
         context: (port) => (context = { ...resource, state: 'ready', systemIdentifier, credentials: { app: credentials.app }, sourceHashes: hashes,
@@ -459,6 +547,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
         capability, admin: clients.admin, deadline: control.deadline,
         verifyIdentity: async () => { await native.identity(resource, true, control); const ids = await native.cluster(resource, control); assertCluster(systemIdentifier, ids.socketId, ids.tcpId); },
       });
+      if (closing || activeControl.signal?.aborted) { await broker.close(); active(); }
       return context;
     },
     async publish(context) {
@@ -467,49 +556,81 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
     },
     async vitest(context) { return (await import('../e2e/vitest-runner.mjs')).startProtectedVitest(context); },
     async close() {
-      const results = await Promise.allSettled([...(broker ? [broker.close()] : []), ...(source?.isInitialized ? [source.destroy()] : []), ...Object.values(clients).map((client) => client.end())]);
-      ensure(results.every((result) => result.status === 'fulfilled'), 'PROCESS_FAILED');
+      closing = true;
+      // Stop accepting and attesting sessions before ending the admin client.
+      const brokerResult = await Promise.allSettled(broker ? [broker.close()] : []);
+      const results = await Promise.allSettled([...(source?.isInitialized ? [source.destroy()] : []), ...Object.values(clients).map((client) => client.end())]);
+      ensure([...brokerResult, ...results].every((result) => result.status === 'fulfilled'), 'PROCESS_FAILED');
     },
     async logs(resource, control) {
       const result = await command('logs', control, resourcePlan(resource, tools, root));
       assertNoSecretOutput(result.out + result.err, passwords);
     },
-    async cleanup(manifest, resource) {
+    async cleanup(manifest, resource, control) {
+      const initial = journal.accept(manifest);
+      ensure(initial.manifest.outcome === 'passed' && !initial.manifest.resources.uncertain, 'CLEANUP_FAILED');
       const commands = resourcePlan(resource, tools, root);
+      const cleanupActive = () => { ensure(!control.signal.aborted, 'CANCELLED'); ensure(Date.now() < control.deadline, 'TIMEOUT'); };
+      cleanupActive();
       const { cleanupResources } = await import('../e2e/cleanup.mjs');
       return cleanupResources(manifest, resource, {
-        verifyAll: async () => assertResourceIdentity(resource, await snapshot(resource)),
+        verifyAll: async () => {
+          assertResourceIdentity(resource, await snapshot(resource, control));
+          for (const [path, expected] of Object.entries(hashes)) ensure(digest(await rawIo.readFile(join(root, path))) === expected);
+          cleanupActive();
+          // The ordinary clients are already closed. A new, read-only admin
+          // session re-identifies the cluster immediately before any stop.
+          const { default: pg } = await import('pg');
+          cleanupActive();
+          const client = new pg.Client({ host: run.host, port: run.port, database: run.database, user: 'jarvis_admin', password: passwords.admin,
+            ssl: false, options: '', replication: false, client_encoding: 'UTF8', connectionTimeoutMillis: 5000,
+            query_timeout: 5000, statement_timeout: 5000, application_name: 'jarvis-e2e-cleanup' });
+          client.on('error', () => {});
+          try {
+            await client.connect(); cleanupActive();
+            const socketId = (await command('cluster', control, commands)).out.trim(); cleanupActive();
+            const tcpId = (await client.query(CONTROL_SQL)).rows[0]?.id;
+            assertCluster(identity.systemIdentifier, socketId, tcpId);
+          } finally { await client.end(); }
+        },
         verifyPaths: async (m) => {
-          if (m.remaining.includes('directory')) { await acl(directory); await checkPathTree(directory, { io, recursive: true }); }
-          if (m.remaining.includes('artifacts')) { await acl(artifactRoot); await checkPathTree(artifactRoot, { io, recursive: true }); }
+          if (m.remaining.includes('directory')) { await acl(directory); await checkPathTree(directory, { io: rawIo, recursive: true }); }
+          if (m.remaining.includes('artifacts')) { await acl(artifactRoot); await checkPathTree(artifactRoot, { io: rawIo, recursive: true }); }
           if (m.remaining.includes('lock')) await acl(join(tmpdir(), 'jarvis-e2e-locks'));
         },
-        stop: async () => command('stop', {}, commands),
-        verifyRemaining: async (name) => {
-          if (name === 'container') { assertResourceIdentity(resource, await snapshot(resource), { running: false }); return; }
-          if (name === 'volume') {
-            const v = json((await command('inspect-volume', {}, commands)).out)[0];
-            ensure(v.Name === resource.volume && v.Labels?.['com.docker.compose.project'] === run.project && v.Driver === 'local' && Object.keys(v.Options ?? {}).length === 0);
-            ensure((await command('volume-users', {}, commands)).out.trim() === '');
+        stop: async () => command('stop', control, commands),
+        verifyRemaining: async (_name, _resources, manifest) => {
+          const remaining = manifest.remaining;
+          let current;
+          if (remaining.includes('container')) current = await snapshot(resource, control);
+          else {
+            current = { projectContainers: (await command('existing', control)).out.trim().split(/\r?\n/).filter(Boolean) };
+            if (remaining.includes('volume')) {
+              current.volume = json((await command('inspect-volume', control, commands)).out)[0];
+              current.volumeUsers = (await command('volume-users', control, commands)).out.trim().split(/\r?\n/).filter(Boolean);
+            }
+            if (remaining.includes('network')) current.network = json((await command('inspect-network', control, commands)).out)[0];
           }
-          if (name === 'network') {
-            const n = json((await command('inspect-network', {}, commands)).out)[0];
-            ensure(n.Id === resource.network.id && n.Name === resource.network.name && n.Labels?.['com.docker.compose.project'] === run.project && Object.keys(n.Containers ?? {}).length === 0);
-          }
+          assertRemainingResourceIdentity(resource, current, remaining);
         },
         remove: async (name) => {
-          if (['container', 'volume', 'network'].includes(name)) { await command(`remove-${name}`, {}, commands); return; }
+          if (['container', 'volume', 'network'].includes(name)) { await command(`remove-${name}`, control, commands); return; }
           if (name === 'lock') {
             const path = join(tmpdir(), 'jarvis-e2e-locks', `${run.port}.lock`);
-            await checkPathTree(path, { io }); const owner = json(await io.readFile(path, 'utf8'));
-            ensure(owner.runId === run.runId && owner.project === run.project); await io.unlink(path); return;
+            await checkPathTree(path, { io: rawIo }); const owner = json(await rawIo.readFile(path, 'utf8'));
+            ensure(owner.runId === run.runId && owner.project === run.project); cleanupActive(); await rawIo.unlink(path); return;
           }
           const path = name === 'directory' ? directory : artifactRoot;
           // Literal, verified absolute paths only; no shell or force removal.
-          await checkPathTree(path, { io, recursive: true }); await io.rm(path, { recursive: true, force: false });
+          await checkPathTree(path, { io: rawIo, recursive: true }); cleanupActive(); await rawIo.rm(path, { recursive: true, force: false });
         },
         persist: native.persist,
-      });
+      }, { ...control, inventoryChanged: (observation) => {
+        for (const name of journal.current().manifest.remaining) {
+          if (!observation.remaining.includes(name)) journal.confirmRemoval(name);
+        }
+        control.inventoryChanged?.(observation);
+      } });
     },
   };
   return Object.fromEntries(Object.entries(native).map(([name, action]) => [name, async (...args) => {
