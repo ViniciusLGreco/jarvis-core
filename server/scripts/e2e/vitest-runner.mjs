@@ -65,6 +65,7 @@ export function createVitestTransport(child, input, { timeout = 180000, signal }
 
 export async function startProtectedVitest(context) {
   workerContextSchema.parse(context);
-  // No boolean/JSON/callback can bypass the missing internal bootstrap issuer.
+  // Process-local issuance exists; cross-process authority delivery and the
+  // functional E2E adaptation are still pending. Never enable them via JSON.
   throw new IsolationFailure('INTEGRATION_PENDING');
 }

@@ -485,7 +485,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
         for (const role of ['admin', 'migrator', 'app']) {
           active();
           const client = new pg.Client({ host: run.host, port: run.port, database: run.database, user: `jarvis_${role}`, password: passwords[role], ssl: false,
-            options: '', replication: false, client_encoding: 'UTF8',
+            options: '-c search_path=app,public', replication: 'false', sslnegotiation: 'postgres', client_encoding: 'UTF8',
             connectionTimeoutMillis: 5000, query_timeout: 15000, statement_timeout: 15000, application_name: 'jarvis-e2e-parent' });
           clients[role] = client; client.on('error', () => {}); await client.connect(); active();
           const query = client.query.bind(client);
@@ -519,7 +519,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
         }
         class AbortAwarePool extends pg.Pool { constructor(options) { super({ ...options, Client: AbortAwareClient }); } }
         const options = createMigrationOptions({ host: run.host, port: run.port, database: run.database, username: 'jarvis_migrator', password: passwords.migrator }, build);
-        source = new DataSource({ ...options, driver: { ...pg, Pool: AbortAwarePool }, extra: { ...options.extra, options: '', replication: false, client_encoding: 'UTF8', statement_timeout: 15000, query_timeout: 15000 } });
+        source = new DataSource({ ...options, driver: { ...pg, Pool: AbortAwarePool }, extra: { ...options.extra, options: '-c search_path=app,public', replication: 'false', sslnegotiation: 'postgres', client_encoding: 'UTF8', statement_timeout: 15000, query_timeout: 15000 } });
         await source.initialize();
         if (closing || activeControl.signal?.aborted) { await source.destroy(); active(); }
         ensure((await source.query('SELECT current_user AS role'))[0].role === 'jarvis_migrator', 'MIGRATION_FAILED');
@@ -545,6 +545,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
         context: (port) => (context = { ...resource, state: 'ready', systemIdentifier, credentials: { app: credentials.app }, sourceHashes: hashes,
           broker: { host: '127.0.0.1', port, capabilityFile: join(directory, 'broker.capability') } }),
         capability, admin: clients.admin, deadline: control.deadline,
+        verifyPaths: async () => { await acl(directory); await checkPathTree(directory, { io, recursive: true }); },
         verifyIdentity: async () => { await native.identity(resource, true, control); const ids = await native.cluster(resource, control); assertCluster(systemIdentifier, ids.socketId, ids.tcpId); },
       });
       if (closing || activeControl.signal?.aborted) { await broker.close(); active(); }
@@ -583,7 +584,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
           const { default: pg } = await import('pg');
           cleanupActive();
           const client = new pg.Client({ host: run.host, port: run.port, database: run.database, user: 'jarvis_admin', password: passwords.admin,
-            ssl: false, options: '', replication: false, client_encoding: 'UTF8', connectionTimeoutMillis: 5000,
+            ssl: false, options: '-c search_path=app,public', replication: 'false', sslnegotiation: 'postgres', client_encoding: 'UTF8', connectionTimeoutMillis: 5000,
             query_timeout: 5000, statement_timeout: 5000, application_name: 'jarvis-e2e-cleanup' });
           client.on('error', () => {});
           try {

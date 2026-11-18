@@ -54,6 +54,8 @@ export function createE2eDatabaseOptions(
   return {
     ...options,
     logging: false,
-    extra: { ...options.extra, application_name: config.applicationName },
+    extra: { ...options.extra, application_name: config.applicationName,
+      options: '-c search_path=app,public', replication: 'false', ssl: false, sslnegotiation: 'postgres', client_encoding: 'UTF8',
+      statement_timeout: 15000, query_timeout: 15000 },
   };
 }

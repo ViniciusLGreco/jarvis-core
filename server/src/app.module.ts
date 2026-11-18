@@ -34,7 +34,7 @@ export class AppModule {
 
   static forE2e(input: unknown, authorization?: unknown): DynamicModule {
     const config = parseE2eApplicationConfig(input);
-    assertE2eBootstrapAuthorization(authorization);
+    assertE2eBootstrapAuthorization(authorization, config);
     return {
       module: AppModule,
       providers: [{ provide: bootstrapMode, useValue: 'e2e' }],

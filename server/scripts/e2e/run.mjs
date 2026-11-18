@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { executionOptionsSchema, manifestSchema, resourceIdentitySchema, workerContextSchema } from '../postgres/contract.mjs';
 import { IsolationFailure, assertCluster, assertVerificationRows, ensure, newRun } from '../postgres/isolation.mjs';
 
-const unavailable = 'E2E_ORCHESTRATOR_NOT_OPERATIONAL: integracao das factories e testes ainda pendente; nenhuma infraestrutura sera iniciada.';
+const unavailable = 'E2E_ORCHESTRATOR_NOT_OPERATIONAL: transporte de autorizacao entre processos e adaptacao dos E2E pendentes; nenhuma infraestrutura sera iniciada.';
 
 function parseArguments(args) {
   const { values } = parseArgs({ args, options: {
@@ -196,8 +196,8 @@ export async function orchestrateE2e(input, effects, { signal, now = Date.now, i
   return { code, manifest: manifestSchema.parse(manifest) };
 }
 
-// Public entry point deliberately stays closed: unchanged factories and E2E
-// helpers cannot consume broker proofs yet. Never provision just to discover it.
+// Public entry point stays closed. Process-local integration is insufficient
+// to authorize real workers or the unchanged functional E2E files.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) try {
   const values = parseExecutionArguments(process.argv.slice(2));
   if ('help' in values) {

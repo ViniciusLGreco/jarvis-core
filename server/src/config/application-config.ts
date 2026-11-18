@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { z } from 'zod';
 
 import { environmentSchema } from './env.schema.js';
+import type { BootstrapLease, BrokerModule } from '../../scripts/postgres/isolation.mjs';
+import type { WorkerContext } from '../../scripts/postgres/contract.mjs';
+import { workerContextSchema } from '../../scripts/postgres/contract.mjs';
 
 const pathSchema = z.string().min(1).refine(
   (value) => isAbsolute(value) && !/[\0\r\n]/.test(value) &&
@@ -54,12 +57,60 @@ export interface E2eBootstrapAuthorization {
   readonly [attestedBootstrap]: true;
 }
 
-/** Closed until real attestation exists in 3.11.4. There is no permit issuer,
- * environment bypass, callback or test override in this increment. */
+const permits = new WeakMap<object, { binding: string; context: string; lease: BootstrapLease; consumed: boolean }>();
+
+/** Only schema-produced plain data enters here; recursively freeze its detached
+ * objects so neither caller aliases nor an async consumer can change identity. */
+function freezeValidated<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeValidated(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+/** Parent-owned broker handle required. JSON/HMAC and environment cannot mint
+ * this process-local permit. The public/cross-process runner remains closed. */
+export async function issueE2eBootstrapAuthorization(
+  context: WorkerContext, authority: unknown, applicationName: string, signal?: AbortSignal,
+): Promise<{ config: E2eApplicationConfig; authorization: E2eBootstrapAuthorization; close(): Promise<void> }> {
+  // Zod validates and clones every nested object before the first async boundary.
+  // Do not read the caller's context again below, including after broker awaits.
+  const snapshot = freezeValidated(workerContextSchema.parse(context));
+  const broker = await import(new URL('../../scripts/e2e/broker.mjs', import.meta.url).href) as BrokerModule;
+  const lease = await broker.issueBootstrapLease(authority, snapshot, applicationName, signal);
+  const config = freezeValidated(parseE2eApplicationConfig({ schemaVersion: 1, mode: 'e2e', runId: snapshot.runId,
+    privateDirectory: snapshot.privateDirectory, nodeEnv: 'test', applicationName,
+    database: { host: snapshot.host, port: snapshot.port, database: snapshot.database, username: 'jarvis_app', passwordFile: snapshot.credentials.app } }));
+  const authorization = Object.freeze(Object.create(null)) as E2eBootstrapAuthorization;
+  permits.set(authorization, { binding: JSON.stringify(config), context: JSON.stringify(snapshot), lease, consumed: false });
+  return Object.freeze({ config, authorization, close: () => lease.close() });
+}
+
 export function assertE2eBootstrapAuthorization(
-  _authorization: unknown,
-): asserts _authorization is E2eBootstrapAuthorization {
-  throw new Error('E2E_BOOTSTRAP_NOT_ATTESTED: orchestrator is not operational.');
+  authorization: unknown, input?: unknown, context?: unknown,
+): asserts authorization is E2eBootstrapAuthorization {
+  const permit = typeof authorization === 'object' && authorization !== null ? permits.get(authorization) : undefined;
+  if (!permit || input !== undefined && permit.binding !== JSON.stringify(parseE2eApplicationConfig(input)) ||
+      context !== undefined && permit.context !== JSON.stringify(workerContextSchema.parse(context))) {
+    throw new Error('E2E_BOOTSTRAP_NOT_ATTESTED');
+  }
+  try { permit.lease.assert(); } catch { throw new Error('E2E_BOOTSTRAP_NOT_ATTESTED'); }
+}
+
+export function consumeE2eDatasourceAuthorization(authorization: unknown, input: unknown): BootstrapLease {
+  assertE2eBootstrapAuthorization(authorization, input);
+  const permit = permits.get(authorization)!;
+  if (permit.consumed) throw new Error('E2E_BOOTSTRAP_ALREADY_CONSUMED');
+  permit.consumed = true;
+  return permit.lease;
+}
+
+export function assertE2eDataSource(authorization: unknown, source: unknown): void {
+  assertE2eBootstrapAuthorization(authorization);
+  const permit = permits.get(authorization)!;
+  if (!permit.consumed) throw new Error('E2E_DATASOURCE_NOT_PROTECTED');
+  permit.lease.assertDataSource(source);
 }
 
 /** Options only: this function does not load an environment file. */

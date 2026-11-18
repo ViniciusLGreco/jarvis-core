@@ -157,10 +157,12 @@ describe('simulated attestation broker and physical pool connections', () => {
     const raw = Object.assign(client(100), { connection: { query: vi.fn() }, unsafe: vi.fn(), password: 'synthetic-private' });
     const pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, vi.fn());
     const guarded = await pool.connect();
-    expect(Object.keys(guarded).sort()).toEqual(['query', 'release']);
+    expect(Object.keys(guarded).sort()).toEqual(['on', 'query', 'release', 'removeListener']);
     expect(Object.getPrototypeOf(guarded)).toBeNull(); expect(Object.isFrozen(guarded)).toBe(true);
-    expect(Object.keys(pool).sort()).toEqual(['connect', 'query']);
-    await expect(guarded.query({ submit: raw.unsafe } as unknown as string)).rejects.toThrow('SESSION_MISMATCH');
+    expect(Object.keys(pool).sort()).toEqual(['connect', 'end', 'on', 'query']);
+    expect(guarded.on?.('error', vi.fn())).toBe(guarded);
+    expect(pool.on('error', vi.fn())).toBe(pool);
+    expect(() => guarded.query({ submit: raw.unsafe } as unknown as string)).toThrow('SESSION_MISMATCH');
     expect(raw.unsafe).not.toHaveBeenCalled(); guarded.release();
   });
   it('does not release a physical client while an attestation or queued query is pending', async () => {

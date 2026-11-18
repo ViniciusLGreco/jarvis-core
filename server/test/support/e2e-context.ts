@@ -1,10 +1,91 @@
 import { parseWorkerContext } from '../../scripts/postgres/contract.mjs';
+import { issueE2eBootstrapAuthorization, assertE2eDataSource, assertE2eBootstrapAuthorization } from '../../src/config/application-config.js';
+import { SESSION_SQL } from '../../scripts/postgres/isolation.mjs';
+import { randomUUID } from 'node:crypto';
+import { DataSource } from 'typeorm';
+import type { DynamicModule } from '@nestjs/common';
 
-/** Valid structure is merely a candidate. Real attestation is not implemented;
- * do not read credential/context files, contact a broker or connect here yet. */
-export function requireAttestedE2eContext(input: unknown): never {
-  parseWorkerContext(input);
-  throw new Error('E2E_CONTEXT_NOT_ATTESTED: orchestrator is not operational.');
+export interface WorkerApplication {
+  init(): Promise<unknown>;
+  close(): Promise<unknown>;
+  get(token: typeof DataSource): DataSource;
+}
+
+/** Trusted parent composition seam, not a public test bypass. Opaque broker
+ * authority must survive validation before import/create adapters are invoked.
+ * Real IPC issuance and the existing E2E files remain closed until 3.11.5. */
+export async function initializeProtectedE2eWorker(input: unknown, authority: unknown, adapters: {
+  signal?: AbortSignal; timeout?: number;
+  importApplication?: () => Promise<{ AppModule: { forE2e(input: unknown, authorization: unknown): DynamicModule } }>;
+  createApplication?: (composition: DynamicModule) => Promise<WorkerApplication>;
+} = {}) {
+  const context = parseWorkerContext(input);
+  const timeout = adapters.timeout ?? 30000;
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 30000) throw new Error('E2E_WORKER_TIMEOUT_INVALID');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  adapters.signal?.addEventListener('abort', cancel, { once: true });
+  if (adapters.signal?.aborted) cancel();
+  let issued: Awaited<ReturnType<typeof issueE2eBootstrapAuthorization>> | undefined;
+  let application: WorkerApplication | undefined, terminal = false, closing: Promise<void> | undefined;
+  const active = () => { if (terminal || controller.signal.aborted) throw new Error('E2E_WORKER_CANCELLED'); };
+  const close = () => closing ??= (async () => {
+    terminal = true; controller.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const settled = Promise.allSettled([...(application ? [Promise.resolve().then(() => application!.close())] : []), ...(issued ? [Promise.resolve().then(() => issued!.close())] : [])]);
+      const results = await Promise.race([settled, new Promise<never>((_ok, fail) => { timer = setTimeout(() => fail(new Error('E2E_WORKER_CLOSE_FAILED')), 20000); })]);
+      if (results.some((result) => result.status === 'rejected')) throw new Error('E2E_WORKER_CLOSE_FAILED');
+    } finally { clearTimeout(timer); adapters.signal?.removeEventListener('abort', cancel); }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const operation = (async () => {
+    active();
+    const grant = await issueE2eBootstrapAuthorization(context, authority,
+      `je2e-${context.runId.slice(0, 8)}-${randomUUID().replaceAll('-', '')}`, controller.signal);
+    issued = grant;
+    if (terminal) { await grant.close(); active(); }
+    active();
+    requireAttestedE2eContext(context, grant.authorization, grant.config);
+    const { AppModule } = await (adapters.importApplication?.() ?? import('../../src/app.module.js')); active();
+    const composition = AppModule.forE2e(grant.config, grant.authorization);
+    const create = adapters.createApplication ?? (async (module: DynamicModule) => {
+      const { NestFactory } = await import('@nestjs/core'); active();
+      return NestFactory.create(module, { logger: false, abortOnError: false });
+    });
+    application = await create(composition);
+    if (terminal) { await application.close(); active(); }
+    active(); await application.init(); active();
+    const source = application.get(DataSource);
+    // Validate the actual datasource via its already consumed, private binding.
+    assertE2eDataSource(grant.authorization, source);
+    await source.query(SESSION_SQL);
+    assertE2eDataSource(grant.authorization, source);
+    active();
+    return { application, config: grant.config, close };
+  })();
+  let interrupted!: () => void;
+  const cancelled = new Promise<never>((_ok, fail) => {
+    interrupted = () => fail(new Error('E2E_WORKER_CANCELLED'));
+    controller.signal.addEventListener('abort', interrupted, { once: true });
+    if (controller.signal.aborted) interrupted();
+  });
+  try {
+    return await Promise.race([operation, cancelled, new Promise<never>((_ok, fail) => { timer = setTimeout(() => { fail(new Error('E2E_WORKER_TIMEOUT')); controller.abort(); }, timeout); })]);
+  } catch (error) {
+    await close().catch(() => {});
+    const known = ['E2E_WORKER_TIMEOUT', 'E2E_WORKER_CANCELLED', 'MIGRATION_FAILED', 'ATTESTATION_FAILED', 'E2E_DATASOURCE_PREPARATION_FAILED'];
+    throw new Error(error instanceof Error && known.includes(error.message) ? error.message : 'E2E_WORKER_INITIALIZATION_FAILED');
+  } finally { clearTimeout(timer); controller.signal.removeEventListener('abort', interrupted); }
+}
+
+/** A valid candidate still requires the live, process-local parent permit.
+ * Direct file/environment entry points cannot reconstruct this authorization. */
+export function requireAttestedE2eContext(input: unknown, authorization?: unknown, config?: unknown) {
+  const context = parseWorkerContext(input);
+  try { assertE2eBootstrapAuthorization(authorization, config, context); }
+  catch { throw new Error('E2E_CONTEXT_NOT_ATTESTED'); }
+  return context;
 }
 
 export function requireE2eContextFromEnvironment(

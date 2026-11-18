@@ -6,6 +6,7 @@ import { isAbsolute, resolve } from 'node:path';
 
 import {
   assertE2eBootstrapAuthorization,
+  consumeE2eDatasourceAuthorization,
   parseE2eApplicationConfig,
 } from '../config/application-config.js';
 import {
@@ -42,17 +43,23 @@ export class DatabaseModule {
 
   static forE2e(input: unknown, authorization?: unknown): DynamicModule {
     const config = parseE2eApplicationConfig(input);
-    assertE2eBootstrapAuthorization(authorization);
+    assertE2eBootstrapAuthorization(authorization, config);
     return {
       module: DatabaseModule,
       imports: [TypeOrmModule.forRootAsync({
         useFactory: async () => {
-          // Real path/ACL/session attestation belongs to 3.11.4. Recheck before
-          // credential I/O; no authorization can currently satisfy this gate.
-          assertE2eBootstrapAuthorization(authorization);
-          const password = (await readFile(config.database.passwordFile, 'utf8')).trim();
-          if (!password) throw new Error('E2E_PASSWORD_INVALID');
-          return createE2eDatabaseOptions(config, password);
+          const lease = consumeE2eDatasourceAuthorization(authorization, config);
+          try {
+            await lease.check(); // Parent identity, paths and migration history.
+            const password = await readFile(config.database.passwordFile, 'utf8');
+            if (!/^[A-Za-z0-9_-]{64}$/.test(password)) throw new Error('E2E_PASSWORD_INVALID');
+            lease.assert();
+            const pg = await import(new URL('../../node_modules/pg/lib/index.js', import.meta.url).href);
+            return { ...createE2eDatabaseOptions(config, password), driver: lease.driver(pg.default), retryAttempts: 1, retryDelay: 0 };
+          } catch {
+            await lease.close().catch(() => {});
+            throw new Error('E2E_DATASOURCE_PREPARATION_FAILED');
+          }
         },
       })],
       exports: [TypeOrmModule],

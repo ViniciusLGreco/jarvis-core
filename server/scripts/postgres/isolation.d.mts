@@ -84,12 +84,17 @@ export interface QueryClient {
   query(sql: string, parameters?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
 }
 export interface PoolClient extends QueryClient {
+  on?(event: 'error', listener: (error: Error) => void): PoolClient;
+  removeListener?(event: 'error', listener: (error: Error) => void): PoolClient;
   query(sql: string, parameters?: unknown[]): Promise<QueryResult>;
   query(sql: string, callback: QueryCallback): void;
   query(sql: string, parameters: unknown[], callback: QueryCallback): void;
   release(error?: Error): void;
 }
 export interface GuardedPool {
+  on(event: 'error', listener: (error: Error) => void): GuardedPool;
+  end(): Promise<void>;
+  end(callback: (error: Error | null) => void): void;
   connect(): Promise<PoolClient>;
   connect(callback: (error: Error | null, client?: PoolClient, release?: (error?: Error) => void) => void): void;
   query(sql: string, parameters?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
@@ -99,14 +104,24 @@ export interface GuardedPool {
 export interface BrokerOptions {
   context: WorkerContext;
   capability: string; admin: QueryClient; verifyIdentity: () => Promise<void>; now?: () => number; deadline: number;
+  verifyPaths?: () => Promise<void>;
+}
+export interface BootstrapLease {
+  assert(): void;
+  check(): Promise<void>;
+  close(): Promise<void>;
+  driver(pg: unknown): unknown;
+  assertDataSource(source: unknown): void;
 }
 export interface BrokerModule {
+  issueBootstrapLease(authority: unknown, context: WorkerContext, applicationName: string, signal?: AbortSignal): Promise<BootstrapLease>;
+  MIGRATION_SQL: string;
   contextDigest(context: WorkerContext): string;
   createBrokerController(options: BrokerOptions): { stop(): void; attest(token: string, body: string, signal?: AbortSignal): Promise<BootstrapAttestationClaims> };
   verifyAttestationProof(claims: unknown, options: { context: WorkerContext; capability: string; request: AttestationRequest; now?: number }): BootstrapAttestationClaims;
   newSessionRequest(context: WorkerContext, session: { pid: number; application_name: string }, now?: number): AttestationRequest;
-  startBroker(options: Omit<BrokerOptions, 'context'> & { context: WorkerContext | ((port: number) => WorkerContext) }, adapters?: { serverFactory?: unknown }): Promise<{ host: string; port: number; close(): Promise<void> }>;
-  createAttestedPool(pool: { connect(): Promise<PoolClient>; on?(event: 'error', listener: () => void): unknown }, attest: (row: Record<string, unknown>) => Promise<void>, options?: { signal?: AbortSignal }): GuardedPool;
+  startBroker(options: Omit<BrokerOptions, 'context'> & { context: WorkerContext | ((port: number) => WorkerContext) }, adapters?: { serverFactory?: unknown }): Promise<{ host: string; port: number; authority: object; close(): Promise<void> }>;
+  createAttestedPool(pool: { connect(): Promise<PoolClient>; on?(event: 'error', listener: () => void): unknown; end?(callback: (error?: Error) => void): void }, attest: (row: Record<string, unknown>) => Promise<void>, options?: { signal?: AbortSignal }): GuardedPool;
 }
 export interface CleanupResult { code: number; manifest: Manifest; }
 export interface CleanupEffects {

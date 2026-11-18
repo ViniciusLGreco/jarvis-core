@@ -1,9 +1,69 @@
 // Administrative sessions stay in the parent. This module issues signed claims,
 // not the application's internal bootstrap permit (integration remains closed).
 import { createServer } from 'node:http';
+import { EventEmitter } from 'node:events';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { attestationRequestSchema, bootstrapAttestationClaimsSchema, workerContextSchema } from '../postgres/contract.mjs';
 import { ACTIVITY_SQL, SESSION_SQL, IsolationFailure, assertSession, digest, ensure } from '../postgres/isolation.mjs';
+
+const authorities = new WeakMap();
+export const MIGRATION_SQL = "SELECT count(*)::int AS count FROM app.typeorm_migrations WHERE name=$1";
+
+// The opaque authority is supplied by the parent, never reconstructed from
+// worker JSON/env/HMAC. Real cross-process transfer remains closed in 4B.
+export async function issueBootstrapLease(authority, input, applicationName, signal) {
+  const parent = authorities.get(authority);
+  const context = workerContextSchema.parse(input);
+  ensure(parent && contextDigest(context) === contextDigest(parent.context) &&
+    newSessionRequest(context, { pid: 1, application_name: applicationName }), 'ATTESTATION_FAILED');
+  let revoked = false;
+  const expiresAt = Math.min(parent.deadline, parent.now() + 30000);
+  const assert = () => ensure(!revoked && !signal?.aborted && parent.live() && parent.now() < expiresAt, 'ATTESTATION_FAILED');
+  const check = async () => {
+    assert(); await parent.verifyIdentity(); assert();
+    await parent.verifyPaths(); assert();
+    const result = await parent.admin.query(MIGRATION_SQL, ['CreateKnowledgeSources1793661623318']);
+    ensure(result.rows?.length === 1 && result.rows[0].count === 1, 'MIGRATION_FAILED'); assert();
+  };
+  await check();
+  const pools = new Set();
+  const lease = Object.freeze({
+    assert, check,
+    assertDataSource(source) {
+      assert(); ensure(source?.isInitialized && pools.has(source.driver?.master) && !source.options?.replication &&
+        !source.driver?.slaves?.length, 'SESSION_MISMATCH');
+    },
+    async close() {
+      revoked = true;
+      const results = await Promise.allSettled([...pools].map((pool) => pool.end()));
+      ensure(results.every((result) => result.status === 'fulfilled'), 'PROCESS_FAILED');
+    },
+    driver(pg) {
+      assert();
+      class ProtectedPool {
+        constructor(options) {
+          assert();
+          ensure(options.host === context.host && options.port === context.port && options.user === 'jarvis_app' &&
+            options.database === context.database && options.application_name === applicationName && !options.connectionString && !options.ssl, 'IDENTITY_MISMATCH');
+          let raw;
+          try { raw = new pg.Pool(options); } catch { throw new IsolationFailure('AUTHENTICATION_FAILED'); }
+          const guarded = createAttestedPool(raw, async (row) => {
+            try {
+              assert(); ensure(row.application_name === applicationName, 'SESSION_MISMATCH');
+              const request = newSessionRequest(context, row, parent.now());
+              const proof = await parent.controller.attest(parent.capability, JSON.stringify(request), signal);
+              verifyAttestationProof(proof, { context, capability: parent.capability, request, now: parent.now() }); assert();
+            } catch { revoked = true; throw new IsolationFailure('SESSION_MISMATCH'); }
+          }, { signal });
+          pools.add(guarded); return guarded;
+        }
+      }
+      // No Client escape hatch in the E2E driver. TypeORM uses only Pool.
+      return Object.freeze({ Pool: ProtectedPool });
+    },
+  });
+  return lease;
+}
 
 export function contextDigest(context) { return digest(JSON.stringify(workerContextSchema.parse(context))); }
 function equal(left, right) {
@@ -23,6 +83,7 @@ export function createBrokerController({ context, capability, admin, verifyIdent
   let stopped = false;
   return {
     stop() { stopped = true; },
+    active() { return !stopped && now() < deadline; },
     async attest(token, body, signal) {
       ensure(!stopped && !signal?.aborted && now() < deadline, 'ATTESTATION_FAILED');
       ensure(equal(token, capability), 'ATTESTATION_FAILED');
@@ -71,7 +132,7 @@ export function verifyAttestationProof(input, { context, capability, request, no
 }
 
 export async function startBroker(options, { serverFactory = createServer } = {}) {
-  let controller, closing;
+  let controller, closing, brokerContext;
   const sockets = new Set();
   const close = () => {
     controller?.stop();
@@ -129,9 +190,19 @@ export async function startBroker(options, { serverFactory = createServer } = {}
     const context = typeof options.context === 'function' ? options.context(address.port) : options.context;
     ensure(context.broker.port === address.port, 'ATTESTATION_FAILED');
     controller = createBrokerController({ ...options, context });
+    brokerContext = workerContextSchema.parse(context);
   } catch { await close().catch(() => {}); throw new IsolationFailure('ATTESTATION_FAILED'); }
   return {
     host: '127.0.0.1', port: address.port,
+    authority: (() => {
+      const authority = Object.freeze(Object.create(null));
+      authorities.set(authority, { ...options, context: brokerContext,
+        controller, now: options.now ?? Date.now,
+        live: () => server.listening && !closing && controller.active(),
+        verifyPaths: options.verifyPaths ?? (() => { throw new IsolationFailure('PATH_REJECTED'); }),
+      });
+      return authority;
+    })(),
     close,
   };
 }
@@ -144,7 +215,10 @@ export async function startBroker(options, { serverFactory = createServer } = {}
 export function createAttestedPool(pool, attest, { signal } = {}) {
   const connect = pool.connect.bind(pool);
   let poisoned = false;
-  pool.on?.('error', () => { poisoned = true; });
+  let ending;
+  const events = new EventEmitter(), releases = new Set();
+  const emitError = (emitter) => { if (emitter.listenerCount('error')) emitter.emit('error', new IsolationFailure('SESSION_MISMATCH')); };
+  pool.on?.('error', () => { poisoned = true; emitError(events); });
   const facade = (methods) => Object.freeze(Object.assign(Object.create(null), methods));
   const callbackResult = (operation, callback) => {
     if (!callback) return operation;
@@ -156,17 +230,20 @@ export function createAttestedPool(pool, attest, { signal } = {}) {
     try { client = await connect(); }
     catch { poisoned = true; throw new IsolationFailure('AUTHENTICATION_FAILED'); }
     let released = false, releaseRequested = false, destroy = false, pending = 0, session;
+    const clientEvents = new EventEmitter();
     let queue = Promise.resolve();
     const flushRelease = () => {
       if (releaseRequested && !pending && !released) {
         released = true;
+        releases.delete(release);
         try { client.release(destroy ? new IsolationFailure('SESSION_MISMATCH') : undefined); }
         catch { throw new IsolationFailure('PROCESS_FAILED'); }
         finally { client.removeListener?.('error', onError); }
       }
     };
     const release = (error) => { releaseRequested = true; destroy ||= Boolean(error); flushRelease(); };
-    const onError = () => { poisoned = true; try { release(new IsolationFailure('SESSION_MISMATCH')); } catch { /* No raw driver error escapes an event. */ } };
+    releases.add(release);
+    const onError = () => { poisoned = true; emitError(clientEvents); try { release(new IsolationFailure('SESSION_MISMATCH')); } catch { /* No raw driver error escapes an event. */ } };
     client.on?.('error', onError);
     const check = async () => {
       try {
@@ -185,10 +262,12 @@ export function createAttestedPool(pool, attest, { signal } = {}) {
     await check();
     const query = (...args) => {
       const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined;
+      // pg-query-stream expects a synchronous Query object, not a Promise.
+      // Reject it synchronously so no unobserved asynchronous rejection escapes.
+      ensure(typeof args[0] === 'string', 'SESSION_MISMATCH');
       pending++;
       const operation = queue.then(async () => {
         // Query objects/streams can execute code on the original connection.
-        ensure(typeof args[0] === 'string', 'SESSION_MISMATCH');
         await check();
         ensure(!poisoned && !signal?.aborted && !releaseRequested, 'SESSION_MISMATCH');
         try { return await client.query(...args); }
@@ -199,9 +278,22 @@ export function createAttestedPool(pool, attest, { signal } = {}) {
     };
     // Never expose connection, client, constructor, event emitters, or methods
     // bound to the original pg objects: each is a route around attestation.
-    return facade({ query, release });
+    const clientFacade = facade({ query, release,
+      on(event, listener) { ensure(event === 'error', 'SESSION_MISMATCH'); clientEvents.on(event, listener); return clientFacade; },
+      removeListener(event, listener) { ensure(event === 'error', 'SESSION_MISMATCH'); clientEvents.removeListener(event, listener); return clientFacade; },
+    });
+    return clientFacade;
   }
-  return facade({
+  const poolFacade = facade({
+    on(event, listener) { ensure(event === 'error', 'SESSION_MISMATCH'); events.on(event, listener); return poolFacade; },
+    end(callback) {
+      poisoned = true;
+      ending ??= (async () => {
+        for (const release of releases) release(new IsolationFailure('SESSION_MISMATCH'));
+        await new Promise((ok, fail) => { try { pool.end((error) => error ? fail(new IsolationFailure('PROCESS_FAILED')) : ok()); } catch { fail(new IsolationFailure('PROCESS_FAILED')); } });
+      })();
+      return callbackResult(ending, callback);
+    },
     connect(callback) {
       const operation = acquire();
       if (typeof callback === 'function') { operation.then((client) => callback(null, client, client.release), (error) => callback(error)); return; }
@@ -216,6 +308,7 @@ export function createAttestedPool(pool, attest, { signal } = {}) {
       return callbackResult(operation, callback);
     },
   });
+  return poolFacade;
 }
 
 export function newSessionRequest(context, session, now = Date.now()) {

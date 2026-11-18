@@ -176,7 +176,7 @@ describe('PostgreSQL isolation primitives without native infrastructure', () => 
     const options = forbidden.clients.mock.calls.map(([value]) => value as Record<string, unknown>);
     expect(options.map((value) => value.user)).toEqual(['jarvis_admin', 'jarvis_migrator', 'jarvis_app']);
     for (const value of options) {
-      expect(value).toMatchObject({ host: '127.0.0.1', port: 55433, database: 'jarvis_core', options: '', ssl: false, replication: false });
+      expect(value).toMatchObject({ host: '127.0.0.1', port: 55433, database: 'jarvis_core', options: '-c search_path=app,public', ssl: false, replication: 'false', sslnegotiation: 'postgres' });
       expect(value.password).not.toBe('inherited-synthetic-secret');
     }
     await native.close();
