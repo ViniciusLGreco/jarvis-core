@@ -1,4 +1,22 @@
 import type { z } from 'zod';
+import type { ChildProcess } from 'node:child_process';
+
+export interface WorkerBootstrapProtocol {
+  bindWorkerChannel(child: ChildProcess, authority: unknown, options?: { signal?: AbortSignal; timeout?: number }): { close(): void };
+  receiveWorkerAuthority(context: WorkerContext, applicationName: string, options?: { signal?: AbortSignal; timeout?: number }): Promise<object>;
+}
+
+export interface WorkerGrant {
+  type: 'jarvis-worker-grant'; context: WorkerContext; workerId: string; pid: number; capability: string; expiresAt: number;
+}
+export interface WorkerExchange {
+  type: 'jarvis-worker-request' | 'jarvis-worker-response'; runId: string; workerId: string; pid: number;
+  contextDigest: string; nonce: string; scope: 'bootstrap' | 'check' | 'session'; applicationName: string;
+  issuedAt: number; expiresAt: number; sessionPid?: number; mac: string;
+}
+export const workerGrantSchema: z.ZodType<WorkerGrant>;
+export const workerRequestSchema: z.ZodType<WorkerExchange & { type: 'jarvis-worker-request' }>;
+export const workerResponseSchema: z.ZodType<WorkerExchange & { type: 'jarvis-worker-response' }>;
 
 export const EXPECTED_IMAGE: 'pgvector/pgvector:0.8.7-pg17-bookworm';
 

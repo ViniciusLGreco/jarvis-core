@@ -161,6 +161,29 @@ export const attestationRequestSchema = z.strictObject({
   }
 });
 
+// IPC channel identity is required in addition to these untrusted wire values.
+export const workerGrantSchema = z.strictObject({
+  type: z.literal('jarvis-worker-grant'), context: workerContextSchema,
+  workerId: hash, pid: z.number().int().positive(), capability: z.string().regex(/^[A-Za-z0-9_-]{64}$/),
+  expiresAt: z.number().int().nonnegative(),
+});
+const exchangeShape = {
+  runId, workerId: hash, pid: z.number().int().positive(), contextDigest: hash, nonce: hash,
+  scope: z.enum(['bootstrap', 'check', 'session']),
+  applicationName: z.string().regex(/^je2e-[a-f0-9]{8}-[a-f0-9]{32}$/),
+  issuedAt: z.number().int().nonnegative(), expiresAt: z.number().int().nonnegative(),
+  sessionPid: z.number().int().positive().optional(), mac: hash,
+};
+function exchangeBinding(value, context) {
+  if (value.expiresAt <= value.issuedAt || value.expiresAt - value.issuedAt > 5000 ||
+      !value.applicationName.startsWith(`je2e-${value.runId.slice(0, 8)}-`) ||
+      (value.scope === 'session') !== (value.sessionPid !== undefined)) {
+    context.addIssue({ code: 'custom', message: 'Invalid exchange binding.' });
+  }
+}
+export const workerRequestSchema = z.strictObject({ type: z.literal('jarvis-worker-request'), ...exchangeShape }).superRefine(exchangeBinding);
+export const workerResponseSchema = z.strictObject({ type: z.literal('jarvis-worker-response'), ...exchangeShape }).superRefine(exchangeBinding);
+
 export const manifestSchema = z.strictObject({
   ...identityShape,
   phase: z.enum(['authorized', 'preconditions', 'reserved', 'private', 'compiled', 'configured', 'created', 'identified', 'started', 'ready', 'cluster', 'verified', 'migrated', 'broker', 'published', 'testing', 'closed', 'logs', 'succeeded', 'failed', 'preserved', 'cleaned']),

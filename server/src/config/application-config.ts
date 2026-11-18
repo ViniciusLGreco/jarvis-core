@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { environmentSchema } from './env.schema.js';
 import type { BootstrapLease, BrokerModule } from '../../scripts/postgres/isolation.mjs';
-import type { WorkerContext } from '../../scripts/postgres/contract.mjs';
+import type { WorkerContext, WorkerBootstrapProtocol } from '../../scripts/postgres/contract.mjs';
 import { workerContextSchema } from '../../scripts/postgres/contract.mjs';
 
 const pathSchema = z.string().min(1).refine(
@@ -85,6 +85,20 @@ export async function issueE2eBootstrapAuthorization(
   const authorization = Object.freeze(Object.create(null)) as E2eBootstrapAuthorization;
   permits.set(authorization, { binding: JSON.stringify(config), context: JSON.stringify(snapshot), lease, consumed: false });
   return Object.freeze({ config, authorization, close: () => lease.close() });
+}
+
+/** Private inherited IPC, then a permit minted in this worker's own registry.
+ * No environment/file token can substitute for the authenticated exchange. */
+export async function issueChannelE2eBootstrapAuthorization(
+  context: WorkerContext, applicationName: string, signal?: AbortSignal,
+): ReturnType<typeof issueE2eBootstrapAuthorization> {
+  const snapshot = freezeValidated(workerContextSchema.parse(context));
+  const broker = await import(new URL('../../scripts/e2e/broker.mjs', import.meta.url).href) as BrokerModule & WorkerBootstrapProtocol;
+  const authority = await broker.receiveWorkerAuthority(snapshot, applicationName, { signal });
+  try { return await issueE2eBootstrapAuthorization(snapshot, authority, applicationName, signal); }
+  catch {
+    throw new Error('E2E_BOOTSTRAP_NOT_ATTESTED');
+  }
 }
 
 export function assertE2eBootstrapAuthorization(
