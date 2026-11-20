@@ -5,6 +5,8 @@ import { SESSION_SQL } from '../../scripts/postgres/isolation.mjs';
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import type { DynamicModule } from '@nestjs/common';
+import type { INestApplication } from '@nestjs/common';
+import { configureHttpApp } from '../../src/http-setup.js';
 
 export interface WorkerApplication {
   init(): Promise<unknown>;
@@ -40,11 +42,26 @@ async function initializeWorker(input: unknown, authority: unknown,
   const timeout = adapters.timeout ?? 30000;
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 30000) throw new Error('E2E_WORKER_TIMEOUT_INVALID');
   const controller = new AbortController();
-  const cancel = () => controller.abort();
+  let published = false;
+  const cancel = () => {
+    controller.abort();
+    if (published) void close().catch(() => { shutdownFailures.push('E2E_WORKER_CLOSE_FAILED'); });
+  };
   adapters.signal?.addEventListener('abort', cancel, { once: true });
   if (adapters.signal?.aborted) cancel();
   let issued: Awaited<ReturnType<typeof issueE2eBootstrapAuthorization>> | undefined;
   let application: WorkerApplication | undefined, terminal = false, closing: Promise<void> | undefined;
+  const shutdownFailures: string[] = [];
+  const closeLateApplication = async () => {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([Promise.resolve().then(() => application!.close()), new Promise<never>((_ok, fail) => {
+        deadline = setTimeout(() => fail(new Error('E2E_WORKER_CLOSE_FAILED')), 20000);
+      })]);
+    }
+    catch { shutdownFailures.push('E2E_WORKER_CLOSE_FAILED'); }
+    finally { clearTimeout(deadline); }
+  };
   const active = () => { if (terminal || controller.signal.aborted) throw new Error('E2E_WORKER_CANCELLED'); };
   const close = () => closing ??= (async () => {
     terminal = true; controller.abort();
@@ -62,7 +79,9 @@ async function initializeWorker(input: unknown, authority: unknown,
       : await issueE2eBootstrapAuthorization(context, authority,
         `je2e-${context.runId.slice(0, 8)}-${randomUUID().replaceAll('-', '')}`, controller.signal);
     issued = grant;
-    if (terminal) { await grant.close(); active(); }
+    if (terminal) {
+      await grant.close().catch(() => { shutdownFailures.push('E2E_WORKER_CLOSE_FAILED'); }); active();
+    }
     active();
     requireAttestedE2eContext(context, grant.authorization, grant.config);
     const { AppModule } = await (adapters.importApplication?.() ?? import('../../src/app.module.js')); active();
@@ -72,14 +91,23 @@ async function initializeWorker(input: unknown, authority: unknown,
       return NestFactory.create(module, { logger: false, abortOnError: false });
     });
     application = await create(composition);
-    if (terminal) { await application.close(); active(); }
-    active(); await application.init(); active();
+    if (terminal) { await closeLateApplication(); active(); }
+    if (!adapters.createApplication) configureHttpApp(application as INestApplication);
+    active();
+    try { await application.init(); }
+    catch (error) { if (terminal) await closeLateApplication(); throw error; }
+    // A native init may complete after logical timeout/close. Close it again
+    // before touching or publishing the datasource; the earlier close may have
+    // preceded creation of its physical resources.
+    if (terminal) { await closeLateApplication(); active(); }
+    active();
     const source = application.get(DataSource);
     // Validate the actual datasource via its already consumed, private binding.
     assertE2eDataSource(grant.authorization, source);
     await source.query(SESSION_SQL);
     assertE2eDataSource(grant.authorization, source);
     active();
+    published = true;
     return { application, config: grant.config, close };
   })();
   let interrupted!: () => void;
@@ -91,9 +119,11 @@ async function initializeWorker(input: unknown, authority: unknown,
   try {
     return await Promise.race([operation, cancelled, new Promise<never>((_ok, fail) => { timer = setTimeout(() => { fail(new Error('E2E_WORKER_TIMEOUT')); controller.abort(); }, timeout); })]);
   } catch (error) {
-    await close().catch(() => {});
+    await close().catch(() => { shutdownFailures.push('E2E_WORKER_CLOSE_FAILED'); });
     const known = ['E2E_WORKER_TIMEOUT', 'E2E_WORKER_CANCELLED', 'MIGRATION_FAILED', 'ATTESTATION_FAILED', 'E2E_DATASOURCE_PREPARATION_FAILED'];
-    throw new Error(error instanceof Error && known.includes(error.message) ? error.message : 'E2E_WORKER_INITIALIZATION_FAILED');
+    const failure = new Error(error instanceof Error && known.includes(error.message) ? error.message : 'E2E_WORKER_INITIALIZATION_FAILED');
+    Object.defineProperty(failure, 'cleanupFailures', { enumerable: true, get: () => Object.freeze([...shutdownFailures]) });
+    throw failure;
   } finally { clearTimeout(timer); controller.signal.removeEventListener('abort', interrupted); }
 }
 

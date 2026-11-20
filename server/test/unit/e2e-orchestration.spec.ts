@@ -283,6 +283,7 @@ import {EventEmitter} from 'node:events';
 import {createRequire} from 'node:module';
 import {DataSource} from 'typeorm';
 import {writeSync} from 'node:fs';
+import request from 'supertest';
 const metrics=vi.hoisted(()=>({reads:0,queries:0,releases:0,partialClosed:0}));
 vi.mock('node:fs/promises',async original=>({...await original(),readFile:async(path)=>{
  const state=createRequire(import.meta.url)('../../scripts/e2e/broker.mjs').getPrivateWorker();
@@ -337,6 +338,8 @@ test('protected application in actual Vitest worker',async({task})=>{
  let worker;
  try{
   worker=await createProtectedTestApplication();
+  await request(worker.application.getHttpServer()).get('/api/v1/health').expect(200).expect({status:'ok'});
+  await request(worker.application.getHttpServer()).get('/health').expect(404);
   await Promise.all([worker.application.get(DataSource).query('SELECT synthetic one'),worker.application.get(DataSource).query('SELECT synthetic two')]);
   expect(metrics.queries).toBe(2);expect(metrics.reads).toBe(1);
   if(mode==='reuse'){

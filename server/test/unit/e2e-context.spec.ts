@@ -368,6 +368,47 @@ describe('closed E2E entry points', () => {
     await expect(worker.close()).rejects.toThrow('E2E_WORKER_CLOSE_FAILED'); await f.service.close();
   });
 
+  it.each(['timeout-resolve', 'timeout-reject', 'cancel-resolve', 'cancel-reject'])('closes an application again when init settles after %s', async kind => {
+    const f = await integratedFixture(), controller = new AbortController();
+    let complete!: () => void;
+    const init = vi.fn(() => new Promise<void>((ok, fail) => { complete = () => kind.endsWith('reject') ? fail(new Error('synthetic-late-init')) : ok(); }));
+    const close = vi.fn(async () => {}), get = vi.fn();
+    const pending = initializeProtectedE2eWorker(f.context, f.service.authority, {
+      signal: controller.signal, timeout: 200, createApplication: async () => ({ init, close, get }),
+    });
+    const refused = expect(pending).rejects.toThrow(kind.startsWith('timeout') ? 'E2E_WORKER_TIMEOUT' : 'E2E_WORKER_CANCELLED');
+    await vi.waitFor(() => expect(init).toHaveBeenCalledOnce());
+    if (kind.startsWith('cancel')) controller.abort();
+    await refused; expect(close).toHaveBeenCalledOnce();
+    complete(); await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+    expect(get).not.toHaveBeenCalled(); await f.service.close();
+  });
+
+  it('preserves initialization failure and records sanitized shutdown failure separately', async () => {
+    const f = await integratedFixture();
+    const close = vi.fn(async () => { throw new Error('synthetic-private-close'); });
+    try {
+      const failure = await initializeProtectedE2eWorker(f.context, f.service.authority, { createApplication: async () => ({
+        init: async () => { throw new Error('synthetic-private-init'); }, close, get: vi.fn(),
+      }) }).catch((error: unknown) => error) as Error & { cleanupFailures: readonly string[] };
+      expect(failure.message).toBe('E2E_WORKER_INITIALIZATION_FAILED');
+      expect(failure.cleanupFailures).toEqual(['E2E_WORKER_CLOSE_FAILED']);
+      expect(JSON.stringify(failure)).not.toContain('synthetic-private'); expect(close).toHaveBeenCalledOnce();
+    } finally { await f.service.close(); }
+  });
+
+  it('starts idempotent shutdown when cancellation arrives after publication', async () => {
+    const f = await integratedFixture(), controller = new AbortController();
+    initialize.mockImplementation(actualInitialize); files.read.mockResolvedValue('P'.repeat(64));
+    const worker = await initializeProtectedE2eWorker(f.context, f.service.authority, { signal: controller.signal });
+    const close = vi.spyOn(worker.application, 'close');
+    try {
+      controller.abort(); await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      await worker.close(); await worker.close(); expect(close).toHaveBeenCalledOnce();
+      expect(worker.application.get(DataSource).isInitialized).toBe(false);
+    } finally { await f.service.close(); }
+  });
+
   function expectNoEffects() {
     expect(files.read).not.toHaveBeenCalled();
     expect(files.readSync).not.toHaveBeenCalled();

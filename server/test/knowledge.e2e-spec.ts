@@ -1,44 +1,55 @@
-import { Test, TestingModule } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
-import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
-import type { Repository } from 'typeorm';
+import { DataSource } from 'typeorm';
 
-import { AppModule } from '../src/app.module.js';
-import { configureHttpApp } from '../src/http-setup.js';
 import { KnowledgeSource } from '../src/knowledge/entities/knowledge-source.entity.js';
+import {
+  createProtectedTestApplication,
+  closeProtectedTestApplication,
+} from './support/application.js';
+import { KnowledgeFixtures } from './support/fixtures.js';
 
 describe('Knowledge API (e2e)', () => {
   let app: INestApplication<App>;
-  let repository: Repository<KnowledgeSource>;
-
-  const createdIds: string[] = [];
+  let worker:
+    Awaited<ReturnType<typeof createProtectedTestApplication>> | undefined;
+  let fixtures: KnowledgeFixtures<request.Response> | undefined;
 
   beforeAll(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-
-    app = moduleFixture.createNestApplication();
-    configureHttpApp(app);
-
-    await app.init();
-
-    repository = app.get<Repository<KnowledgeSource>>(
-      getRepositoryToken(KnowledgeSource),
-    );
-  });
+    worker = await createProtectedTestApplication();
+    app = worker.application;
+    const repository = app.get(DataSource).getRepository(KnowledgeSource);
+    fixtures = new KnowledgeFixtures(worker.config.runId, {
+      post: async (payload) =>
+        request(app.getHttpServer())
+          .post('/api/v1/knowledge')
+          .send(payload)
+          .ok(() => true)
+          .timeout({ response: 5000, deadline: 5000 }),
+      get: async (id) =>
+        request(app.getHttpServer())
+          .get(`/api/v1/knowledge/${id}`)
+          .timeout({ response: 5000, deadline: 5000 })
+          .ok(() => true)
+          .timeout({ response: 5000, deadline: 5000 }),
+      list: async (page, limit) =>
+        request(app.getHttpServer())
+          .get(`/api/v1/knowledge?page=${page}&limit=${limit}`)
+          .timeout({ response: 5000, deadline: 5000 })
+          .ok(() => true)
+          .timeout({ response: 5000, deadline: 5000 }),
+      softDelete: async (id) => repository.softDelete(id),
+    });
+  }, 55000);
 
   afterEach(async () => {
-    for (const id of createdIds.splice(0)) {
-      await repository.softDelete(id);
-    }
+    await fixtures?.cleanup();
   });
 
   afterAll(async () => {
-    await app.close();
-  });
+    await closeProtectedTestApplication(worker, fixtures);
+  }, 30000);
 
   it('POST and GET should persist and retrieve a knowledge source', async () => {
     const payload = {
@@ -51,10 +62,7 @@ describe('Knowledge API (e2e)', () => {
       },
     };
 
-    const created = await request(app.getHttpServer())
-      .post('/api/v1/knowledge')
-      .send(payload)
-      .expect(201);
+    const created = await fixtures!.create(payload);
 
     expect(created.body.id).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
@@ -62,14 +70,8 @@ describe('Knowledge API (e2e)', () => {
 
     expect(created.body.title).toBe(payload.title);
 
-    createdIds.push(created.body.id);
-
-    const listed = await request(app.getHttpServer())
-      .get('/api/v1/knowledge?page=1&limit=100')
-      .expect(200);
-
-    const found = listed.body.items.find(
-      (item: { id: string }) => item.id === created.body.id,
+    const { response: listed, item: found } = await fixtures!.listed(
+      created.body.id,
     );
 
     expect(found).toBeDefined();
@@ -79,19 +81,15 @@ describe('Knowledge API (e2e)', () => {
   });
 
   it('GET /:id should return an individual knowledge source', async () => {
-    const created = await request(app.getHttpServer())
-      .post('/api/v1/knowledge')
-      .send({
-        title: 'Consulta individual E2E',
-        content: 'Conteúdo integral do conhecimento.',
-        sourceType: 'document',
-      })
-      .expect(201);
-
-    createdIds.push(created.body.id);
+    const created = await fixtures!.create({
+      title: 'Consulta individual E2E',
+      content: 'Conteúdo integral do conhecimento.',
+      sourceType: 'document',
+    });
 
     const response = await request(app.getHttpServer())
       .get(`/api/v1/knowledge/${created.body.id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(200);
 
     expect(response.body.id).toBe(created.body.id);
@@ -100,52 +98,50 @@ describe('Knowledge API (e2e)', () => {
   });
 
   it('should return 404 when the knowledge source does not exist', async () => {
+    const id = await fixtures!.missingId();
     await request(app.getHttpServer())
-      .get('/api/v1/knowledge/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+      .get(`/api/v1/knowledge/${id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
   });
 
   it('should reject invalid UUID parameters', async () => {
     await request(app.getHttpServer())
       .get('/api/v1/knowledge/invalid-id')
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(400);
   });
 
   it('should reject unsupported source types', async () => {
-    await request(app.getHttpServer())
-      .post('/api/v1/knowledge')
-      .send({
-        title: 'Tipo inválido',
-        content: 'Este conhecimento não deve ser cadastrado.',
-        sourceType: 'audio',
-      })
-      .expect(400);
+    const response = await fixtures!.post({
+      title: 'Tipo inválido',
+      content: 'Este conhecimento não deve ser cadastrado.',
+      sourceType: 'audio',
+    });
+    expect(response.status).toBe(400);
   });
 
   it('should reject pagination limits greater than 100', async () => {
     await request(app.getHttpServer())
       .get('/api/v1/knowledge?page=1&limit=101')
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(400);
   });
 
   it('PATCH should partially update a knowledge source', async () => {
-    const created = await request(app.getHttpServer())
-      .post('/api/v1/knowledge')
-      .send({
-        title: 'Conhecimento original',
-        content: 'Conteúdo que deverá permanecer.',
-        sourceType: 'note',
-        sourceUrl: 'https://example.com',
-        metadata: {
-          version: 1,
-        },
-      })
-      .expect(201);
-
-    createdIds.push(created.body.id);
+    const created = await fixtures!.create({
+      title: 'Conhecimento original',
+      content: 'Conteúdo que deverá permanecer.',
+      sourceType: 'note',
+      sourceUrl: 'https://example.com',
+      metadata: {
+        version: 1,
+      },
+    });
 
     const updated = await request(app.getHttpServer())
       .patch(`/api/v1/knowledge/${created.body.id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .send({
         title: 'Conhecimento atualizado',
         sourceUrl: null,
@@ -164,26 +160,24 @@ describe('Knowledge API (e2e)', () => {
   });
 
   it('PATCH should reject an empty update', async () => {
-    const created = await request(app.getHttpServer())
-      .post('/api/v1/knowledge')
-      .send({
-        title: 'Teste de atualização vazia',
-        content: 'Conteúdo de teste.',
-        sourceType: 'note',
-      })
-      .expect(201);
-
-    createdIds.push(created.body.id);
+    const created = await fixtures!.create({
+      title: 'Teste de atualização vazia',
+      content: 'Conteúdo de teste.',
+      sourceType: 'note',
+    });
 
     await request(app.getHttpServer())
       .patch(`/api/v1/knowledge/${created.body.id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .send({})
       .expect(400);
   });
 
   it('PATCH should return 404 for a nonexistent knowledge source', async () => {
+    const id = await fixtures!.missingId();
     await request(app.getHttpServer())
-      .patch('/api/v1/knowledge/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+      .patch(`/api/v1/knowledge/${id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .send({
         title: 'Novo título',
       })
@@ -191,27 +185,25 @@ describe('Knowledge API (e2e)', () => {
   });
 
   it('DELETE should logically delete a knowledge source', async () => {
-    const created = await request(app.getHttpServer())
-      .post('/api/v1/knowledge')
-      .send({
-        title: 'Conhecimento para exclusão E2E',
-        content: 'Registro utilizado para testar soft delete.',
-        sourceType: 'note',
-      })
-      .expect(201);
-
-    createdIds.push(created.body.id);
+    const created = await fixtures!.create({
+      title: 'Conhecimento para exclusão E2E',
+      content: 'Registro utilizado para testar soft delete.',
+      sourceType: 'note',
+    });
 
     await request(app.getHttpServer())
       .delete(`/api/v1/knowledge/${created.body.id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(204);
 
     await request(app.getHttpServer())
       .get(`/api/v1/knowledge/${created.body.id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
 
     await request(app.getHttpServer())
       .patch(`/api/v1/knowledge/${created.body.id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .send({
         title: 'Tentativa de atualização',
       })
@@ -219,35 +211,35 @@ describe('Knowledge API (e2e)', () => {
 
     await request(app.getHttpServer())
       .delete(`/api/v1/knowledge/${created.body.id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
   });
 
   it('DELETE should return 404 for a nonexistent knowledge source', async () => {
+    const id = await fixtures!.missingId();
     await request(app.getHttpServer())
-      .delete('/api/v1/knowledge/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+      .delete(`/api/v1/knowledge/${id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
   });
 
   it('DELETE should reject invalid UUID parameters', async () => {
     await request(app.getHttpServer())
       .delete('/api/v1/knowledge/invalid-id')
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(400);
   });
   it('PATCH and DELETE should remain consistent when executed concurrently', async () => {
-    const created = await request(app.getHttpServer())
-      .post('/api/v1/knowledge')
-      .send({
-        title: 'Teste de concorrência',
-        content: 'Validando operações simultâneas.',
-        sourceType: 'note',
-      })
-      .expect(201);
-
-    createdIds.push(created.body.id);
+    const created = await fixtures!.create({
+      title: 'Teste de concorrência',
+      content: 'Validando operações simultâneas.',
+      sourceType: 'note',
+    });
 
     const [updated, deleted] = await Promise.all([
       request(app.getHttpServer())
         .patch(`/api/v1/knowledge/${created.body.id}`)
+        .timeout({ response: 5000, deadline: 5000 })
         .send({
           title: 'Atualização concorrente',
         })
@@ -255,6 +247,7 @@ describe('Knowledge API (e2e)', () => {
 
       request(app.getHttpServer())
         .delete(`/api/v1/knowledge/${created.body.id}`)
+        .timeout({ response: 5000, deadline: 5000 })
         .ok(() => true),
     ]);
 
@@ -263,6 +256,7 @@ describe('Knowledge API (e2e)', () => {
 
     await request(app.getHttpServer())
       .get(`/api/v1/knowledge/${created.body.id}`)
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
   });
 });

@@ -1,38 +1,33 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { App } from 'supertest/types.js';
-import { AppModule } from './../src/app.module.js';
-import { configureHttpApp } from './../src/http-setup.js';
+import {
+  createProtectedTestApplication,
+  closeProtectedTestApplication,
+} from './support/application.js';
 
 describe('Health API (e2e)', () => {
-  let app: INestApplication<App>;
+  let worker:
+    Awaited<ReturnType<typeof createProtectedTestApplication>> | undefined;
 
-  beforeEach(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-
-    app = moduleFixture.createNestApplication();
-    configureHttpApp(app);
-
-    await app.init();
-  });
+  beforeAll(async () => {
+    worker = await createProtectedTestApplication();
+  }, 55000);
 
   it('GET /api/v1/health should return 200 and status ok', async () => {
-    await request(app.getHttpServer())
+    await request(worker!.application.getHttpServer())
       .get('/api/v1/health')
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(200)
       .expect({ status: 'ok' });
   });
 
   it('should not expose the health route without the version prefix', async () => {
-    await request(app.getHttpServer())
+    await request(worker!.application.getHttpServer())
       .get('/health')
+      .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
   });
 
-  afterEach(async () => {
-    await app.close();
-  });
+  afterAll(async () => {
+    await closeProtectedTestApplication(worker);
+  }, 30000);
 });
