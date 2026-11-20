@@ -1,6 +1,8 @@
 import type { ConfigModuleOptions } from '@nestjs/config';
 import { isAbsolute, join, normalize, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 
 import { environmentSchema } from './env.schema.js';
@@ -79,12 +81,35 @@ export async function issueE2eBootstrapAuthorization(
   const snapshot = freezeValidated(workerContextSchema.parse(context));
   const broker = await import(new URL('../../scripts/e2e/broker.mjs', import.meta.url).href) as BrokerModule;
   const lease = await broker.issueBootstrapLease(authority, snapshot, applicationName, signal);
+  return registerPermit(snapshot, applicationName, lease);
+}
+
+function registerPermit(snapshot: WorkerContext, applicationName: string, lease: BootstrapLease) {
   const config = freezeValidated(parseE2eApplicationConfig({ schemaVersion: 1, mode: 'e2e', runId: snapshot.runId,
     privateDirectory: snapshot.privateDirectory, nodeEnv: 'test', applicationName,
     database: { host: snapshot.host, port: snapshot.port, database: snapshot.database, username: 'jarvis_app', passwordFile: snapshot.credentials.app } }));
   const authorization = Object.freeze(Object.create(null)) as E2eBootstrapAuthorization;
   permits.set(authorization, { binding: JSON.stringify(config), context: JSON.stringify(snapshot), lease, consumed: false });
   return Object.freeze({ config, authorization, close: () => lease.close() });
+}
+
+// The pool entrypoint and Vite's module runner must share the native broker's
+// private registry. This bridge loads code only; no file/env token is authority.
+function privateBroker(): BrokerModule {
+  return createRequire(import.meta.url)(fileURLToPath(new URL('../../scripts/e2e/broker.mjs', import.meta.url))) as BrokerModule;
+}
+
+export function requirePrivateWorkerContext(): WorkerContext {
+  return privateBroker().getPrivateWorker().context;
+}
+
+export async function issuePrivateE2eBootstrapAuthorization(signal?: AbortSignal): ReturnType<typeof issueE2eBootstrapAuthorization> {
+  const broker = privateBroker(), worker = broker.getPrivateWorker();
+  const snapshot = freezeValidated(workerContextSchema.parse(worker.context));
+  worker.assert();
+  const lease = await broker.issueBootstrapLease(worker.authority, snapshot, worker.applicationName, signal);
+  worker.assert();
+  return registerPermit(snapshot, worker.applicationName, lease);
 }
 
 /** Private inherited IPC, then a permit minted in this worker's own registry.

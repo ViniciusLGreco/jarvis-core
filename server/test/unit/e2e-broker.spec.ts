@@ -391,6 +391,13 @@ describe('broker challenges and local temporal budgets across Node processes', (
       let mono = 1000, wall = 10000 + offset, grant, replies = 0, sent = 0, answers = 0, phase = 'handshake';
       let probe, expiryCallbackRan = false, issued, first;
       const controller = new AbortController(), send = process.send.bind(process), nonces = new Set();
+      // The synthetic clock stays before expiry while real IPC is delivered.
+      // Hold its 1ms timers as well; the parent retains a real watchdog.
+      if (mode === 'queue-near') {
+        const nativeTimeout = globalThis.setTimeout;
+        globalThis.setTimeout = (callback, delay, ...args) => delay <= 1
+          ? {unref(){return this;}} : nativeTimeout(callback, delay, ...args);
+      }
       const real = mode === 'natural' || mode === 'event-loop';
       const clock = real ? undefined : {monotonicNow:()=>mono, wallNow:()=>wall};
       const timeout = mode === 'event-loop' ? 200 : 1000;
@@ -486,6 +493,14 @@ describe('broker challenges and local temporal budgets across Node processes', (
   const configModule = workerConfigModule();
   async function execute(mode: string, offset = 0, count = 0) {
     const f = fixture(); let mono = 1000, wall = 10000, identityCalls = 0, pathCalls = 0, queryCalls = 0, advanced = false;
+    const nativeTimeout = globalThis.setTimeout;
+    const timeoutSpy = mode === 'queue-near' ? vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...args: Parameters<typeof setTimeout>) => {
+      if (Number(args[1]) <= 1) {
+        const held = { unref: () => held };
+        return held as unknown as ReturnType<typeof setTimeout>;
+      }
+      return Reflect.apply(nativeTimeout, globalThis, args);
+    }) as typeof setTimeout) : undefined;
     const server = Object.assign(new EventEmitter(), {listening:true, listen:(_:unknown,done:()=>void)=>done(),
       address:()=>({address:'127.0.0.1',port:55434}), close:(done:()=>void)=>{server.listening=false;done();}, closeAllConnections(){}});
     const service = await broker.startBroker({context:f.context,capability:f.capability,
@@ -515,7 +530,7 @@ describe('broker challenges and local temporal budgets across Node processes', (
         child.once('error',()=>{clearTimeout(timer);fail(new Error('temporal worker failed'));});
         child.once('exit',code=>{clearTimeout(timer);if(code===0)ok();else fail(new Error('temporal worker exit'));});
       });
-    } finally {binding?.close();await service.close();}
+    } finally {binding?.close();await service.close();timeoutSpy?.mockRestore();}
     expect(stderr).toBe('');
     const report = JSON.parse(stdout) as TemporalReport;
     expect(report.distinctNonces).toBe(true);

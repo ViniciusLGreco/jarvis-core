@@ -555,7 +555,11 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
       await acl(directory); await checkPathTree(directory, { io, recursive: true });
       await io.writeFile(join(directory, 'worker-context.json'), JSON.stringify(context), { flag: 'wx', mode: 0o600 });
     },
-    async vitest(context) { return (await import('../e2e/vitest-runner.mjs')).startProtectedVitest(context); },
+    async vitest(context, control) {
+      active(); ensure(broker, 'ATTESTATION_FAILED');
+      return (await import('../e2e/vitest-runner.mjs')).startProtectedVitest(context,
+        { authority: broker.authority, signal: control.signal });
+    },
     async close() {
       closing = true;
       // Stop accepting and attesting sessions before ending the admin client.

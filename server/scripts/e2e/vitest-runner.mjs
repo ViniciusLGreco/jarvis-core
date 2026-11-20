@@ -1,7 +1,12 @@
-// The transport is testable, but actual Vitest/bootstrap integration remains
-// closed until the unchanged factories/setup and the 15 tests are adapted.
+// Protected custom-pool integration supports synthetic specifications only.
+// The operational route stays closed until the functional E2E are adapted.
 import { workerContextSchema } from '../postgres/contract.mjs';
 import { IsolationFailure, ensure } from '../postgres/isolation.mjs';
+import { childEnvironment } from '../postgres/isolation.mjs';
+import { createWorkerLaunch, initializePrivateWorker } from './broker.mjs';
+import { EventEmitter } from 'node:events';
+import { fork } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export function createVitestTransport(child, input, { timeout = 180000, signal } = {}) {
   const context = workerContextSchema.parse(input);
@@ -63,9 +68,127 @@ export function createVitestTransport(child, input, { timeout = 180000, signal }
   return { result, cancel };
 }
 
-export async function startProtectedVitest(context) {
-  workerContextSchema.parse(context);
-  // Process-local issuance exists; cross-process authority delivery and the
-  // functional E2E adaptation are still pending. Never enable them via JSON.
-  throw new IsolationFailure('INTEGRATION_PENDING');
+function freeze(value) {
+  if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
+  return value;
+}
+
+/** Public PoolWorker API, with a separate inherited fd 4 for Jarvis. */
+function protectedPool(launch) {
+  const workers = new Set();
+  class ProtectedWorker {
+    name = 'jarvis-forks';
+    cacheFs = false;
+    events = new EventEmitter();
+    child;
+    binding;
+    stopping;
+    constructor() { workers.add(this); }
+    canReuse() { return false; }
+    on(event, callback) { this.events.on(event, callback); }
+    off(event, callback) { this.events.off(event, callback); }
+    deserialize(value) { return value; }
+    send(message) {
+      try {
+        if (!(message?.__vitest_worker_request__ && message.type === 'stop')) launch.assert();
+        ensure(this.child?.connected, 'VITEST_FAILED');
+        this.child.send(message, (error) => { if (error) this.failed(); });
+      } catch { this.failed(); }
+    }
+    failed() {
+      if (this.stopping) return;
+      launch.close();
+    }
+    async start() {
+      launch.assert(); ensure(!this.child, 'VITEST_FAILED');
+      // No inherited NODE_OPTIONS, PG*, application credentials or execArgv.
+      // Windows needs overlapped I/O on the extra asynchronous private pipe.
+      this.child = fork(fileURLToPath(import.meta.url), ['--jarvis-worker'], { windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'overlapped'], serialization: 'advanced', execArgv: [],
+        env: childEnvironment(process.env, { NODE_ENV: 'test' }) });
+      this.child.stdout.resume(); this.child.stderr.resume(); // No raw child logs.
+      this.child.on('message', message => this.events.emit('message', message));
+      this.child.on('error', () => this.failed());
+      this.child.once('exit', code => { if (!this.stopping) this.events.emit('exit', code); });
+      this.cancel = () => {
+        if (!this.stopping && this.events.listenerCount('error')) this.events.emit('error', new IsolationFailure('VITEST_FAILED'));
+      };
+      launch.signal.addEventListener('abort', this.cancel, { once: true });
+      try { this.binding = launch.bind(this.child); }
+      catch { await this.stop(); throw new IsolationFailure('ATTESTATION_FAILED'); }
+    }
+    stop() {
+      this.stopping ??= (async () => {
+        if (this.cancel) launch.signal.removeEventListener('abort', this.cancel);
+        this.binding?.close();
+        const child = this.child;
+        try {
+          if (child && child.exitCode === null && child.signalCode === null) {
+            await new Promise((ok, fail) => {
+              const exited = () => { clearTimeout(force); clearTimeout(deadline); ok(); };
+              const force = setTimeout(() => { child.kill('SIGKILL'); }, 1000);
+              const deadline = setTimeout(() => { child.removeListener('exit', exited); fail(new IsolationFailure('PROCESS_FAILED')); }, 3000);
+              child.once('exit', exited); child.kill();
+            });
+          }
+        } finally { this.child?.stdio[4]?.destroy(); this.events.removeAllListeners(); workers.delete(this); }
+      })();
+      return this.stopping;
+    }
+  }
+  return Object.freeze({ name: 'jarvis-forks', createPoolWorker() { launch.assert(); return new ProtectedWorker(); },
+    async close() {
+      const results = await Promise.allSettled([...workers].map(worker => worker.stop())); launch.close();
+      ensure(results.every(result => result.status === 'fulfilled'), 'PROCESS_FAILED');
+    } });
+}
+
+/** Trusted parent composition only. No JSON/env/runId can replace authority.
+ * An explicit runner adapter permits synthetic specifications in this stage;
+ * the default operational route remains closed until functional E2E adaptation. */
+export async function startProtectedVitest(input, { authority, signal, execute } = {}) {
+  const context = freeze(workerContextSchema.parse(input)); // before first await
+  if (!authority) throw new IsolationFailure('INTEGRATION_PENDING');
+  const launch = createWorkerLaunch(authority, context, { signal });
+  const pool = protectedPool(launch);
+  let failure, failed = false, result;
+  try {
+    launch.assert();
+    if (typeof execute !== 'function') throw new IsolationFailure('INTEGRATION_PENDING');
+    result = await execute(Object.freeze({ context, pool, signal: launch.signal }));
+    launch.assert();
+    ensure(result && ['passed', 'failed', 'skipped', 'errors'].every(key => Number.isSafeInteger(result[key]) && result[key] >= 0), 'VITEST_FAILED');
+  } catch (error) { failure = error; failed = true; }
+  try { await pool.close(); }
+  catch (error) {
+    if (!failed) { failure = error; failed = true; }
+    else if (failure instanceof Error) failure.cause ??= new IsolationFailure('PROCESS_FAILED');
+  }
+  if (failed) throw failure;
+  return result;
+}
+
+async function runPrivateVitestWorker() {
+  const controller = new AbortController();
+  process.once('disconnect', () => controller.abort());
+  const runtime = initializePrivateWorker({ signal: controller.signal });
+  void runtime.catch(() => {});
+  // The supported worker API owns only RPC listeners; teardown cannot touch fd 4.
+  const { init, runBaseTests, setupEnvironment } = await import('vitest/worker');
+  const listeners = new Set();
+  init({
+    post: message => { if (process.connected) process.send(message, () => {}); },
+    on: callback => { listeners.add(callback); process.on('message', callback); },
+    off: callback => { listeners.delete(callback); process.removeListener('message', callback); },
+    teardown: () => { for (const listener of listeners) process.removeListener('message', listener); listeners.clear(); },
+    setup: async context => { await runtime; return setupEnvironment(context); },
+    runTests: (state, traces) => runBaseTests('run', state, traces),
+    collectTests: (state, traces) => runBaseTests('collect', state, traces),
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.length === 3 && process.argv[2] === '--jarvis-worker' && process.connected) {
+    void runPrivateVitestWorker().catch(() => { process.exitCode = 1; if (process.connected) process.disconnect(); });
+  } else process.exitCode = 2;
 }

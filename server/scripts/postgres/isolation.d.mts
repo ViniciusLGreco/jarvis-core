@@ -1,5 +1,5 @@
 import type { EventEmitter } from 'node:events';
-import type { spawn } from 'node:child_process';
+import type { spawn, ChildProcess } from 'node:child_process';
 import type { AttestationRequest, BootstrapAttestationClaims, Manifest, ResourceIdentity, RunIdentifiers, WorkerContext } from './contract.mjs';
 
 export class IsolationFailure extends Error { readonly code: string; constructor(code?: string); }
@@ -114,6 +114,9 @@ export interface BootstrapLease {
   assertDataSource(source: unknown): void;
 }
 export interface BrokerModule {
+  createWorkerLaunch(authority: unknown, context: WorkerContext, options?: { signal?: AbortSignal }): WorkerLaunch;
+  initializePrivateWorker(options?: { signal?: AbortSignal; timeout?: number }): Promise<PrivateWorker>;
+  getPrivateWorker(): PrivateWorker;
   issueBootstrapLease(authority: unknown, context: WorkerContext, applicationName: string, signal?: AbortSignal): Promise<BootstrapLease>;
   MIGRATION_SQL: string;
   contextDigest(context: WorkerContext): string;
@@ -122,6 +125,14 @@ export interface BrokerModule {
   newSessionRequest(context: WorkerContext, session: { pid: number; application_name: string }, now?: number): AttestationRequest;
   startBroker(options: Omit<BrokerOptions, 'context'> & { context: WorkerContext | ((port: number) => WorkerContext) }, adapters?: { serverFactory?: unknown }): Promise<{ host: string; port: number; authority: object; close(): Promise<void> }>;
   createAttestedPool(pool: { connect(): Promise<PoolClient>; on?(event: 'error', listener: () => void): unknown; end?(callback: (error?: Error) => void): void }, attest: (row: Record<string, unknown>) => Promise<void>, options?: { signal?: AbortSignal }): GuardedPool;
+}
+export interface WorkerLaunch {
+  assert(): void; close(): void; readonly signal: AbortSignal;
+  bind(child: ChildProcess): { close(): void };
+}
+export interface PrivateWorker {
+  readonly context: WorkerContext; readonly authority: object; readonly applicationName: string;
+  assert(): void; close(): void;
 }
 export interface CleanupResult { code: number; manifest: Manifest; }
 export interface CleanupEffects {
@@ -138,6 +149,9 @@ export interface ReporterModule {
   createResultCollector(send?: (message: Record<string, unknown>) => void): { record(file: string, status: string): void; finish(errors?: number): Counts };
 }
 export interface RunnerModule {
-  startProtectedVitest(context: WorkerContext): Promise<never>;
+  startProtectedVitest(context: WorkerContext, options?: {
+    authority?: unknown; signal?: AbortSignal;
+    execute?: (input: { context: WorkerContext; pool: import('vitest/node').PoolRunnerInitializer; signal: AbortSignal }) => Promise<Counts>;
+  }): Promise<Counts>;
   createVitestTransport(child: EventEmitter & { connected: boolean; send(message: unknown, callback?: (error?: Error | null) => void): void }, context: WorkerContext, options?: { timeout?: number; signal?: AbortSignal }): { result: Promise<Counts>; cancel(): void };
 }

@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { ChildProcess } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
+import { Socket } from 'node:net';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { attestationRequestSchema, bootstrapAttestationClaimsSchema, workerContextSchema, workerGrantSchema, workerRequestSchema, workerChallengeSchema, workerAnswerSchema, workerResponseSchema } from '../postgres/contract.mjs';
 import { ACTIVITY_SQL, SESSION_SQL, IsolationFailure, assertSession, digest, ensure } from '../postgres/isolation.mjs';
@@ -11,6 +12,7 @@ import { ACTIVITY_SQL, SESSION_SQL, IsolationFailure, assertSession, digest, ens
 const authorities = new WeakMap();
 const workerAuthorities = new WeakMap();
 const enrolledChildren = new WeakSet();
+let privateWorkerState, privateWorkerAttempted = false;
 function frozen(value) {
   if (value && typeof value === 'object') { Object.values(value).forEach(frozen); Object.freeze(value); }
   return value;
@@ -132,7 +134,10 @@ function sendPrivate(channel, message, failed) {
 /** Enrol only the actual ChildProcess whose private IPC channel the parent owns.
  * The application permit/parent authority and broker-wide capability never leave.
  * This seam does not start Vitest or enable the public executor. */
-export function bindWorkerChannel(child, authority, { signal, timeout = 30000, clock } = {}) {
+export function bindWorkerChannel(child, authority, options = {}) {
+  return bindChannel(child, child, authority, options);
+}
+function bindChannel(child, channel, authority, { signal, timeout = 30000, clock } = {}) {
   const parent = authorities.get(authority);
   ensure(parent?.live() && child instanceof ChildProcess && child.connected && child.pid && !enrolledChildren.has(child) &&
     Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 30000 && !signal?.aborted, 'ATTESTATION_FAILED');
@@ -150,9 +155,10 @@ export function bindWorkerChannel(child, authority, { signal, timeout = 30000, c
   const close = () => {
     if (stopped) return;
     stopped = true; cancellation.abort(); clearTimeout(timer); clearTimeout(pending?.timer); pending = undefined;
-    child.removeListener('message', receive); child.removeListener('disconnect', close); child.removeListener('exit', close);
+    channel.removeListener('message', receive); channel.removeListener('disconnect', close);
+    child.removeListener('disconnect', close); child.removeListener('exit', close);
     signal?.removeEventListener('abort', close); parent.channels.delete(close);
-    if (child.connected) { try { child.disconnect(); } catch { /* already closed */ } }
+    if (channel.connected) { try { channel.disconnect(); } catch { /* already closed */ } }
   };
   const active = (point = sample()) => {
     ensure(!stopped && parent.live(clock ? undefined : point) && remaining(expiration, point) > 0 &&
@@ -180,7 +186,7 @@ export function bindWorkerChannel(child, authority, { signal, timeout = 30000, c
         pending = { challenge, consumed: false, deadline: after(point, validForMs),
           timer: setTimeout(close, validForMs) };
         ensure(remaining(pending.deadline, active()) > 0, 'ATTESTATION_FAILED');
-        sendPrivate(child, challenge, close);
+        sendPrivate(channel, challenge, close);
         return;
       }
       const m = workerAnswerSchema.parse(input);
@@ -202,21 +208,26 @@ export function bindWorkerChannel(child, authority, { signal, timeout = 30000, c
       response.mac = wireMac(response, grant.capability);
       assert();
       clearTimeout(operation.timer); pending = undefined;
-      sendPrivate(child, response, close);
+      sendPrivate(channel, response, close);
     } catch { close(); }
   };
   const timer = setTimeout(close, Math.max(1, remaining(expiration, sample())));
-  parent.channels.add(close); child.on('message', receive); child.once('disconnect', close); child.once('exit', close);
+  parent.channels.add(close); channel.on('message', receive); channel.once('disconnect', close);
+  if (channel !== child) child.once('disconnect', close);
+  child.once('exit', close);
   child.on('error', close); signal?.addEventListener('abort', close, { once: true });
-  try { active(); sendPrivate(child, grant, close); } catch { close(); }
+  try { active(); sendPrivate(channel, grant, close); } catch { close(); }
   return Object.freeze({ close });
 }
 
 /** The initial grant only enrolls the inherited channel. A fresh broker challenge
  * and authenticated confirmation are required before creating a local handle. */
-export async function receiveWorkerAuthority(input, applicationName, { signal, timeout = 5000, clock } = {}) {
+export function receiveWorkerAuthority(input, applicationName, options = {}) {
+  return receiveAuthority(input, applicationName, options, process);
+}
+async function receiveAuthority(input, applicationName, { signal, timeout = 5000, clock } = {}, channel, initialGrant) {
   const context = frozen(workerContextSchema.parse(input));
-  ensure(process.connected && typeof process.send === 'function' && !signal?.aborted &&
+  ensure(channel.connected && typeof channel.send === 'function' && !signal?.aborted &&
     Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 5000, 'ATTESTATION_FAILED');
   const sample = localClock(clock), start = sample(), handshakeDeadline = after(start, timeout);
   let grant, grantDeadline, pending, expiry, failure, stopped = false, bootstrapped = false;
@@ -226,8 +237,8 @@ export async function receiveWorkerAuthority(input, applicationName, { signal, t
     if (stopped) return;
     failure ??= new IsolationFailure(code);
     if (reason) failure.cause = new Error(reason);
-    stopped = true; clearTimeout(lifetime); clearTimeout(expiry); process.removeListener('message', receive);
-    grantReject(failure); process.removeListener('disconnect', disconnected);
+    stopped = true; clearTimeout(lifetime); clearTimeout(expiry); channel.removeListener('message', receive);
+    grantReject(failure); channel.removeListener('disconnect', disconnected);
     for (const inputSignal of signals) inputSignal.removeEventListener('abort', cancelled);
     signals.clear();
     const rejected = [...(pending ? [pending] : []), ...queue.splice(0)]; pending = undefined;
@@ -245,7 +256,7 @@ export async function receiveWorkerAuthority(input, applicationName, { signal, t
       try {
         point ??= sample();
         if (signal?.aborted) cancelled();
-        else if (!process.connected) disconnected();
+        else if (!channel.connected) disconnected();
         else if ((!bootstrapped && remaining(handshakeDeadline, point) <= 0) ||
           (grantDeadline && remaining(grantDeadline, point) <= 0) ||
           (pending && remaining(pending.deadline, point) <= 0)) close('TIMEOUT');
@@ -286,7 +297,7 @@ export async function receiveWorkerAuthority(input, applicationName, { signal, t
         scheduleExpiry(point);
         const answer = workerAnswerSchema.parse({ ...challenge, type: 'jarvis-worker-answer' });
         answer.mac = wireMac(answer, grant.capability);
-        assert(); sendPrivate(process, answer, disconnected);
+        assert(); sendPrivate(channel, answer, disconnected);
         return;
       }
       const response = workerResponseSchema.parse(inputMessage);
@@ -297,7 +308,8 @@ export async function receiveWorkerAuthority(input, applicationName, { signal, t
       queueMicrotask(drain);
     } catch { close(); }
   };
-  process.on('message', receive); process.once('disconnect', disconnected); signal?.addEventListener('abort', cancelled, { once: true });
+  channel.on('message', receive); channel.once('disconnect', disconnected); signal?.addEventListener('abort', cancelled, { once: true });
+  if (initialGrant) queueMicrotask(() => { if (!stopped) receive(initialGrant); });
   const drain = () => {
     if (stopped || pending || !queue.length) return;
     try {
@@ -309,7 +321,7 @@ export async function receiveWorkerAuthority(input, applicationName, { signal, t
         applicationName, budgetMs, ...(entry.sessionPid === undefined ? {} : { sessionPid: entry.sessionPid }), mac: '0'.repeat(64) });
       message.mac = wireMac(message, grant.capability);
       pending = queue.shift(); pending.message = message; pending.sentAt = point;
-      assert(); sendPrivate(process, message, disconnected);
+      assert(); sendPrivate(channel, message, disconnected);
     } catch { close(); }
   };
   const request = (scope, sessionPid) => new Promise((resolve, reject) => {
@@ -333,6 +345,124 @@ export async function receiveWorkerAuthority(input, applicationName, { signal, t
 }
 
 export function contextDigest(context) { return digest(JSON.stringify(workerContextSchema.parse(context))); }
+
+// fd 4 belongs exclusively to Jarvis. Node IPC (fd 3) remains Vitest's RPC.
+// Frames are bounded, never logged, and never accepted on a listening socket.
+function privatePipe(stream) {
+  const channel = new EventEmitter();
+  let buffered = Buffer.alloc(0), connected = true;
+  const limit = 16384;
+  const disconnect = () => {
+    if (!connected) return;
+    connected = false; buffered = Buffer.alloc(0);
+    stream.removeListener('data', data); stream.destroy(); channel.emit('disconnect');
+  };
+  const data = (chunk) => {
+    if (!connected) return;
+    buffered = Buffer.concat([buffered, chunk]);
+    while (connected) {
+      const end = buffered.indexOf(10);
+      if (end < 0) { if (buffered.length > limit) disconnect(); return; }
+      if (end === 0 || end > limit) { disconnect(); return; }
+      let message;
+      try { message = JSON.parse(buffered.subarray(0, end).toString('utf8')); }
+      catch { disconnect(); return; }
+      // Never drop an envelope between the first grant and the handshake.
+      if (channel.listenerCount('message') === 0) { disconnect(); return; }
+      buffered = buffered.subarray(end + 1); channel.emit('message', message);
+    }
+  };
+  Object.defineProperty(channel, 'connected', { get: () => connected });
+  channel.disconnect = disconnect;
+  channel.send = (message, done = () => {}) => {
+    try {
+      const frame = Buffer.from(`${JSON.stringify(message)}\n`);
+      ensure(connected && frame.length <= limit && stream.writableLength <= limit * 2, 'ATTESTATION_FAILED');
+      return stream.write(frame, (error) => { if (error) disconnect(); done(error ? new IsolationFailure('ATTESTATION_FAILED') : null); });
+    } catch { disconnect(); done(new IsolationFailure('ATTESTATION_FAILED')); return false; }
+  };
+  stream.on('data', data); stream.once('end', disconnect); stream.once('close', disconnect);
+  stream.on('error', disconnect); // Native diagnostics never enter RPC or logs.
+  return channel;
+}
+
+/** An explicit parent-only launch scope; context/runId alone cannot create it. */
+export function createWorkerLaunch(authority, input, { signal } = {}) {
+  const context = frozen(workerContextSchema.parse(input)), parent = authorities.get(authority);
+  ensure(parent && !parent.launched && parent.live() && !signal?.aborted &&
+    contextDigest(context) === contextDigest(parent.context), 'ATTESTATION_FAILED');
+  parent.launched = true;
+  let stopped = false, failure;
+  const bindings = new Set(), cancellation = new AbortController();
+  const assert = () => {
+    if (failure) throw failure;
+    if (signal?.aborted) close('CANCELLED');
+    try { ensure(!stopped && parent.live(), 'ATTESTATION_FAILED'); }
+    catch { close(); }
+    if (failure) throw failure;
+  };
+  const cancelled = () => close('CANCELLED');
+  const close = (code = 'ATTESTATION_FAILED') => {
+    if (stopped) return;
+    failure = new IsolationFailure(code); stopped = true; cancellation.abort(); signal?.removeEventListener('abort', cancelled);
+    for (const binding of bindings) binding.close(); bindings.clear(); parent.channels.delete(close);
+  };
+  parent.channels.add(close); signal?.addEventListener('abort', cancelled, { once: true });
+  return Object.freeze({ assert, close, signal: cancellation.signal,
+    bind(child) {
+      assert();
+      ensure(child instanceof ChildProcess && child.connected && child.stdio[4] && !enrolledChildren.has(child), 'ATTESTATION_FAILED');
+      const channel = privatePipe(child.stdio[4]);
+      try {
+        const native = bindChannel(child, channel, authority, { signal: cancellation.signal });
+        ensure(channel.connected, 'ATTESTATION_FAILED');
+        const disconnected = () => { bindings.delete(binding); close(); };
+        const binding = Object.freeze({ close() {
+          channel.removeListener('disconnect', disconnected); bindings.delete(binding); native.close();
+        } });
+        bindings.add(binding); channel.once('disconnect', disconnected);
+        return binding;
+      } catch { channel.disconnect(); close(); throw new IsolationFailure('ATTESTATION_FAILED'); }
+    },
+  });
+}
+
+/** Called by the trusted custom-pool entrypoint, never by context/env import. */
+export async function initializePrivateWorker({ signal, timeout = 5000 } = {}) {
+  ensure(!privateWorkerAttempted && process.connected && !signal?.aborted &&
+    Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 5000, 'ATTESTATION_FAILED');
+  privateWorkerAttempted = true;
+  const sample = localClock(), deadline = after(sample(), timeout);
+  let channel;
+  try { channel = privatePipe(new Socket({ fd: 4, readable: true, writable: true })); }
+  catch { throw new IsolationFailure('ATTESTATION_FAILED'); }
+  try {
+    const grant = await new Promise((ok, fail) => {
+      const finish = (error, message) => {
+        clearTimeout(timer); channel.removeListener('message', received); channel.removeListener('disconnect', disconnected);
+        signal?.removeEventListener('abort', cancelled);
+        if (error) fail(new IsolationFailure(error)); else ok(message);
+      };
+      const received = (message) => finish(null, message), disconnected = () => finish('ATTESTATION_FAILED');
+      const cancelled = () => finish('CANCELLED');
+      const timer = setTimeout(() => finish('TIMEOUT'), timeout);
+      channel.once('message', received); channel.once('disconnect', disconnected); signal?.addEventListener('abort', cancelled, { once: true });
+    });
+    const snapshot = frozen(workerGrantSchema.parse(grant));
+    const context = frozen(workerContextSchema.parse(snapshot.context));
+    const applicationName = `je2e-${context.runId.slice(0, 8)}-${randomBytes(16).toString('hex')}`;
+    const budget = Math.floor(remaining(deadline, sample())); ensure(budget > 0, 'TIMEOUT');
+    const authority = await receiveAuthority(context, applicationName, { signal, timeout: budget }, channel, snapshot);
+    const remote = workerAuthorities.get(authority);
+    const close = () => { remote.close(); channel.disconnect(); };
+    privateWorkerState = Object.freeze({ context, authority, applicationName, assert: remote.assert, close });
+    return privateWorkerState;
+  } catch (error) { channel.disconnect(); throw new IsolationFailure(error instanceof IsolationFailure ? error.code : 'ATTESTATION_FAILED'); }
+}
+
+export function getPrivateWorker() {
+  ensure(privateWorkerState, 'ATTESTATION_FAILED'); privateWorkerState.assert(); return privateWorkerState;
+}
 function equal(left, right) {
   return typeof left === 'string' && typeof right === 'string' && Buffer.byteLength(left) === Buffer.byteLength(right) && timingSafeEqual(Buffer.from(left), Buffer.from(right));
 }

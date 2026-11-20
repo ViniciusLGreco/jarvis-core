@@ -6,7 +6,7 @@ import type { spawn } from 'node:child_process';
 import { createNativeEffects, newRun, childEnvironment, commandPlan, resourcePlan, executeAction, checkPathTree,
   createPrivateFiles, reservePort, assertResourceIdentity, assertCluster, assertVerificationRows,
   assertNoSecretOutput, validateCompose, stripPsqlMetaCommands, SESSION_SQL, assertRemainingResourceIdentity, createManifestJournal } from '../../scripts/postgres/isolation.mjs';
-import { manifestSchema, resourceIdentitySchema } from '../../scripts/postgres/contract.mjs';
+import { manifestSchema, resourceIdentitySchema, workerContextSchema } from '../../scripts/postgres/contract.mjs';
 
 const forbidden = vi.hoisted(() => ({ spawn: vi.fn(() => { throw new Error('REAL_PROCESS_FORBIDDEN'); }), clients: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn: forbidden.spawn }));
@@ -180,6 +180,19 @@ describe('PostgreSQL isolation primitives without native infrastructure', () => 
       expect(value.password).not.toBe('inherited-synthetic-secret');
     }
     await native.close();
+  });
+  it('cannot start the native Vitest adapter using context alone without its broker reference', async () => {
+    const f = fixture(), action = vi.fn(), io = { ...privateIo(), readFile: vi.fn() };
+    const native = createNativeEffects(f.run, { docker: resolve('tools/docker.exe'), compose: resolve('tools/compose.exe'),
+      powershell: resolve('tools/powershell.exe'), node: process.execPath }, f.root, { io, runAction: action });
+    const context = workerContextSchema.parse({ ...f.resource, state: 'ready', systemIdentifier: '123',
+      credentials: { app: join(f.run.privateDirectory, 'app.secret') },
+      sourceHashes: Object.fromEntries(['compose.provision.yaml', 'infra/postgres/init/10-provision.sh',
+        'infra/postgres/sql/provision.sql', 'infra/postgres/sql/verify.sql'].map(name => [name, 'd'.repeat(64)])),
+      broker: { host: '127.0.0.1', port: 55434, capabilityFile: join(f.run.privateDirectory, 'broker.capability') } });
+    await expect(native.vitest(context, { signal: new AbortController().signal, deadline: Date.now() + 10000,
+      recordResource: vi.fn() })).rejects.toThrow('ATTESTATION_FAILED');
+    expect(action).not.toHaveBeenCalled(); expect(io.readFile).not.toHaveBeenCalled();
   });
   it('does not reuse a preexisting private directory', async () => {
     const io = privateIo(); io.mkdir.mockRejectedValue(new Error('exists'));

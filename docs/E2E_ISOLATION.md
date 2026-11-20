@@ -233,3 +233,55 @@ A reprodução natural do protocolo atualizado executou **20 rodadas, 6.040 pedi
 Não foram executados Docker, PostgreSQL, SQL/migrações reais ou E2E reais; nenhuma credencial real foi lida e não houve instalação, mudança de política persistente, git add, commit ou push. Cancelamento permanece cooperativo: não prova interrupção de efeitos nativos já iniciados. Não há proteção absoluta contra o pai, usuário/administrador local ou runtime comprometidos.
 
 CLI, `startProtectedVitest`, configuração/setup E2E e testes funcionais continuam bloqueados e fora desta alteração. A 3.11.5B não foi iniciada. A implementação e as simulações estão disponíveis para a revisão final autorizada pelo responsável; não representam aprovação operacional.
+
+## Etapa 3.11.5B.1 — integração com workers Vitest por transportes separados
+
+Implementação autorizada em 20/11/2026, partindo de `main`, HEAD `ae14fc577273420870eb080df5012088b545a7fd`, com árvore e índice limpos. Esta seção atualiza o estado de integração descrito nas seções históricas acima. O escopo continua exclusivamente sintético: não libera o orquestrador público nem os 15 E2E funcionais e não inicia a 3.11.5B.2.
+
+### API e transporte efetivamente utilizados
+
+A inspeção do Vitest instalado, versão **4.1.12**, confirmou a API pública de custom pool: `PoolRunnerInitializer.createPoolWorker` e `PoolWorker`, além de `init`, `setupEnvironment` e `runBaseTests` do export `vitest/worker`. A [documentação do custom pool](https://vitest.dev/guide/advanced/pool.html) descreve essa extensão; os tipos instalados classificam a API de worker como experimental. Nenhum arquivo interno do Vitest foi modificado.
+
+O [executor](../server/scripts/e2e/vitest-runner.mjs) cria o processo que efetivamente importa e executa cada especificação. O IPC Node herdado, normalmente fd 3, transporta exclusivamente controle/RPC Vitest. Um segundo pipe herdado, fd 4, transporta exclusivamente os envelopes Jarvis. Não há porta de escuta adicional. No Windows, esse descritor usa `stdio: 'overlapped'`, conforme a [API de subprocessos Node](https://nodejs.org/api/child_process.html#optionsstdio): a reprodução com `'pipe'` autenticava o bootstrap, mas bloqueava trocas posteriores em paralelo com o RPC; o descritor com I/O assíncrono resolveu o bloqueio observado no host Node 26.13.0/Windows x64.
+
+O pipe Jarvis usa JSON delimitado por newline, com limite de 16 KiB por envelope e limite adicional de escrita pendente. Mensagens inválidas, excesso de tamanho, erro, fim ou fechamento invalidam o canal. Um envelope recebido sem consumidor também fecha o canal: a regressão demonstrou que um grant repetido no mesmo chunk podia ser perdido entre o primeiro recebimento e a instalação do handshake; agora essa janela recusa a execução antes da aplicação. O protocolo v2 conserva seus schemas estritos, HMAC, nonce, digest, desafios de consumo único, escopos e ordem de mensagens.
+
+### Autoridades, identidade e inicialização
+
+`createNativeEffects.vitest` transmite explicitamente a referência `broker.authority` e o sinal de cancelamento dentro do pai. `createWorkerLaunch` exige essa referência registrada no WeakMap do broker, contexto correspondente e estado vivo; contexto, runId, JSON ou uma autoridade de outra execução não a substituem. O lançamento é consumido uma vez. O pai vincula o pipe ao objeto `ChildProcess` que acabou de criar e ao PID obtido desse objeto; não aceita um PID declarado como evidência suficiente. Argumentos contêm somente o marcador fixo de worker. O ambiente é filtrado, sem transportar capacidades, credenciais ou contexto.
+
+No worker, o entrypoint nativo recebe o grant pelo fd herdado e completa o desafio autenticado antes de criar sua própria autoridade opaca local. O permit interno da aplicação é emitido depois de um novo check, em registro privado local ao módulo consumidor. Uma ponte com `createRequire` acessa o mesmo broker nativo usado pelo entrypoint: isso evita dois registros distintos entre o loader Node e o module runner do Vite. Nenhuma autoridade do pai é serializada.
+
+O novo [helper](../server/test/support/application.ts) delega ao [ciclo protegido](../server/test/support/e2e-context.ts): contexto validado/congelado → worker autenticado → lease/permit local → import dinâmico de `AppModule` → `AppModule.forE2e` → Nest/datasource protegido → validação e consulta obrigatória da sessão → aplicação disponível. São reutilizados `AppModule` e `DatabaseModule` existentes. Não há fallback para `forRuntime`, configuração principal, `.env` ou `.env.migrations`. Importar a declaração de `AppModule` antes do permit não abre conexão; tentar compor a aplicação com permit fabricado é recusado.
+
+Os deadlines locais do IPC v2 permanecem: grant limitado a 30 segundos e operação a 5 segundos, expiração exclusiva, FIFO de uma ativa mais 32 aguardando e nenhuma renovação na espera. Não são comparados relógios monotônicos de processos distintos; o broker não confia no saldo declarado como prova de validade. Atuação por conexão física e por consulta permanece no pool protegido. Timeout, cancelamento e encerramento invalidam definitivamente o canal e as autorizações dependentes. O escopo de lançamento conserva a primeira causa terminal e revoga workers irmãos em desconexão inesperada. Encerramento intencional de um worker permite criar outro processo, sem reutilizar sua autoridade. O teardown RPC remove somente seus próprios listeners; não remove os do pipe Jarvis. A parada do processo tem escalonamento e limite de espera, com fechamento do descritor no cleanup.
+
+`startProtectedVitest` exige, nesta etapa, um adaptador `execute` explícito e confiável no pai para executar especificações sintéticas. A composição nativa já encaminha autoridade/cancelamento, mas, sem esse adaptador, continua recusando com `INTEGRATION_PENDING`. A futura seleção/reporte dos testes funcionais não foi implementada nem autorizada. O adaptador dos testes usa `config: false` e `envFile: false`, sem criar arquivos de fixture no repositório.
+
+### Evidências e validações desta etapa
+
+Foram acrescentados **18 cenários com subprocessos Node e workers efetivos do Vitest**, mais um teste da recusa do adaptador nativo sem referência do broker. As especificações sintéticas são fornecidas em memória pela API pública de Vite/Vitest. Os positivos inicializam NestJS e TypeORM reais com `pg.Pool` e leitura de senha simulados e executam duas consultas sintéticas concorrentes. Identidade, caminhos, HTTP, migração e consultas administrativas são mocks; nenhuma conexão PostgreSQL é aberta.
+
+Os cenários verificam PID efetivo, bootstrap, separação de canais, preservação até o teardown RPC, dois workers consecutivos distintos, consumo único, worker comum sem autoridade, broker indisponível, contexto adulterado, autoridade fabricada/de outra execução, MAC adulterado, replay de desafio/grant, expiração, timeout, cancelamento, fechamento durante operação, inicialização parcial, composição prematura e sessão divergente. Nos caminhos recusados não ocorre consulta de negócio; resultados incompletos de testes internos não são contabilizados como sucesso. Contadores externos observam a fronteira da consulta simulada mesmo quando o Vitest cancela o teste antes de publicar seus metadados finais. As capacidades sintéticas observadas no canal privado não aparecem nos argumentos, RPC ou saídas inspecionados. Isso não constitui prova universal contra exfiltração por código ou host comprometidos.
+
+O fixture temporal existente de FIFO com 1 ms restante foi tornado determinístico: mantém os relógios e seus timers curtos controlados enquanto entrega IPC real, sob watchdog real externo. Nenhuma tolerância ou regra de validade de produção foi alterada. Os casos de limite exato, expiração e callback atrasado continuam exercitados separadamente.
+
+O resultado de 420 testes da etapa anterior é apenas referência histórica. A execução final após a correção da janela do grant produziu:
+
+| Validação executada | Resultado |
+| --- | --- |
+| `npm.cmd test -- --config vitest.config.ts` | **439 testes aprovados em 13 arquivos**, sem banco; inclui os 18 cenários com workers efetivos |
+| `npm.cmd run build` | Aprovado |
+| `npm.cmd run lint` | Aprovado |
+| `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
+| `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
+| `node --check` | Oito módulos `.mjs` de `server/scripts` aprovados |
+| `git diff --check`, links locais e UTF-8 documental | Sem erros |
+
+As rodadas intermediárias registraram falhas de contabilização do fixture negativo (exit code/metadados após cancelamento), a instabilidade do fixture temporal de 1 ms e a aceitação do grant duplicado descrita acima. Foram corrigidas e os testes repetidos; não são apresentadas como execuções aprovadas. A referência final de 439 testes corresponde ao código revisado, incluindo essas regressões. A documentação e os comentários de escopo foram consolidados depois dessa execução, sem mudança funcional posterior.
+
+### Limites e bloqueios preservados
+
+CLI `run.mjs`, configuração pública `vitest.config.e2e.ts` e entrada nativa sem adaptador continuam fechadas antes de iniciar infraestrutura ou coletar os testes funcionais. O setup aceita somente o runtime autenticado no worker protegido; o caminho antigo de ambiente continua recusando antes de abrir o arquivo indicado. Os dois arquivos E2E funcionais, Compose, migrações, datasource CLI, contratos IPC v2 e dependências não foram alterados.
+
+Esta implementação foi exercitada no Windows x64/Node 26.13.0/Vitest 4.1.12. A API experimental exige nova verificação em atualizações. Não há validação operacional de PostgreSQL, Docker, ACLs, suspensão real da máquina ou dos 15 E2E. A parada lógica não garante interrupção de operações nativas já iniciadas. O pai, o adaptador confiável, código executado com os mesmos privilégios e o runtime/host continuam sendo fronteiras de confiança. A emissão de grants não permite uma suíte longa sem novos processos e novos orçamentos: não foi adicionada renovação. Não houve leitura de credenciais reais, instalação, execução de SQL/migração real, git add, commit ou push.

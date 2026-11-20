@@ -1,5 +1,6 @@
 import { parseWorkerContext } from '../../scripts/postgres/contract.mjs';
-import { issueE2eBootstrapAuthorization, assertE2eDataSource, assertE2eBootstrapAuthorization } from '../../src/config/application-config.js';
+import { issueE2eBootstrapAuthorization, issuePrivateE2eBootstrapAuthorization, requirePrivateWorkerContext,
+  assertE2eDataSource, assertE2eBootstrapAuthorization } from '../../src/config/application-config.js';
 import { SESSION_SQL } from '../../scripts/postgres/isolation.mjs';
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
@@ -11,15 +12,31 @@ export interface WorkerApplication {
   get(token: typeof DataSource): DataSource;
 }
 
+function freezeContext<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    Object.values(value).forEach(freezeContext); Object.freeze(value);
+  }
+  return value;
+}
+
 /** Trusted parent composition seam, not a public test bypass. Opaque broker
  * authority must survive validation before import/create adapters are invoked.
- * Real IPC issuance and the existing E2E files remain closed until 3.11.5. */
+ * Existing functional E2E files remain closed; private-pool use is separate. */
 export async function initializeProtectedE2eWorker(input: unknown, authority: unknown, adapters: {
   signal?: AbortSignal; timeout?: number;
   importApplication?: () => Promise<{ AppModule: { forE2e(input: unknown, authorization: unknown): DynamicModule } }>;
   createApplication?: (composition: DynamicModule) => Promise<WorkerApplication>;
 } = {}) {
-  const context = parseWorkerContext(input);
+  return initializeWorker(input, authority, adapters, false);
+}
+
+export function initializePrivateE2eWorker(adapters: Parameters<typeof initializeProtectedE2eWorker>[2] = {}) {
+  return initializeWorker(requirePrivateWorkerContext(), undefined, adapters, true);
+}
+
+async function initializeWorker(input: unknown, authority: unknown,
+  adapters: NonNullable<Parameters<typeof initializeProtectedE2eWorker>[2]>, privateWorker: boolean) {
+  const context = freezeContext(parseWorkerContext(input));
   const timeout = adapters.timeout ?? 30000;
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 30000) throw new Error('E2E_WORKER_TIMEOUT_INVALID');
   const controller = new AbortController();
@@ -41,8 +58,9 @@ export async function initializeProtectedE2eWorker(input: unknown, authority: un
   let timer: ReturnType<typeof setTimeout> | undefined;
   const operation = (async () => {
     active();
-    const grant = await issueE2eBootstrapAuthorization(context, authority,
-      `je2e-${context.runId.slice(0, 8)}-${randomUUID().replaceAll('-', '')}`, controller.signal);
+    const grant = privateWorker ? await issuePrivateE2eBootstrapAuthorization(controller.signal)
+      : await issueE2eBootstrapAuthorization(context, authority,
+        `je2e-${context.runId.slice(0, 8)}-${randomUUID().replaceAll('-', '')}`, controller.signal);
     issued = grant;
     if (terminal) { await grant.close(); active(); }
     active();
