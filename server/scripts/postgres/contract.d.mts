@@ -2,21 +2,27 @@ import type { z } from 'zod';
 import type { ChildProcess } from 'node:child_process';
 
 export interface WorkerBootstrapProtocol {
-  bindWorkerChannel(child: ChildProcess, authority: unknown, options?: { signal?: AbortSignal; timeout?: number }): { close(): void };
-  receiveWorkerAuthority(context: WorkerContext, applicationName: string, options?: { signal?: AbortSignal; timeout?: number }): Promise<object>;
+  bindWorkerChannel(child: ChildProcess, authority: unknown, options?: { signal?: AbortSignal; timeout?: number; clock?: ProtocolClockSource }): { close(): void };
+  receiveWorkerAuthority(context: WorkerContext, applicationName: string, options?: { signal?: AbortSignal; timeout?: number; clock?: ProtocolClockSource }): Promise<object>;
 }
 
+// Trusted local clock dependencies; never serialized or accepted from IPC.
+export interface ProtocolClockSource { monotonicNow?: () => number; wallNow?: () => number; }
 export interface WorkerGrant {
-  type: 'jarvis-worker-grant'; context: WorkerContext; workerId: string; pid: number; capability: string; expiresAt: number;
+  type: 'jarvis-worker-grant'; protocolVersion: 2; context: WorkerContext; workerId: string; pid: number; capability: string; validForMs: number;
 }
 export interface WorkerExchange {
-  type: 'jarvis-worker-request' | 'jarvis-worker-response'; runId: string; workerId: string; pid: number;
+  type: 'jarvis-worker-request' | 'jarvis-worker-challenge' | 'jarvis-worker-answer' | 'jarvis-worker-response';
+  protocolVersion: 2; runId: string; workerId: string; pid: number;
   contextDigest: string; nonce: string; scope: 'bootstrap' | 'check' | 'session'; applicationName: string;
-  issuedAt: number; expiresAt: number; sessionPid?: number; mac: string;
+  budgetMs: number; sessionPid?: number; mac: string;
 }
+export interface WorkerChallenge extends WorkerExchange { challenge: string; validForMs: number; grantRemainingMs: number; }
 export const workerGrantSchema: z.ZodType<WorkerGrant>;
 export const workerRequestSchema: z.ZodType<WorkerExchange & { type: 'jarvis-worker-request' }>;
-export const workerResponseSchema: z.ZodType<WorkerExchange & { type: 'jarvis-worker-response' }>;
+export const workerChallengeSchema: z.ZodType<WorkerChallenge & { type: 'jarvis-worker-challenge' }>;
+export const workerAnswerSchema: z.ZodType<WorkerChallenge & { type: 'jarvis-worker-answer' }>;
+export const workerResponseSchema: z.ZodType<WorkerChallenge & { type: 'jarvis-worker-response' }>;
 
 export const EXPECTED_IMAGE: 'pgvector/pgvector:0.8.7-pg17-bookworm';
 

@@ -163,26 +163,37 @@ export const attestationRequestSchema = z.strictObject({
 
 // IPC channel identity is required in addition to these untrusted wire values.
 export const workerGrantSchema = z.strictObject({
-  type: z.literal('jarvis-worker-grant'), context: workerContextSchema,
+  type: z.literal('jarvis-worker-grant'), protocolVersion: z.literal(2), context: workerContextSchema,
   workerId: hash, pid: z.number().int().positive(), capability: z.string().regex(/^[A-Za-z0-9_-]{64}$/),
-  expiresAt: z.number().int().nonnegative(),
+  validForMs: z.number().int().min(1).max(30000),
 });
 const exchangeShape = {
-  runId, workerId: hash, pid: z.number().int().positive(), contextDigest: hash, nonce: hash,
+  protocolVersion: z.literal(2), runId, workerId: hash, pid: z.number().int().positive(), contextDigest: hash, nonce: hash,
   scope: z.enum(['bootstrap', 'check', 'session']),
   applicationName: z.string().regex(/^je2e-[a-f0-9]{8}-[a-f0-9]{32}$/),
-  issuedAt: z.number().int().nonnegative(), expiresAt: z.number().int().nonnegative(),
+  budgetMs: z.number().int().min(1).max(5000),
   sessionPid: z.number().int().positive().optional(), mac: hash,
 };
 function exchangeBinding(value, context) {
-  if (value.expiresAt <= value.issuedAt || value.expiresAt - value.issuedAt > 5000 ||
-      !value.applicationName.startsWith(`je2e-${value.runId.slice(0, 8)}-`) ||
+  if (!value.applicationName.startsWith(`je2e-${value.runId.slice(0, 8)}-`) ||
       (value.scope === 'session') !== (value.sessionPid !== undefined)) {
     context.addIssue({ code: 'custom', message: 'Invalid exchange binding.' });
   }
 }
 export const workerRequestSchema = z.strictObject({ type: z.literal('jarvis-worker-request'), ...exchangeShape }).superRefine(exchangeBinding);
-export const workerResponseSchema = z.strictObject({ type: z.literal('jarvis-worker-response'), ...exchangeShape }).superRefine(exchangeBinding);
+const challengeShape = {
+  ...exchangeShape, challenge: hash, validForMs: z.number().int().min(1).max(5000),
+  grantRemainingMs: z.number().int().min(1).max(30000),
+};
+function challengeBinding(value, context) {
+  exchangeBinding(value, context);
+  if (value.validForMs > value.budgetMs || value.validForMs > value.grantRemainingMs) {
+    context.addIssue({ code: 'custom', message: 'Invalid challenge budget.' });
+  }
+}
+export const workerChallengeSchema = z.strictObject({ type: z.literal('jarvis-worker-challenge'), ...challengeShape }).superRefine(challengeBinding);
+export const workerAnswerSchema = z.strictObject({ type: z.literal('jarvis-worker-answer'), ...challengeShape }).superRefine(challengeBinding);
+export const workerResponseSchema = z.strictObject({ type: z.literal('jarvis-worker-response'), ...challengeShape }).superRefine(challengeBinding);
 
 export const manifestSchema = z.strictObject({
   ...identityShape,

@@ -49,10 +49,6 @@ describe('private bootstrap IPC in distinct controlled processes', () => {
     import { createHmac } from 'node:crypto';
     import * as broker from ${JSON.stringify(new URL('../../scripts/e2e/broker.mjs', import.meta.url).href)};
     import { SESSION_SQL } from ${JSON.stringify(new URL('../../scripts/postgres/isolation.mjs', import.meta.url).href)};
-    // Synthetic coherent clocks: Windows processes were observed differing by
-    // 1ms. Preserve the production zero-future-timestamp check unchanged.
-    const hostNow = Date.now.bind(Date);
-    Date.now = () => hostNow() - 50;
     process.once('message', async ({context, mode, configModule}) => {
       const cfg = await import(configModule);
       const applicationName = 'je2e-' + context.runId.slice(0,8) + '-' + 'e'.repeat(32);
@@ -70,7 +66,7 @@ describe('private bootstrap IPC in distinct controlled processes', () => {
           }
           if (message.type === 'jarvis-worker-response') {
             if (mode === 'tampered') message.mac = '0'.repeat(64);
-            if (mode === 'expired') message.expiresAt = 0;
+            if (mode === 'expired') message.validForMs = 0;
             if (mode === 'response-replay' && priorResponse) Object.assign(message, priorResponse);
             priorResponse = {...message};
           }
@@ -206,9 +202,6 @@ describe('bounded channel FIFO across real Node processes', () => {
     import {EventEmitter, getEventListeners} from 'node:events';
     import * as broker from ${JSON.stringify(new URL('../../scripts/e2e/broker.mjs', import.meta.url).href)};
     import {SESSION_SQL} from ${JSON.stringify(new URL('../../scripts/postgres/isolation.mjs', import.meta.url).href)};
-    // Exercise FIFO with temporally valid messages, not host clock precision.
-    const hostNow = Date.now.bind(Date);
-    Date.now = () => hostNow() - 50;
     process.once('message', async ({context, mode, configModule}) => {
       const cfg = await import(configModule);
       const controller = new AbortController();
@@ -298,7 +291,7 @@ describe('bounded channel FIFO across real Node processes', () => {
   const configModule = workerConfigModule();
   async function execute(mode: string) {
     const f = fixture(); let identityCalls = 0, lateSent = 0;
-    const exchanges: {scope:string; age:number; remaining:number}[] = [], responses: string[] = [];
+    const exchanges: {scope:string; budgetMs:number}[] = [], responses: string[] = [];
     const nativeOperations: Promise<void>[] = [];
     const sleep = (ms: number) => { const operation = new Promise<void>(ok => setTimeout(ok, ms)); nativeOperations.push(operation); return operation; };
     const identity = async () => {
@@ -343,8 +336,8 @@ describe('bounded channel FIFO across real Node processes', () => {
       child.once('error', () => {clearTimeout(deadline); fail(new Error('controlled FIFO worker failed'));});
       child.once('exit', code => {clearTimeout(deadline); if (code === 0) ok(); else fail(new Error('controlled FIFO worker exit'));});
     });
-    child.on('message', (message: {test?:string; scope?:string; issuedAt?:number; expiresAt?:number}) => {
-      if (message.scope) exchanges.push({scope:message.scope, age:Date.now() - message.issuedAt!, remaining:message.expiresAt! - Date.now()});
+    child.on('message', (message: {test?:string; type?:string; scope?:string; budgetMs?:number}) => {
+      if (message.type === 'jarvis-worker-request') exchanges.push({scope:message.scope!, budgetMs:message.budgetMs!});
       if (message.test === 'init') nativeSend({context:f.context, mode, configModule});
       if (message.test === 'ready') binding = broker.bindWorkerChannel(child, service.authority, {timeout:mode === 'queue-expired' ? 400 : 30000});
       if (mode === 'closed' && message.scope === 'check' && identityCalls >= 2) void sleep(20).then(() => service.close());
@@ -385,6 +378,213 @@ describe('bounded channel FIFO across real Node processes', () => {
       if (mode === 'late-response') expect(lateSent).toBe(1);
       if (mode !== 'session-mismatch') expect(report.sent).toBeLessThanOrEqual(1);
     });
+});
+
+
+describe('broker challenges and local temporal budgets across Node processes', () => {
+  const source = `
+    import {performance} from 'node:perf_hooks';
+    import {createHmac} from 'node:crypto';
+    import * as broker from ${JSON.stringify(new URL('../../scripts/e2e/broker.mjs', import.meta.url).href)};
+    process.once('message', async ({context, mode, configModule, offset, count}) => {
+      const cfg = await import(configModule), name = 'je2e-' + context.runId.slice(0,8) + '-' + 'e'.repeat(32);
+      let mono = 1000, wall = 10000 + offset, grant, replies = 0, sent = 0, answers = 0, phase = 'handshake';
+      let probe, expiryCallbackRan = false, issued, first;
+      const controller = new AbortController(), send = process.send.bind(process), nonces = new Set();
+      const real = mode === 'natural' || mode === 'event-loop';
+      const clock = real ? undefined : {monotonicNow:()=>mono, wallNow:()=>wall};
+      const timeout = mode === 'event-loop' ? 200 : 1000;
+      process.on('message', message => {
+        if (message.type === 'jarvis-worker-grant') grant = message;
+        if (message.type === 'jarvis-worker-challenge') {
+          if (mode === 'challenge-tampered') message.mac = '0'.repeat(64);
+          if (mode === 'challenge-version') message.protocolVersion = 1;
+          if (mode === 'challenge-legacy') message.expiresAt = 15000;
+          if (mode === 'challenge-context' || mode === 'challenge-scope') {
+            if (mode === 'challenge-context') message.contextDigest = 'f'.repeat(64);
+            else message.scope = 'check';
+            const {mac,...body} = message;
+            message.mac = createHmac('sha256',grant.capability).update(JSON.stringify(body)).digest('hex');
+          }
+        }
+        if (message.type !== 'jarvis-worker-response') return;
+        replies++;
+        if (replies !== 3) return;
+        if (mode === 'queue-near' || mode === 'queue-exact') {
+          mono += 999; wall += 999;
+          if (mode === 'queue-exact') queueMicrotask(() => {mono++; wall++;});
+        }
+        if (mode === 'wall-forward' || mode === 'suspend-monotonic-paused') wall += 1000;
+        if (mode === 'wall-back') wall--;
+        if (mode === 'mono-back') mono--;
+        if (mode === 'response-exact') {mono += 1000; wall += 1000;}
+        if (mode === 'event-loop') {
+          const until = performance.now() + 250;
+          while (performance.now() < until) { /* delayed timer callbacks */ }
+        }
+      });
+      process.send = (message, callback) => {
+        if (message.type === 'jarvis-worker-request') {sent++; nonces.add(message.nonce);}
+        if (message.type === 'jarvis-worker-answer') {
+          answers++;
+          if (['answer-tampered','answer-context','answer-scope','answer-session','answer-operation'].includes(mode)) {
+            message = {...message};
+            if (mode === 'answer-tampered') message.mac = '0'.repeat(64);
+            if (mode === 'answer-context') message.contextDigest = 'f'.repeat(64);
+            if (mode === 'answer-scope') message.scope = 'check';
+            if (mode === 'answer-session') message.sessionPid = 101;
+            if (mode === 'answer-operation') message.type = 'jarvis-worker-response';
+            if (mode !== 'answer-tampered') {
+              const {mac,...body} = message;
+              message.mac = createHmac('sha256',grant.capability).update(JSON.stringify(body)).digest('hex');
+            }
+          }
+          if (mode === 'challenge-replay') send(message,()=>{});
+        }
+        return send(message,callback);
+      };
+      const waiting = broker.receiveWorkerAuthority(context,name,{signal:controller.signal,timeout,clock});
+      send({test:'ready'});
+      let report;
+      try {
+        const authority = await waiting;
+        if (mode === 'cancel-before-lease') controller.abort();
+        issued = await cfg.issueE2eBootstrapAuthorization(context,authority,name,controller.signal);
+        const lease = cfg.consumeE2eDatasourceAuthorization(issued.authorization,issued.config);
+        let reused = false; try {cfg.consumeE2eDatasourceAuthorization(issued.authorization,issued.config);} catch {reused = true;}
+        phase = 'exercise';
+        let results = [];
+        if (mode === 'grant-limit') {
+          mono += 30000; wall += 30000;
+          let localExpired = false; try {cfg.assertE2eBootstrapAuthorization(issued.authorization);} catch {localExpired = true;}
+          report = {ok:true,localExpired,reused,grantMs:grant.validForMs};
+        } else if (mode === 'natural') {
+          let completed = 0;
+          for (let i=0;i<count;i++) {await lease.check(); completed++;}
+          report = {ok:true,completed,reused,grantMs:grant.validForMs};
+        } else {
+          if (mode === 'event-loop') probe = setTimeout(()=>{expiryCallbackRan=true;},timeout);
+          results = await Promise.allSettled([lease.check(),lease.check()]);
+          first = results.find(result=>result.status==='rejected')?.reason;
+          let sameCause = results.every(result=>result.status==='fulfilled'||result.reason===first);
+          if (first) {try {await lease.check();sameCause=false;}catch(error){sameCause &&= error===first;}}
+          report = {ok:true,statuses:results.map(result=>result.status),code:first?.code,sameCause,reused,expiryCallbackRan};
+        }
+      } catch(error) {report = {ok:false,phase,code:error.code ?? 'UNEXPECTED'};}
+      clearTimeout(probe);
+      if (issued) await issued.close().catch(()=>{});
+      console.log(JSON.stringify({...report,sent,answers,replies,distinctNonces:nonces.size===sent}));
+      if (process.connected) process.disconnect();
+    });
+    process.send({test:'init'});
+  `;
+  interface TemporalReport {
+    ok: boolean; phase?: string; code?: string; statuses?: string[]; sameCause?: boolean; reused?: boolean;
+    completed?: number; localExpired?: boolean; grantMs?: number; sent: number; answers: number; replies: number;
+    distinctNonces: boolean; expiryCallbackRan?: boolean;
+  }
+  const configModule = workerConfigModule();
+  async function execute(mode: string, offset = 0, count = 0) {
+    const f = fixture(); let mono = 1000, wall = 10000, identityCalls = 0, pathCalls = 0, queryCalls = 0, advanced = false;
+    const server = Object.assign(new EventEmitter(), {listening:true, listen:(_:unknown,done:()=>void)=>done(),
+      address:()=>({address:'127.0.0.1',port:55434}), close:(done:()=>void)=>{server.listening=false;done();}, closeAllConnections(){}});
+    const service = await broker.startBroker({context:f.context,capability:f.capability,
+      admin:{query:async()=>{queryCalls++;return {rows:[{count:1}]};}},
+      verifyIdentity:async()=>{identityCalls++;if(mode==='expiry-during-verification'){mono+=1000;wall+=1000;}},
+      verifyPaths:async()=>{pathCalls++;},
+      deadline:Date.now()+60000}, {serverFactory:()=>server});
+    const child = spawn(process.execPath,['--input-type=module','-e',source], {windowsHide:true,stdio:['ignore','pipe','pipe','ipc'],
+      env:{SystemRoot:process.env.SystemRoot,PATH:'',NODE_ENV:'test'}});
+    let stdout = '', stderr = '', binding: {close():void}|undefined;
+    child.stdout!.on('data',value=>{stdout+=String(value);}); child.stderr!.on('data',value=>{stderr+=String(value);});
+    const budgets: number[] = [];
+    child.on('message',(message:{test?:string;type?:string;budgetMs?:number;validForMs?:number})=>{
+      if (message.test === 'init') child.send({context:f.context,mode,configModule,offset,count});
+      if (message.test === 'ready') binding = broker.bindWorkerChannel(child,service.authority,{
+        timeout:30000,clock:mode==='natural'||mode==='event-loop'?undefined:{monotonicNow:()=>mono,wallNow:()=>wall}});
+      if (message.type === 'jarvis-worker-request') budgets.push(message.budgetMs!);
+      if (message.type === 'jarvis-worker-answer' && !advanced && ['challenge-exact','challenge-expired','challenge-before','grant-broker-exact'].includes(mode)) {
+        advanced = true;
+        const delta = mode==='grant-broker-exact'?30000:message.validForMs! + (mode==='challenge-expired'?1:mode==='challenge-before'?-1:0);
+        mono += delta; wall += delta;
+      }
+    });
+    try {
+      await new Promise<void>((ok,fail)=>{
+        const timer=setTimeout(()=>{child.kill();fail(new Error('temporal worker timeout'));},10000);
+        child.once('error',()=>{clearTimeout(timer);fail(new Error('temporal worker failed'));});
+        child.once('exit',code=>{clearTimeout(timer);if(code===0)ok();else fail(new Error('temporal worker exit'));});
+      });
+    } finally {binding?.close();await service.close();}
+    expect(stderr).toBe('');
+    const report = JSON.parse(stdout) as TemporalReport;
+    expect(report.distinctNonces).toBe(true);
+    return {report,identityCalls,pathCalls,queryCalls,budgets};
+  }
+  it.each([0,1,-1,60000,-60000])('ignores constant worker wall offset %i ms without a skew allowance',async offset=>{
+    const {report}=await execute('offset',offset);
+    expect(report).toMatchObject({ok:true,statuses:['fulfilled','fulfilled'],reused:true});
+  });
+  it('accepts a 30000ms grant and expires the local permit at the exclusive limit',async()=>{
+    const {report}=await execute('grant-limit');
+    expect(report).toMatchObject({ok:true,grantMs:30000,localExpired:true,reused:true});
+  });
+  it('accepts an answer one millisecond before the broker challenge deadline',async()=>{
+    const {report}=await execute('challenge-before');
+    expect(report).toMatchObject({ok:true,statuses:['fulfilled','fulfilled']});
+  });
+  it.each(['challenge-exact','challenge-expired','grant-broker-exact'])('rejects %s before verification despite delayed timeout callbacks',async mode=>{
+    const {report,identityCalls}=await execute(mode);
+    expect(report).toMatchObject({ok:false,phase:'handshake',code:'ATTESTATION_FAILED'});
+    expect(identityCalls).toBe(0);
+  });
+  it.each(['challenge-replay','challenge-tampered','challenge-context','challenge-scope','challenge-version','challenge-legacy',
+    'answer-tampered','answer-context','answer-scope','answer-session','answer-operation'])(
+    'refuses %s without publishing local authorization',async mode=>{
+      const {report}=await execute(mode);
+      expect(report).toMatchObject({ok:false,phase:'handshake',code:'ATTESTATION_FAILED'});
+    });
+  it('checks expiry after await before paths, migration or authorization',async()=>{
+    const {report,identityCalls,pathCalls,queryCalls}=await execute('expiry-during-verification');
+    expect(report).toMatchObject({ok:false,phase:'handshake',code:'ATTESTATION_FAILED'});
+    expect(identityCalls).toBe(1);expect(pathCalls).toBe(0);expect(queryCalls).toBe(0);
+  });
+  it('preserves cancellation as the first failure while consuming the remote handle',async()=>{
+    const {report}=await execute('cancel-before-lease');
+    expect(report).toMatchObject({ok:false,phase:'handshake',code:'CANCELLED'});
+  });
+  it('preserves nearly exhausted FIFO budgets without renewing them at dispatch',async()=>{
+    const {report,budgets}=await execute('queue-near');
+    expect(report).toMatchObject({ok:true,statuses:['fulfilled','fulfilled']});
+    expect(budgets.slice(-2)).toEqual([1000,1]);
+  });
+  it('expires a queued entry before dispatch even when its timer has not run',async()=>{
+    const {report}=await execute('queue-exact');
+    expect(report).toMatchObject({ok:true,statuses:['fulfilled','rejected'],code:'TIMEOUT',sameCause:true,sent:3});
+  });
+  it.each(['wall-forward','suspend-monotonic-paused','response-exact'])('refuses %s and preserves the first terminal failure',async mode=>{
+    const {report}=await execute(mode);
+    expect(report).toMatchObject({ok:true,statuses:['rejected','rejected'],code:'TIMEOUT',sameCause:true,sent:3});
+  });
+  it.each(['wall-back','mono-back'])('revokes after observed %s instead of extending a deadline',async mode=>{
+    const {report}=await execute(mode);
+    expect(report).toMatchObject({ok:true,statuses:['rejected','rejected'],code:'ATTESTATION_FAILED',sameCause:true});
+  });
+  it('checks expiration inside the response handler while the event loop delays timer callbacks',async()=>{
+    const {report}=await execute('event-loop');
+    expect(report).toMatchObject({ok:true,statuses:['rejected','rejected'],code:'TIMEOUT',sameCause:true,expiryCallbackRan:false});
+  });
+  it('repeats 20 natural-clock runs with 300 checks each and no modified clocks',async()=>{
+    let requests=0,completed=0;
+    for(let run=0;run<20;run++){
+      const {report}=await execute('natural',0,300);
+      expect(report).toMatchObject({ok:true,completed:300,reused:true});
+      requests+=report.sent;completed+=report.completed!;
+    }
+    expect(requests).toBe(6040);expect(completed).toBe(6000);
+    // Counts only; no grant, nonce, MAC, context or capability is printed.
+    console.info('Natural IPC regression: 20 runs, 6040 requests, 6000 checks, 0 failures');
+  },30000);
 });
 
 describe('simulated attestation broker and physical pool connections', () => {

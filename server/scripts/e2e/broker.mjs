@@ -3,8 +3,9 @@
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { ChildProcess } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { attestationRequestSchema, bootstrapAttestationClaimsSchema, workerContextSchema, workerGrantSchema, workerRequestSchema, workerResponseSchema } from '../postgres/contract.mjs';
+import { attestationRequestSchema, bootstrapAttestationClaimsSchema, workerContextSchema, workerGrantSchema, workerRequestSchema, workerChallengeSchema, workerAnswerSchema, workerResponseSchema } from '../postgres/contract.mjs';
 import { ACTIVITY_SQL, SESSION_SQL, IsolationFailure, assertSession, digest, ensure } from '../postgres/isolation.mjs';
 
 const authorities = new WeakMap();
@@ -15,6 +16,31 @@ function frozen(value) {
   return value;
 }
 export const MIGRATION_SQL = "SELECT count(*)::int AS count FROM app.typeorm_migrations WHERE name=$1";
+
+// Only local values enter these clocks. The wall deadline is a conservative
+// additional cap if a platform's monotonic clock pauses during suspension.
+// A forward wall adjustment can shorten a budget; an observed rollback revokes
+// it. Neither wall changes nor receipt/dispatch can extend a monotonic deadline.
+function localClock({ monotonicNow = () => performance.now(), wallNow = () => Date.now() } = {}) {
+  let previous, failed = false;
+  return () => {
+    const point = { mono: monotonicNow(), wall: wallNow() };
+    failed ||= !Number.isFinite(point.mono) || !Number.isFinite(point.wall) ||
+      (previous && (point.mono < previous.mono || point.wall < previous.wall));
+    ensure(!failed, 'ATTESTATION_FAILED');
+    previous = point;
+    return point;
+  };
+}
+const after = (point, duration) => ({ mono: point.mono + duration, wall: point.wall + duration });
+const earlier = (left, right) => ({ mono: Math.min(left.mono, right.mono), wall: Math.min(left.wall, right.wall) });
+const remaining = (deadline, point) => Math.min(deadline.mono - point.mono, deadline.wall - point.wall);
+async function reconfirm(parent, assert) {
+  assert(); await parent.verifyIdentity(); assert();
+  await parent.verifyPaths(); assert();
+  const result = await parent.admin.query(MIGRATION_SQL, ['CreateKnowledgeSources1793661623318']);
+  assert(); ensure(result.rows?.length === 1 && result.rows[0].count === 1, 'MIGRATION_FAILED');
+}
 
 // The opaque authority is supplied by the parent, never reconstructed from
 // worker JSON/env/HMAC. Worker handles require the separate private IPC protocol.
@@ -27,7 +53,7 @@ export async function issueBootstrapLease(authority, input, applicationName, sig
     remote.bindSignal(signal);
     const assert = () => { remote.assert(); ensure(!signal?.aborted, 'ATTESTATION_FAILED'); };
     const check = async () => { assert(); await remote.request('check'); assert(); };
-    try { await check(); } catch { remote.close(); throw new IsolationFailure('ATTESTATION_FAILED'); }
+    try { await check(); } catch (error) { remote.close(); throw error; }
     return protectedLease(snapshot, applicationName, assert, check, async (row) => {
       assert(); await remote.request('session', row.pid); assert();
     }, signal, remote.close);
@@ -37,14 +63,12 @@ export async function issueBootstrapLease(authority, input, applicationName, sig
   ensure(parent && contextDigest(context) === contextDigest(parent.context) &&
     newSessionRequest(context, { pid: 1, application_name: applicationName }), 'ATTESTATION_FAILED');
   let revoked = false;
-  const expiresAt = Math.min(parent.deadline, parent.now() + 30000);
-  const assert = () => ensure(!revoked && !signal?.aborted && parent.live() && parent.now() < expiresAt, 'ATTESTATION_FAILED');
-  const check = async () => {
-    assert(); await parent.verifyIdentity(); assert();
-    await parent.verifyPaths(); assert();
-    const result = await parent.admin.query(MIGRATION_SQL, ['CreateKnowledgeSources1793661623318']);
-    ensure(result.rows?.length === 1 && result.rows[0].count === 1, 'MIGRATION_FAILED'); assert();
+  const expiration = earlier(parent.expiration, after(parent.sample(), 30000));
+  const assert = () => {
+    const point = parent.sample();
+    ensure(!revoked && !signal?.aborted && parent.live(point) && remaining(expiration, point) > 0, 'ATTESTATION_FAILED');
   };
+  const check = () => reconfirm(parent, assert);
   await check();
   return protectedLease(context, applicationName, assert, check, async (row) => {
     const request = newSessionRequest(context, row, parent.now());
@@ -97,6 +121,9 @@ function wireMac(message, capability) {
   const { mac: _mac, ...body } = message;
   return createHmac('sha256', capability).update(JSON.stringify(body)).digest('hex');
 }
+function sameEnvelope(message, expected) {
+  return JSON.stringify({ ...message, type: expected.type, mac: expected.mac }) === JSON.stringify(expected);
+}
 function sendPrivate(channel, message, failed) {
   try { ensure(channel.connected, 'ATTESTATION_FAILED'); channel.send(message, (error) => { if (error) failed(); }); }
   catch { failed(); }
@@ -105,78 +132,102 @@ function sendPrivate(channel, message, failed) {
 /** Enrol only the actual ChildProcess whose private IPC channel the parent owns.
  * The application permit/parent authority and broker-wide capability never leave.
  * This seam does not start Vitest or enable the public executor. */
-export function bindWorkerChannel(child, authority, { signal, timeout = 30000 } = {}) {
+export function bindWorkerChannel(child, authority, { signal, timeout = 30000, clock } = {}) {
   const parent = authorities.get(authority);
   ensure(parent?.live() && child instanceof ChildProcess && child.connected && child.pid && !enrolledChildren.has(child) &&
     Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 30000 && !signal?.aborted, 'ATTESTATION_FAILED');
   enrolledChildren.add(child);
   const context = frozen(workerContextSchema.parse(parent.context));
-  const grant = frozen(workerGrantSchema.parse({ type: 'jarvis-worker-grant', context, pid: child.pid,
-    workerId: randomBytes(32).toString('hex'), capability: randomBytes(48).toString('base64url'),
-    expiresAt: Math.min(parent.deadline, parent.now() + timeout) }));
-  let stopped = false, bootstrapped = false, busy = false, applicationName;
+  const sample = clock ? localClock(clock) : parent.sample;
+  const start = sample();
+  const validForMs = Math.floor(Math.min(timeout, remaining(parent.expiration, parent.sample())));
+  ensure(validForMs > 0, 'ATTESTATION_FAILED');
+  const expiration = after(start, validForMs);
+  const grant = frozen(workerGrantSchema.parse({ type: 'jarvis-worker-grant', protocolVersion: 2, context, pid: child.pid,
+    workerId: randomBytes(32).toString('hex'), capability: randomBytes(48).toString('base64url'), validForMs }));
+  let stopped = false, bootstrapped = false, pending, applicationName;
   const cancellation = new AbortController(), used = new Set();
   const close = () => {
     if (stopped) return;
-    stopped = true; cancellation.abort(); clearTimeout(timer);
+    stopped = true; cancellation.abort(); clearTimeout(timer); clearTimeout(pending?.timer); pending = undefined;
     child.removeListener('message', receive); child.removeListener('disconnect', close); child.removeListener('exit', close);
     signal?.removeEventListener('abort', close); parent.channels.delete(close);
-    // No secret-bearing error diagnostics. Disconnect invalidates both ends.
     if (child.connected) { try { child.disconnect(); } catch { /* already closed */ } }
   };
-  const active = () => ensure(!stopped && parent.live() && parent.now() < grant.expiresAt && !cancellation.signal.aborted, 'ATTESTATION_FAILED');
+  const active = (point = sample()) => {
+    ensure(!stopped && parent.live(clock ? undefined : point) && remaining(expiration, point) > 0 &&
+      !cancellation.signal.aborted, 'ATTESTATION_FAILED');
+    return point;
+  };
   const receive = async (input) => {
     try {
-      active();
-      const m = workerRequestSchema.parse(input);
-      ensure(!busy && used.size < 10000 && !used.has(m.nonce) && m.workerId === grant.workerId && m.pid === grant.pid &&
-        m.runId === context.runId && m.contextDigest === contextDigest(context) && equal(m.mac, wireMac(m, grant.capability)) &&
-        m.issuedAt <= parent.now() && m.expiresAt > parent.now() && m.expiresAt <= grant.expiresAt, 'ATTESTATION_FAILED');
-      used.add(m.nonce); busy = true;
-      if (m.scope === 'bootstrap') {
-        ensure(!bootstrapped && !parent.workerApplications.has(m.applicationName), 'ATTESTATION_FAILED');
-        applicationName = m.applicationName; parent.workerApplications.add(applicationName);
-      } else ensure(bootstrapped && m.applicationName === applicationName, 'ATTESTATION_FAILED');
-      // Reconfirm identity, paths and migration before each grant/check/session.
-      const lease = await issueBootstrapLease(authority, context, m.applicationName, cancellation.signal);
-      await lease.close(); active();
-      if (m.scope === 'session') {
-        await parent.controller.attest(parent.capability, JSON.stringify(newSessionRequest(context,
-          { pid: m.sessionPid, application_name: applicationName }, parent.now())), cancellation.signal);
+      if (input?.type === 'jarvis-worker-request') {
+        const m = workerRequestSchema.parse(input);
+        ensure(!pending && used.size < 10000 && !used.has(m.nonce) && m.workerId === grant.workerId && m.pid === grant.pid &&
+          m.runId === context.runId && m.contextDigest === contextDigest(context) && equal(m.mac, wireMac(m, grant.capability)), 'ATTESTATION_FAILED');
+        const point = active();
+        if (m.scope === 'bootstrap') {
+          ensure(!bootstrapped && !parent.workerApplications.has(m.applicationName), 'ATTESTATION_FAILED');
+          applicationName = m.applicationName; parent.workerApplications.add(applicationName);
+        } else ensure(bootstrapped && m.applicationName === applicationName, 'ATTESTATION_FAILED');
+        used.add(m.nonce); // Reserve before any asynchronous work or challenge.
+        const grantRemainingMs = Math.floor(remaining(expiration, point));
+        const validForMs = Math.min(m.budgetMs, grantRemainingMs);
+        ensure(validForMs > 0, 'ATTESTATION_FAILED');
+        const challenge = workerChallengeSchema.parse({ ...m, type: 'jarvis-worker-challenge',
+          challenge: randomBytes(32).toString('hex'), validForMs, grantRemainingMs });
+        challenge.mac = wireMac(challenge, grant.capability);
+        pending = { challenge, consumed: false, deadline: after(point, validForMs),
+          timer: setTimeout(close, validForMs) };
+        ensure(remaining(pending.deadline, active()) > 0, 'ATTESTATION_FAILED');
+        sendPrivate(child, challenge, close);
+        return;
       }
-      active(); ensure(m.expiresAt > parent.now(), 'ATTESTATION_FAILED');
+      const m = workerAnswerSchema.parse(input);
+      ensure(pending && !pending.consumed && sameEnvelope(m, pending.challenge) &&
+        equal(m.mac, wireMac(m, grant.capability)), 'ATTESTATION_FAILED');
+      const operation = pending;
+      const assert = () => ensure(remaining(operation.deadline, active()) > 0 && pending === operation, 'ATTESTATION_FAILED');
+      assert();
+      operation.consumed = true; // A challenge authorizes at most one verification.
+      await reconfirm(parent, assert);
+      if (m.scope === 'session') {
+        assert();
+        await parent.controller.attest(parent.capability, JSON.stringify(newSessionRequest(context,
+          { pid: m.sessionPid, application_name: applicationName }, parent.sample().wall)), cancellation.signal, assert);
+      }
+      assert();
       if (m.scope === 'bootstrap') bootstrapped = true;
-      const response = { ...m, type: 'jarvis-worker-response' }; response.mac = wireMac(response, grant.capability);
-      sendPrivate(child, workerResponseSchema.parse(response), close); busy = false;
+      const response = workerResponseSchema.parse({ ...m, type: 'jarvis-worker-response' });
+      response.mac = wireMac(response, grant.capability);
+      assert();
+      clearTimeout(operation.timer); pending = undefined;
+      sendPrivate(child, response, close);
     } catch { close(); }
   };
-  const timer = setTimeout(close, Math.max(1, grant.expiresAt - parent.now()));
+  const timer = setTimeout(close, Math.max(1, remaining(expiration, sample())));
   parent.channels.add(close); child.on('message', receive); child.once('disconnect', close); child.once('exit', close);
-  // Keep a sanitized listener for native errors arriving after logical close.
   child.on('error', close); signal?.addEventListener('abort', close, { once: true });
-  sendPrivate(child, grant, close);
+  try { active(); sendPrivate(child, grant, close); } catch { close(); }
   return Object.freeze({ close });
 }
 
-/** Only the inherited Node IPC endpoint is accepted; there is no JSON/env API
- * for importing authorities. The process creator is inside the trust boundary. */
-export async function receiveWorkerAuthority(input, applicationName, { signal, timeout = 5000 } = {}) {
-  const context = frozen(workerContextSchema.parse(input)); // before first await
+/** The initial grant only enrolls the inherited channel. A fresh broker challenge
+ * and authenticated confirmation are required before creating a local handle. */
+export async function receiveWorkerAuthority(input, applicationName, { signal, timeout = 5000, clock } = {}) {
+  const context = frozen(workerContextSchema.parse(input));
   ensure(process.connected && typeof process.send === 'function' && !signal?.aborted &&
     Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 5000, 'ATTESTATION_FAILED');
-  let grant, pending, expiry, failure, stopped = false, bootstrapped = false;
-  const queue = [];
-  const signals = new Set(signal ? [signal] : []);
-  // At most one in flight and 32 waiting. A deadline includes time in the FIFO.
-  const queueLimit = 32;
-  const digestValue = contextDigest(context);
+  const sample = localClock(clock), start = sample(), handshakeDeadline = after(start, timeout);
+  let grant, grantDeadline, pending, expiry, failure, stopped = false, bootstrapped = false;
+  const queue = [], signals = new Set(signal ? [signal] : []);
+  const queueLimit = 32, digestValue = contextDigest(context);
   const close = (code = 'ATTESTATION_FAILED', reason) => {
     if (stopped) return;
     failure ??= new IsolationFailure(code);
-    if (reason) failure.cause = new Error(reason); // Fixed local diagnostics only.
+    if (reason) failure.cause = new Error(reason);
     stopped = true; clearTimeout(lifetime); clearTimeout(expiry); process.removeListener('message', receive);
-    grantReject(failure);
-    process.removeListener('disconnect', disconnected);
+    grantReject(failure); process.removeListener('disconnect', disconnected);
     for (const inputSignal of signals) inputSignal.removeEventListener('abort', cancelled);
     signals.clear();
     const rejected = [...(pending ? [pending] : []), ...queue.splice(0)]; pending = undefined;
@@ -189,28 +240,59 @@ export async function receiveWorkerAuthority(input, applicationName, { signal, t
     if (inputSignal.aborted) { cancelled(); return; }
     if (!signals.has(inputSignal)) { signals.add(inputSignal); inputSignal.addEventListener('abort', cancelled, { once: true }); }
   };
-  const assert = () => {
+  const assert = (point) => {
     if (!stopped) {
-      if (signal?.aborted) cancelled();
-      else if (!process.connected || !grant) disconnected();
-      else if (Date.now() >= grant.expiresAt) close('TIMEOUT');
+      try {
+        point ??= sample();
+        if (signal?.aborted) cancelled();
+        else if (!process.connected) disconnected();
+        else if ((!bootstrapped && remaining(handshakeDeadline, point) <= 0) ||
+          (grantDeadline && remaining(grantDeadline, point) <= 0) ||
+          (pending && remaining(pending.deadline, point) <= 0)) close('TIMEOUT');
+      } catch { close(); }
     }
     if (stopped) throw failure;
+    return point;
   };
   let grantResolve, grantReject;
   const granted = new Promise((ok, fail) => { grantResolve = ok; grantReject = fail; });
   const lifetime = setTimeout(() => close('TIMEOUT'), timeout);
+  const scheduleExpiry = (point) => {
+    clearTimeout(expiry);
+    expiry = setTimeout(() => close('TIMEOUT'), Math.max(1, remaining(grantDeadline, point))); expiry.unref();
+  };
   const receive = (inputMessage) => {
     try {
+      assert();
       if (!grant) {
         grant = frozen(workerGrantSchema.parse(inputMessage));
-        ensure(grant.pid === process.pid && grant.expiresAt > Date.now() && grant.expiresAt <= Date.now() + 30000 &&
-          contextDigest(grant.context) === digestValue, 'ATTESTATION_FAILED');
+        ensure(grant.pid === process.pid && contextDigest(grant.context) === digestValue, 'ATTESTATION_FAILED');
+        // Provisional only. The bootstrap challenge tightens this deadline from
+        // its pre-send anchor, accounting conservatively for time spent in IPC.
+        grantDeadline = after(start, grant.validForMs); assert();
         grantResolve(); return;
       }
-      assert(); const response = workerResponseSchema.parse(inputMessage);
-      ensure(pending && equal(response.mac, wireMac(response, grant.capability)) && response.expiresAt > Date.now() &&
-        JSON.stringify({ ...response, type: 'jarvis-worker-request', mac: pending.message.mac }) === JSON.stringify(pending.message), 'ATTESTATION_FAILED');
+      if (inputMessage?.type === 'jarvis-worker-challenge') {
+        const challenge = workerChallengeSchema.parse(inputMessage);
+        const { challenge: _nonce, validForMs: _validity, grantRemainingMs: _remaining, ...request } = challenge;
+        ensure(pending && !pending.challenge && sameEnvelope(request, pending.message) &&
+          challenge.grantRemainingMs <= grant.validForMs && equal(challenge.mac, wireMac(challenge, grant.capability)), 'ATTESTATION_FAILED');
+        grantDeadline = earlier(grantDeadline, after(pending.sentAt, challenge.grantRemainingMs));
+        pending.deadline = earlier(pending.deadline, after(pending.sentAt, challenge.validForMs));
+        pending.challenge = challenge;
+        const point = assert();
+        clearTimeout(pending.timer);
+        pending.timer = setTimeout(() => close('TIMEOUT'), Math.max(1, remaining(pending.deadline, point)));
+        scheduleExpiry(point);
+        const answer = workerAnswerSchema.parse({ ...challenge, type: 'jarvis-worker-answer' });
+        answer.mac = wireMac(answer, grant.capability);
+        assert(); sendPrivate(process, answer, disconnected);
+        return;
+      }
+      const response = workerResponseSchema.parse(inputMessage);
+      ensure(pending?.challenge && sameEnvelope(response, pending.challenge) &&
+        equal(response.mac, wireMac(response, grant.capability)), 'ATTESTATION_FAILED');
+      assert(); // Timers are advisory; expiry is checked even if callbacks lag.
       const resolve = pending.resolve; clearTimeout(pending.timer); pending = undefined; resolve();
       queueMicrotask(drain);
     } catch { close(); }
@@ -219,35 +301,31 @@ export async function receiveWorkerAuthority(input, applicationName, { signal, t
   const drain = () => {
     if (stopped || pending || !queue.length) return;
     try {
-      assert();
-      const entry = queue[0], now = Date.now();
-      if (now >= entry.deadline) { close('TIMEOUT'); return; }
-      // Identity is private snapshot data; nonce/window are fresh at dispatch.
-      const message = workerRequestSchema.parse({ type: 'jarvis-worker-request', runId: context.runId,
+      const point = assert(), entry = queue[0];
+      const budgetMs = Math.floor(remaining(entry.deadline, point));
+      if (budgetMs <= 0) { close('TIMEOUT'); return; }
+      const message = workerRequestSchema.parse({ type: 'jarvis-worker-request', protocolVersion: 2, runId: context.runId,
         workerId: grant.workerId, pid: process.pid, contextDigest: digestValue, nonce: randomBytes(32).toString('hex'), scope: entry.scope,
-        applicationName, issuedAt: now, expiresAt: entry.deadline,
-        ...(entry.sessionPid === undefined ? {} : { sessionPid: entry.sessionPid }), mac: '0'.repeat(64) });
+        applicationName, budgetMs, ...(entry.sessionPid === undefined ? {} : { sessionPid: entry.sessionPid }), mac: '0'.repeat(64) });
       message.mac = wireMac(message, grant.capability);
-      pending = queue.shift(); pending.message = message;
-      sendPrivate(process, message, disconnected);
+      pending = queue.shift(); pending.message = message; pending.sentAt = point;
+      assert(); sendPrivate(process, message, disconnected);
     } catch { close(); }
   };
-  const request = (scope, sessionPid) => {
-    return new Promise((resolve, reject) => {
-      try {
-        assert(); ensure(scope === 'bootstrap' ? !bootstrapped : bootstrapped, 'ATTESTATION_FAILED');
-        if (queue.length >= queueLimit) { close('ATTESTATION_FAILED', 'E2E_ATTESTATION_QUEUE_FULL'); throw failure; }
-        const deadline = Math.min(Date.now() + timeout, grant.expiresAt);
-        const entry = { scope, sessionPid, deadline, resolve, reject,
-          timer: setTimeout(() => close('TIMEOUT'), Math.max(1, deadline - Date.now())) };
-        queue.push(entry); drain();
-      } catch (error) { close(); reject(failure ?? error); }
-    });
-  };
+  const request = (scope, sessionPid) => new Promise((resolve, reject) => {
+    try {
+      const point = assert();
+      ensure(grant && (scope === 'bootstrap' ? !bootstrapped : bootstrapped), 'ATTESTATION_FAILED');
+      if (queue.length >= queueLimit) { close('ATTESTATION_FAILED', 'E2E_ATTESTATION_QUEUE_FULL'); throw failure; }
+      const deadline = earlier(earlier(after(point, timeout), grantDeadline), bootstrapped ? grantDeadline : handshakeDeadline);
+      const entry = { scope, sessionPid, deadline, resolve, reject,
+        timer: setTimeout(() => close('TIMEOUT'), Math.max(1, remaining(deadline, point))) };
+      queue.push(entry); drain();
+    } catch (error) { close(); reject(failure ?? error); }
+  });
   try {
     await granted; await request('bootstrap'); assert(); bootstrapped = true;
-    clearTimeout(lifetime);
-    expiry = setTimeout(() => close('TIMEOUT'), Math.max(1, grant.expiresAt - Date.now())); expiry.unref();
+    clearTimeout(lifetime); scheduleExpiry(sample());
     const authority = Object.freeze(Object.create(null));
     workerAuthorities.set(authority, { digest: digestValue, applicationName, assert, request, close, bindSignal, used: false });
     return authority;
@@ -263,35 +341,47 @@ function signature(claims, capability) {
   return createHmac('sha256', capability).update(JSON.stringify(payload)).digest('hex');
 }
 
-export function createBrokerController({ context, capability, admin, verifyIdentity, now = Date.now, deadline }) {
+export function createBrokerController({ context, capability, admin, verifyIdentity, now = Date.now, deadline,
+  sample = localClock({ wallNow: now }), expiration }) {
   const c = workerContextSchema.parse(context);
   ensure(/^[A-Za-z0-9_-]{64}$/.test(capability), 'ATTESTATION_FAILED');
-  ensure(Number.isSafeInteger(deadline) && deadline > now(), 'ATTESTATION_FAILED');
+  const start = sample();
+  ensure(Number.isSafeInteger(deadline) && deadline > start.wall, 'ATTESTATION_FAILED');
+  expiration ??= after(start, deadline - start.wall);
   const binding = contextDigest(c);
   const used = new Set();
   let stopped = false;
   return {
     stop() { stopped = true; },
-    active() { return !stopped && now() < deadline; },
-    async attest(token, body, signal) {
-      ensure(!stopped && !signal?.aborted && now() < deadline, 'ATTESTATION_FAILED');
+    active(point = sample()) { return !stopped && remaining(expiration, point) > 0; },
+    async attest(token, body, signal, guard = () => {}) {
+      const active = () => {
+        const point = sample();
+        ensure(!stopped && !signal?.aborted && remaining(expiration, point) > 0, 'ATTESTATION_FAILED');
+        guard(); return point;
+      };
+      active();
       ensure(equal(token, capability), 'ATTESTATION_FAILED');
       ensure(typeof body === 'string' && Buffer.byteLength(body) <= 4096, 'ATTESTATION_FAILED');
       let request;
       try { request = attestationRequestSchema.parse(JSON.parse(body)); }
       catch { throw new IsolationFailure('ATTESTATION_FAILED'); }
-      ensure(request.runId === c.runId && request.contextDigest === binding && request.issuedAt <= now() && request.expiresAt > now(), 'ATTESTATION_FAILED');
+      const point = active();
+      ensure(request.runId === c.runId && request.contextDigest === binding && request.issuedAt <= point.wall && request.expiresAt > point.wall, 'ATTESTATION_FAILED');
+      const requestDeadline = earlier(expiration, after(point, request.expiresAt - point.wall));
+      const assert = () => {
+        const current = active(); ensure(remaining(requestDeadline, current) > 0, 'ATTESTATION_FAILED'); return current;
+      };
       ensure(!used.has(request.challenge) && used.size < 10000, 'ATTESTATION_FAILED');
       used.add(request.challenge);
       try {
         // Both Docker and socket/TCP cluster identity must be freshly verified.
         await verifyIdentity();
-        ensure(!stopped && !signal?.aborted && now() < deadline && now() < request.expiresAt, 'ATTESTATION_FAILED');
+        assert();
         const result = await admin.query(ACTIVITY_SQL, [request.pid, 'jarvis_app', c.database, request.applicationName]);
         ensure(result.rows?.length === 1, 'SESSION_MISMATCH');
         assertSession(result.rows[0], request);
-        const issuedAt = now();
-        ensure(!stopped && !signal?.aborted && issuedAt < request.expiresAt && issuedAt < deadline, 'ATTESTATION_FAILED');
+        const issuedAt = assert().wall;
         const claims = bootstrapAttestationClaimsSchema.parse({
           schemaVersion: 1, purpose: 'jarvis-e2e-bootstrap', runId: c.runId,
           contextDigest: binding, challenge: request.challenge, systemIdentifier: c.systemIdentifier,
@@ -299,6 +389,7 @@ export function createBrokerController({ context, capability, admin, verifyIdent
           session: { pid: request.pid, applicationName: request.applicationName }, signature: '0'.repeat(64),
         });
         claims.signature = signature(claims, capability);
+        assert();
         return claims;
       } catch (error) {
         stopped = true; // Identity/session failure permanently poisons this run.
@@ -322,6 +413,8 @@ export function verifyAttestationProof(input, { context, capability, request, no
 
 export async function startBroker(options, { serverFactory = createServer } = {}) {
   let controller, closing, brokerContext;
+  const now = options.now ?? Date.now, sample = localClock({ wallNow: now }), start = sample();
+  const expiration = after(start, options.deadline - start.wall);
   const sockets = new Set();
   const channels = new Set();
   const close = () => {
@@ -380,7 +473,7 @@ export async function startBroker(options, { serverFactory = createServer } = {}
     ensure(address && typeof address !== 'string' && address.address === '127.0.0.1', 'ATTESTATION_FAILED');
     const context = typeof options.context === 'function' ? options.context(address.port) : options.context;
     ensure(context.broker.port === address.port, 'ATTESTATION_FAILED');
-    controller = createBrokerController({ ...options, context });
+    controller = createBrokerController({ ...options, context, sample, expiration });
     brokerContext = workerContextSchema.parse(context);
   } catch { await close().catch(() => {}); throw new IsolationFailure('ATTESTATION_FAILED'); }
   return {
@@ -388,8 +481,8 @@ export async function startBroker(options, { serverFactory = createServer } = {}
     authority: (() => {
       const authority = Object.freeze(Object.create(null));
       authorities.set(authority, { ...options, context: brokerContext,
-        controller, channels, workerApplications: new Set(), now: options.now ?? Date.now,
-        live: () => server.listening && !closing && controller.active(),
+        controller, channels, workerApplications: new Set(), now, sample, expiration,
+        live: (point) => server.listening && !closing && controller.active(point),
         verifyPaths: options.verifyPaths ?? (() => { throw new IsolationFailure('PATH_REJECTED'); }),
       });
       return authority;

@@ -112,6 +112,8 @@ Revogação/expiração bloqueiam novas consultas, inclusive COMMIT/ROLLBACK pos
 
 ## Protocolo privado entre processos — 3.11.5A
 
+Esta seção registra o contrato inicial do checkpoint. A substituição temporal do IPC pela versão 2 está descrita em **Correção do contrato temporal — IPC v2**, ao final; os campos antigos não são aceitos pelo transporte atualizado.
+
 Implementação iniciada em `main`, commit `ee7b5077befd66fbbcceadb8b84a91531df7acb4`, com árvore e índice limpos. A incompatibilidade da 3.11.4B era concreta: o identificador do broker e a autorização interna dependem de referências em WeakMaps locais, que não atravessam processos. A extensão autorizada preserva esses registros; não serializa nem importa a autorização do pai.
 
 `bindWorkerChannel` associa uma única vez um objeto `ChildProcess` conectado e seu PID à autoridade local do broker ativo. O chamador confiável deve fornecer o processo que iniciou, com canal Node IPC privado dedicado. Uma capacidade criptográfica de 48 bytes e uma identidade aleatória de 32 bytes são geradas por worker. O grant contém somente o contexto estrito do worker, PID, identidade, capacidade e deadline, limitado a 30 segundos. Não contém senhas, credenciais administrativas/migradoras nem a capacidade global do broker. Nada disso vai em argv ou logs. O caminho da capacidade HTTP preexistente continua no schema do contexto por compatibilidade, mas não é lido pelo protocolo IPC nem usado como evidência de autorização.
@@ -161,3 +163,73 @@ A serialização aumenta a latência sob concorrência e pode consumir o prazo e
 As execuções intermediárias revelaram ainda uma limitação temporal independente da fila: mensagens assinadas chegaram com `issuedAt` 1 ms à frente do `Date.now()` do processo pai, sendo recusadas pela comparação estrita existente. Houve rodadas completas com oito e duas falhas antes de isolar esse motivo. Não foi introduzida tolerância temporal nem alterada a validação de produção para mascará-lo. Os fixtures de subprocessos passaram a controlar o relógio do worker com `Date.now()` 50 ms atrás do relógio local, produzindo mensagens temporalmente válidas para testar a fila; os timers continuam reais. Expiração pelo broker pode produzir `ATTESTATION_FAILED` por desconexão antes de o timer local produzir `TIMEOUT`; ambos encerram a fila e impedem novos envios. A compatibilidade temporal entre processos no host permanece pendente e deve ser resolvida/revisada antes da integração operacional, sem presumir que os testes com relógios controlados a demonstram.
 
 A última suíte completa passou com **365 testes em 13 arquivos**, sob essas condições simuladas. Build (`npm.cmd run build`), lint do backend (`npm.cmd run lint`) e scripts (`node ./node_modules/oxlint/bin/oxlint scripts/`), TypeScript sem emissão (`node ./node_modules/typescript/bin/tsc --noEmit --incremental false`), sintaxe Node dos oito módulos e `git diff --check` foram aprovados. Os novos workers de teste retornam somente contadores/resultados sintéticos por stdout, com stderr vazio; não imprimem contexto, capacidades ou credenciais. Nenhuma credencial real, Docker, PostgreSQL, SQL real, migração ou E2E foi acessado/executado. Somente broker, testes unitários e este documento foram alterados nesta correção; os outros três arquivos locais da 3.11.5A foram preservados.
+
+## Correção do contrato temporal — IPC v2
+
+Implementação autorizada e validada por simulações em 20/11/2026, partindo de `main`, HEAD `50d4e0b01fc72b7d4b41f0b473aaf7cdcbe23286`, com árvore e índice limpos. A referência de 365 testes acima é histórica. A decisão fornecida pelo responsável combina desafios e validade sob autoridade do broker, prazos monotônicos locais e captura consistente por decisão. Não houve autorização para iniciar a 3.11.5B, executar E2E reais ou criar commit.
+
+### Causa demonstrada e escopo da correção
+
+No diagnóstico anterior, 6.231 de 80.000 mensagens de subprocessos com IPC real apresentaram idade calculada de −1 ms no pai, sem alterar `Date.now()`. Em 20 execuções do protocolo original, com 3.966 pedidos, sete terminaram com `ATTESTATION_FAILED`: a leitura usada pelo broker para comparar `issuedAt` estava 1 ms atrás da emissão do worker. Não era um instante antigo guardado antes do envio. O contrato exigia ordenação exata entre relógios de parede de processos distintos. Também foi reproduzida recusa de grant de 30 segundos pelo worker 1 ms atrás do pai, na comparação com seu próprio `Date.now() + 30000`.
+
+Esses números são evidências do diagnóstico, não resultados do protocolo atualizado. A implementação Windows do V8 mantém uma calibração local entre tempo de sistema e ticks e expõe milissegundos inteiros, o que explica a incompatibilidade observada. Não foram medidas as calibrações nativas nem demonstrado um evento específico de ajuste de NTP. Fonte do runtime inspecionado: [V8 incluído no Node 26.13.0](https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/base/platform/time.cc).
+
+A mudança está em [broker.mjs](../server/scripts/e2e/broker.mjs), nos [schemas](../server/scripts/postgres/contract.mjs), nas [declarações TypeScript](../server/scripts/postgres/contract.d.mts) e nos testes [do broker](../server/test/unit/e2e-broker.spec.ts) e [dos contratos](../server/test/unit/postgres-contract.spec.ts). A composição de `application-config.ts` permaneceu compatível, sem edição: continua registrando uma autorização opaca exclusivamente no processo consumidor e exige a lease válida para consumi-la.
+
+### Sequência e contrato resultante
+
+Todos os envelopes IPC exigem `protocolVersion: 2`. Schemas estritos recusam versão ausente/incompatível, `issuedAt`, `expiresAt`, deadlines brutos, campos arbitrários e combinações inválidas de escopo/PID. Não há fallback para o contrato antigo.
+
+1. O pai associa o canal herdado ao processo/PID efetivo e emite um grant de matrícula, com capacidade individual e `validForMs` inteiro entre 1 e 30.000. O deadline efetivo existe somente na memória do broker e é limitado também pelo prazo do pai. O grant sozinho não autoriza inicialização.
+2. A entrada na FIFO recebe deadline local antes de aguardar. No despacho, o worker cria nonce novo e pedido HMAC com identidade completa e `budgetMs`: somente o saldo, arredondado para baixo, no máximo 5.000 ms. A fila não recupera tempo.
+3. O broker autentica o pedido, exige a ordem bootstrap → check/session, reserva o nonce e o applicationName e cria um desafio criptográfico novo. O desafio HMAC inclui todo o pedido, `challenge`, `validForMs` limitado ao orçamento/grant e `grantRemainingMs` limitado a 30.000. O broker registra seu próprio deadline e admite somente essa operação pendente.
+4. O worker autentica o desafio e exige igualdade com seu pedido pendente. Os saldos recebidos são convertidos em limites locais usando a captura feita **antes do envio do pedido**, nunca o instante de recebimento do desafio. São aplicados somente mínimos com os deadlines já existentes. A latência IPC não renova prazo nem grant.
+5. O worker responde ao desafio com outro tipo de envelope e HMAC. O broker exige igualdade integral, validade local exclusiva no final e desafio ainda não consumido. Consome-o antes do primeiro `await`.
+6. Só então reconfirma identidade, caminhos e migração. Reavalia validade/cancelamento após cada espera e antes de novas operações. No escopo session, também confere individualmente a sessão PostgreSQL pelo controlador existente. As operações administrativas foram integralmente simuladas nesta etapa.
+7. A confirmação HMAC reproduz integralmente o desafio. O worker verifica estado, envelope, MAC e deadline antes de resolver a Promise. Somente após bootstrap confirmado cria um handle opaco local. Seu consumo único exige um novo check remoto antes do registro da autorização interna; o datasource também mantém consumo único.
+8. Bootstrap autoriza preparar a conexão. Não substitui a validação do datasource, a atestação por checkout físico nem a nova atestação antes de cada consulta. A autoridade opaca do pai nunca é serializada.
+
+HMAC cobre tipo, versão, execução, worker, PID do processo, digest, nonce, escopo, applicationName, orçamento e desafio; session inclui o PID físico da sessão. Pedido sobreposto, nonce reutilizado, desafio respondido duas vezes, resposta repetida, adulterada ou sem correspondência invalidam o canal. A capacidade compartilhada não é prova independente contra seu detentor: canal herdado confiável e registros locais continuam sendo a raiz adicional de autorização.
+
+### Cálculo local dos prazos
+
+Cada processo captura `{mono, wall}` localmente: `performance.now()` fornece o contador monotônico, e `Date.now()` fornece apenas uma barreira conservadora local para suspensão/ajustes. Para orçamento `B`, conserva `Dmono = monoInicial + B` e `Dwall = wallInicial + B`. O saldo é `min(Dmono − monoAtual, Dwall − wallAtual)`; qualquer saldo menor ou igual a zero recusa a ação. Não há tolerância temporal.
+
+O deadline da autorização/grant é limitado a 30 segundos; cada operação tem no máximo 5 segundos, incluindo espera na FIFO e todas as trocas. Frações de milissegundo são descartadas ao serializar durações, podendo antecipar a recusa; nunca arredondam para renovar ou ampliar o prazo. Deadlines e valores monotônicos brutos não atravessam o IPC. Somente durações inteiras são transportadas.
+
+O timeout inicial inclui espera do grant e bootstrap. Timers servem para acordar e fechar o estado; não são a fonte exclusiva de validade. Mesmo com callbacks atrasados, os handlers e as continuações após `await` verificam o prazo antes de avançar e antes de enviar confirmações. Cancelamento, timeout, falha de autenticação, fechamento e expiração rejeitam ativa e fila, removem timers/listeners e preservam a primeira causa terminal. Não há retentativa ou recuperação automática.
+
+O controlador HTTP/claims v1 foi preservado como contrato separado, não aceito como IPC v2 e sem poder criar autorização interna. No caminho IPC, os pedidos internos de sessão são produzidos e verificados no pai com o relógio do próprio pai; o controlador agora também limita a duração por deadline monotônico local e captura a parede uma vez por decisão. Nenhum timestamp de parede do worker é usado para validar a atestação.
+
+### Suspensão, retomada e ajustes do sistema
+
+Não foi demonstrada uma garantia uniforme de contagem de suspensão em todas as plataformas. No Windows, a [documentação de QPC](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps) inclui períodos de suspensão. No Linux, `CLOCK_MONOTONIC` exclui suspensão, enquanto `CLOCK_BOOTTIME` inclui, conforme o [manual do Linux](https://man7.org/linux/man-pages/man2/clock_gettime.2.html); a [implementação libuv inspecionada](https://github.com/nodejs/node/blob/v26.13.0/deps/uv/src/unix/linux.c) usa a família monotônica. `performance.now()` é local ao processo, conforme a [documentação Node](https://nodejs.org/api/perf_hooks.html#performancenow).
+
+A política conservadora usa ambos os limites locais: se a parede avança durante suspensão e o monotônico pausa, esse tempo ainda consome o saldo de parede. Avanços de parede podem recusar mais cedo. Retrocesso observado de parede ou monotônico, ou amostra não finita, invalida definitivamente o relógio daquele estado; restaurar o valor não o reativa. Nenhum ajuste estende o deadline monotônico original.
+
+Isso não detecta toda suspensão nem garante prazo físico absoluto sob alterações simultâneas que ocultem tempo em ambas as fontes, virtualização anômala ou comprometimento do host/runtime. Não foi suspensa a máquina nem ajustado seu relógio real. Os casos de pausa monotônica e mudanças de parede são simulações; a validação da plataforma efetiva continua pendente. Na retomada, um estado vencido ou temporalmente inválido é recusado, sem renovação implícita.
+
+### Evidências de regressão e limites operacionais
+
+Foram removidos os deslocamentos artificiais de −50 ms dos dois fixtures existentes. Os testes mantêm servidor HTTP, identidade Docker/cluster, caminhos, migração e PostgreSQL simulados. Há processos Node distintos e IPC real; isso não é validação operacional com infraestrutura.
+
+A suíte cobre paredes iguais, offsets fixos de +1/−1 ms e +60.000/−60.000 ms sem tolerância, grant de 30.000 ms, expiração local e do grant no broker, desafio no último milissegundo válido/no limite exato/expirado, replay, MAC adulterado, contexto/escopo/sessão/operação divergentes, versão/campos antigos, expiração após await e recusa antes de caminhos/migração. Preserva consumo único, snapshot independente, atestação por conexão/consulta, primeira causa terminal e ausência de consulta de aplicação nos caminhos recusados.
+
+A FIFO conserva uma ativa mais até 32 aguardando. Permanecem os testes com duas/quatro consultas paralelas, latências diferentes, capacidade exata, excesso de 40 solicitações, resposta tardia, cancelamento no handshake/na lease, broker fechado e liberação dos clientes. Os novos limites determinísticos demonstram segundo pedido com apenas 1 ms de saldo e ausência de despacho quando a fila chega ao prazo exato. Um handler bloqueia o event loop por 250 ms com orçamento de 200 ms: a resposta é recusada antes de executar o callback de timeout de controle. Simulações de avanço/retrocesso da parede e monotônico parado também recusam sem renovar o saldo.
+
+A reprodução natural do protocolo atualizado executou **20 rodadas, 6.040 pedidos e 6.000 checks concluídos, sem falhas**. Cada rodada inclui bootstrap e check inicial além dos 300 checks de exercício. As fontes de relógio não foram substituídas nessa reprodução. Contadores são resultados desta amostra; não demonstram ausência universal de falhas. As duas mensagens adicionais por operação aumentam a latência e podem consumir os mesmos orçamentos sob carga.
+
+| Validação desta correção | Resultado |
+| --- | --- |
+| `npm.cmd test -- --config vitest.config.ts` | 420 testes aprovados em 13 arquivos, sem banco |
+| `npm.cmd run build` | Aprovado |
+| `npm.cmd run lint` | Aprovado |
+| `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
+| `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
+| Sintaxe Node | Oito módulos `.mjs` aprovados |
+| Contratos | Casos estritos de schemas v2 e declarações TypeScript verificados |
+| `git diff --check` e escopo documental | Sem erros; somente arquivos autorizados |
+
+Não foram executados Docker, PostgreSQL, SQL/migrações reais ou E2E reais; nenhuma credencial real foi lida e não houve instalação, mudança de política persistente, git add, commit ou push. Cancelamento permanece cooperativo: não prova interrupção de efeitos nativos já iniciados. Não há proteção absoluta contra o pai, usuário/administrador local ou runtime comprometidos.
+
+CLI, `startProtectedVitest`, configuração/setup E2E e testes funcionais continuam bloqueados e fora desta alteração. A 3.11.5B não foi iniciada. A implementação e as simulações estão disponíveis para a revisão final autorizada pelo responsável; não representam aprovação operacional.

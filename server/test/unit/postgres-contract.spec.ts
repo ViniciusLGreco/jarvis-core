@@ -8,6 +8,11 @@ import {
   preparationContextSchema,
   runIdentifiersSchema,
   workerContextSchema,
+  workerGrantSchema,
+  workerRequestSchema,
+  workerChallengeSchema,
+  workerAnswerSchema,
+  workerResponseSchema,
 } from '../../scripts/postgres/contract.mjs';
 import {
   assertE2eBootstrapAuthorization,
@@ -153,5 +158,47 @@ describe('pure versioned PostgreSQL E2E contracts', () => {
     { ...claims(), session: { pid: 0, applicationName: claims().session.applicationName } },
   ])('rejects invalid attestation claims %#', (input) => {
     expect(bootstrapAttestationClaimsSchema.safeParse(input).success).toBe(false);
+  });
+
+  function exchange() {
+    return { type: 'jarvis-worker-request', protocolVersion: 2, runId: identifiers().runId,
+      workerId: 'b'.repeat(64), pid: 100, contextDigest: 'c'.repeat(64), nonce: 'd'.repeat(64),
+      scope: 'bootstrap', applicationName: `je2e-aaaaaaaa-${'f'.repeat(32)}`, budgetMs: 5000, mac: 'e'.repeat(64) };
+  }
+  function challenge() {
+    return { ...exchange(), type: 'jarvis-worker-challenge', challenge: 'f'.repeat(64), validForMs: 5000, grantRemainingMs: 30000 };
+  }
+  it('uses bounded durations and an explicit IPC version without wall or monotonic timestamps', () => {
+    const grant = { type: 'jarvis-worker-grant', protocolVersion: 2, context: worker(), workerId: 'b'.repeat(64),
+      pid: 100, capability: 'S'.repeat(64), validForMs: 30000 };
+    expect(workerGrantSchema.safeParse(grant).success).toBe(true);
+    for (const input of [{ ...grant, validForMs: 30001 }, { ...grant, validForMs: 0 },
+      { ...grant, protocolVersion: 1 }, { ...grant, protocolVersion: undefined }, { ...grant, expiresAt: 40000 }]) {
+      expect(workerGrantSchema.safeParse(input).success).toBe(false);
+    }
+    expect(workerRequestSchema.safeParse(exchange()).success).toBe(true);
+    expect(workerChallengeSchema.safeParse(challenge()).success).toBe(true);
+    expect(workerAnswerSchema.safeParse({ ...challenge(), type: 'jarvis-worker-answer' }).success).toBe(true);
+    expect(workerResponseSchema.safeParse({ ...challenge(), type: 'jarvis-worker-response' }).success).toBe(true);
+  });
+  it.each([
+    { protocolVersion: 1 }, { protocolVersion: undefined }, { budgetMs: 5001 }, { budgetMs: 0 }, { budgetMs: 1.5 },
+    { issuedAt: 10000 }, { expiresAt: 15000 }, { deadline: 15000 }, { scope: 'sql' }, { operation: 'query' },
+    { scope: 'session' }, { sessionPid: 100 }, { applicationName: `je2e-bbbbbbbb-${'f'.repeat(32)}` },
+  ])('rejects legacy, incompatible or unbound request fields %#', change => {
+    expect(workerRequestSchema.safeParse({ ...exchange(), ...change }).success).toBe(false);
+  });
+  it.each([
+    { challenge: undefined }, { validForMs: 0 }, { validForMs: 5001 }, { validForMs: 4000, budgetMs: 3999 },
+    { validForMs: 4000, grantRemainingMs: 3999 }, { grantRemainingMs: 30001 }, { expiresAt: 15000 }, { protocolVersion: 1 },
+  ])('rejects invalid challenges, answers and confirmations %#', change => {
+    const input = { ...challenge(), ...change };
+    expect(workerChallengeSchema.safeParse(input).success).toBe(false);
+    expect(workerAnswerSchema.safeParse({ ...input, type: 'jarvis-worker-answer' }).success).toBe(false);
+    expect(workerResponseSchema.safeParse({ ...input, type: 'jarvis-worker-response' }).success).toBe(false);
+  });
+  it('admits session PID only for individually bound session exchanges', () => {
+    expect(workerRequestSchema.safeParse({ ...exchange(), scope: 'session', sessionPid: 101 }).success).toBe(true);
+    expect(workerRequestSchema.safeParse({ ...exchange(), scope: 'session', sessionPid: 0 }).success).toBe(false);
   });
 });
