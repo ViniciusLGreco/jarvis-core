@@ -5,6 +5,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
+import { performance } from 'node:perf_hooks';
 import { EXPECTED_IMAGE, manifestSchema, resourceIdentitySchema, runIdentifiersSchema } from './contract.mjs';
 
 export class IsolationFailure extends Error {
@@ -38,6 +39,85 @@ export function childEnvironment(base = {}, additions = {}) {
   return result;
 }
 
+const filteredEnvironment = (env) => childEnvironment(env,
+  Object.fromEntries(Object.entries(env).filter(([key]) => /^(DOCKER_|JARVIS_|NODE_ENV$)/.test(key))));
+const powershellFileArguments = (script, parameters = []) =>
+  ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script, ...parameters];
+
+const powershellPreflightMarker = 'JARVIS_POWERSHELL_PREFLIGHT_OK';
+const powershellPreflightScript = `$ErrorActionPreference = 'Stop'
+try {
+    $machine = Get-ExecutionPolicy -Scope MachinePolicy
+    $user = Get-ExecutionPolicy -Scope UserPolicy
+    $governing = if ($machine -ne 'Undefined') { $machine } else { $user }
+    if (($governing -ne 'Undefined' -and $governing -ne 'RemoteSigned') -or
+        (Get-ExecutionPolicy) -ne 'RemoteSigned') { exit 1 }
+    [Console]::Out.WriteLine('${powershellPreflightMarker}')
+    exit 0
+} catch { exit 1 }
+`;
+
+/** Executes only a harmless, locally created script. This proves invocation
+ * compatibility, never that an operational ACL was applied or verified. */
+export async function preflightPowerShell(executable, { io = fs, runAction = executeAction, env = {}, signal, timeout = 5000 } = {}) {
+  let directory, script, handle, ownFile = false, failure, result;
+  const prefix = join(tmpdir(), 'jarvis powershell preflight-');
+  const deadline = performance.now() + timeout;
+  // Inspect only the controlled temp root and our own probe, never traverse
+  // profile ancestors or operational validation/credential directories.
+  const verifyProbePath = async (path) => {
+    const stat = await io.lstat(path), physical = await io.realpath(path);
+    ensure(!stat.isSymbolicLink() && !stat.reparsePoint &&
+      (process.platform === 'win32' ? physical.toLowerCase() === path.toLowerCase() : physical === path), 'PATH_REJECTED');
+  };
+  const active = () => {
+    ensure(!signal?.aborted, 'CANCELLED');
+    ensure(performance.now() < deadline, 'TIMEOUT');
+  };
+  try {
+    ensure(isAbsolute(executable) && !/[\0\r\n]/.test(executable) &&
+      Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 5000, 'PRECONDITION_FAILED');
+    active();
+    const environment = filteredEnvironment(env);
+    await verifyProbePath(tmpdir()); active();
+    const created = await io.mkdtemp(prefix);
+    // Never remove an arbitrary path returned by an invalid filesystem adapter.
+    ensure(isAbsolute(created) && dirname(created) === tmpdir() && created.startsWith(prefix) &&
+      /^[A-Za-z0-9]+$/.test(created.slice(prefix.length)), 'PATH_REJECTED');
+    directory = created; script = join(directory, 'invocation probe.ps1');
+    await verifyProbePath(directory); active();
+    handle = await io.open(script, 'wx', 0o600); ownFile = true; active();
+    await handle.writeFile(powershellPreflightScript, 'utf8');
+    await handle.close(); handle = undefined;
+    await verifyProbePath(script); active();
+    const plan = new Map([['powershell-preflight', { executable, args: powershellFileArguments(script) }]]);
+    const response = await runAction(plan, 'powershell-preflight', { env: environment, signal,
+      timeout: Math.max(1, Math.floor(deadline - performance.now())) });
+    active();
+    ensure(response.code === 0 && response.out.trim() === powershellPreflightMarker && response.err.trim() === '', 'PRECONDITION_FAILED');
+    result = Object.freeze({ code: powershellPreflightMarker, aclValidated: false });
+  } catch (error) {
+    const code = error instanceof IsolationFailure && ['CANCELLED', 'TIMEOUT', 'PROCESS_FAILED'].includes(error.code) ? error.code : 'PRECONDITION_FAILED';
+    failure = new IsolationFailure(code);
+    failure.cause = new Error('POWERSHELL_PREFLIGHT_FAILED');
+  } finally {
+    try {
+      await handle?.close();
+      if (directory) {
+        await verifyProbePath(directory);
+        if (ownFile) { await verifyProbePath(script); await io.unlink(script); }
+        // Only this exact created file and its empty directory; no recursion.
+        await io.rmdir(directory);
+      }
+    } catch {
+      if (failure) failure.cause = new Error('POWERSHELL_PREFLIGHT_CLEANUP_FAILED');
+      else { failure = new IsolationFailure('CLEANUP_FAILED'); failure.cause = new Error('POWERSHELL_PREFLIGHT_CLEANUP_FAILED'); }
+    }
+  }
+  if (failure) throw failure;
+  return result;
+}
+
 // Commands are selected by action, never by worker input or arbitrary argv.
 export function commandPlan(run, tools, root) {
   runIdentifiersSchema.parse(run);
@@ -53,7 +133,7 @@ export function commandPlan(run, tools, root) {
   add('configure', tools.compose, [...compose, 'config', '--format', 'json']);
   add('create', tools.compose, [...compose, 'create', '--pull', 'never', 'postgres']);
   add('container', tools.compose, [...compose, 'ps', '-aq', 'postgres']);
-  add('acl', tools.powershell, ['-NoProfile', '-NonInteractive', '-File', join(root, 'scripts/Set-PostgresValidationDirectoryAcl.ps1'), '-RunId', run.runId, '-Path', run.privateDirectory, '-Operation', 'Protect']);
+  add('acl', tools.powershell, powershellFileArguments(join(root, 'scripts/Set-PostgresValidationDirectoryAcl.ps1'), ['-RunId', run.runId, '-Path', run.privateDirectory, '-Operation', 'Protect']));
   return plan;
 }
 
@@ -73,7 +153,7 @@ export function resourcePlan(context, tools, root) {
   add('logs', ['logs', c.containerId]);
   add('ready', ['exec', c.containerId, 'pg_isready', '-h', '127.0.0.1', '-p', '5432', '-U', 'jarvis_admin', '-d', 'jarvis_core']);
   add('cluster', ['exec', '--user', 'postgres', c.containerId, 'psql', '-X', '-qAt', '--no-password', '-h', '/var/run/postgresql', '-U', 'jarvis_admin', '-d', 'jarvis_core', '-c', CONTROL_SQL]);
-  plan.set('paths', { executable: tools.powershell, args: ['-NoProfile', '-NonInteractive', '-File', join(root, 'scripts/Set-PostgresValidationDirectoryAcl.ps1'), '-RunId', c.runId, '-Path', c.privateDirectory, '-Operation', 'Verify'] });
+  plan.set('paths', { executable: tools.powershell, args: powershellFileArguments(join(root, 'scripts/Set-PostgresValidationDirectoryAcl.ps1'), ['-RunId', c.runId, '-Path', c.privateDirectory, '-Operation', 'Verify']) });
   return plan;
 }
 
@@ -100,7 +180,7 @@ export async function executeAction(plan, action, { env = {}, timeout = 60000, s
     const cancel = () => stop(signal?.reason instanceof IsolationFailure && signal.reason.code === 'TIMEOUT' ? 'TIMEOUT' : 'CANCELLED');
     const timer = setTimeout(() => stop('TIMEOUT'), timeout);
     try {
-      child = spawnProcess(command.executable, [...command.args], { shell: false, windowsHide: true, env: childEnvironment(env, Object.fromEntries(Object.entries(env).filter(([key]) => /^(DOCKER_|JARVIS_|NODE_ENV$)/.test(key)))), stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawnProcess(command.executable, [...command.args], { shell: false, windowsHide: true, env: filteredEnvironment(env), stdio: ['ignore', 'pipe', 'pipe'] });
       const capture = (kind) => (chunk) => {
         if (terminal) return;
         bytes += Buffer.byteLength(chunk);
@@ -356,7 +436,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
   };
   const json = (value) => { try { return JSON.parse(value); } catch { throw new IsolationFailure('IDENTITY_MISMATCH'); } };
   const acl = async (path, operation = 'Verify', finalManifest = false) => {
-    const commands = new Map([['acl', { executable: tools.powershell, args: ['-NoProfile', '-NonInteractive', '-File', join(root, 'scripts/Set-PostgresValidationDirectoryAcl.ps1'), '-RunId', run.runId, '-Path', path, '-Operation', operation] }]]);
+    const commands = new Map([['acl', { executable: tools.powershell, args: powershellFileArguments(join(root, 'scripts/Set-PostgresValidationDirectoryAcl.ps1'), ['-RunId', run.runId, '-Path', path, '-Operation', operation]) }]]);
     const result = await command('acl', finalManifest ? { deadline: Date.now() + 5000 } : activeControl, commands);
     ensure(result.out.trim() === 'ACL_VERIFIED', 'ACL_FAILED');
   };
@@ -371,9 +451,12 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
     };
   };
   const native = {
-    async preconditions() {
+    async preconditions(_run, control) {
       ensure(process.platform === 'win32', 'PRECONDITION_FAILED');
       for (const executable of Object.values(tools)) ensure((await io.stat(executable)).isFile(), 'PRECONDITION_FAILED');
+      await preflightPowerShell(tools.powershell, { io: rawIo, runAction, env, signal: control.signal,
+        timeout: Math.min(5000, control.deadline - Date.now()) });
+      active();
       // Docker is checked only after the private DOCKER_CONFIG exists. Its
       // initial discovery must never create an unsecured credential directory.
     },

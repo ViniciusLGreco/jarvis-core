@@ -19,6 +19,9 @@ export interface NativeResult { code: number; out: string; err: string; }
 export function executeAction(plan: Map<string, Command>, action: string, options?: {
   env?: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal; spawnProcess?: typeof spawn;
 }): Promise<NativeResult>;
+export function preflightPowerShell(executable: string, options?: {
+  io?: unknown; runAction?: typeof executeAction; env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeout?: number;
+}): Promise<Readonly<{ code: 'JARVIS_POWERSHELL_PREFLIGHT_OK'; aclValidated: false }>>;
 export function checkPathTree(target: string, options?: { io?: unknown; recursive?: boolean }): Promise<void>;
 export function reservePort(run: RunIdentifiers, options: {
   io?: unknown; verifyDirectory: (path: string) => Promise<void>; checkPort: (host: string, port: number) => Promise<void>;

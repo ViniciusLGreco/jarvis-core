@@ -1,11 +1,17 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import * as fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { vi } from 'vitest';
 import type { spawn } from 'node:child_process';
 import { createNativeEffects, newRun, childEnvironment, commandPlan, resourcePlan, executeAction, checkPathTree,
   createPrivateFiles, reservePort, assertResourceIdentity, assertCluster, assertVerificationRows,
-  assertNoSecretOutput, validateCompose, stripPsqlMetaCommands, SESSION_SQL, assertRemainingResourceIdentity, createManifestJournal } from '../../scripts/postgres/isolation.mjs';
+  assertNoSecretOutput, validateCompose, stripPsqlMetaCommands, SESSION_SQL, assertRemainingResourceIdentity, createManifestJournal,
+  preflightPowerShell, IsolationFailure } from '../../scripts/postgres/isolation.mjs';
+import type { Command, NativeResult, RunModule } from '../../scripts/postgres/isolation.mjs';
 import { manifestSchema, resourceIdentitySchema, workerContextSchema } from '../../scripts/postgres/contract.mjs';
 
 const forbidden = vi.hoisted(() => ({ spawn: vi.fn(() => { throw new Error('REAL_PROCESS_FORBIDDEN'); }), clients: vi.fn() }));
@@ -17,6 +23,244 @@ vi.mock('pg', () => ({ default: { Client: class {
   async end() {}
   async query(sql: string) { return { rows: sql === SESSION_SQL ? [{ username: this.options.user, database: this.options.database }] : [{ id: '123' }] }; }
 } } }));
+
+const policyMarker = 'JARVIS_POWERSHELL_PREFLIGHT_OK';
+const policyArguments = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File'];
+function policyFixture() {
+  const directory = join(tmpdir(), 'jarvis powershell preflight-ABC123');
+  const handle = { writeFile: vi.fn(), close: vi.fn() };
+  const io = { stat: vi.fn().mockResolvedValue({ isFile: () => true }),
+    lstat: vi.fn().mockResolvedValue({ isSymbolicLink: () => false }),
+    realpath: vi.fn(async (path: string) => path), mkdtemp: vi.fn().mockResolvedValue(directory),
+    open: vi.fn().mockResolvedValue(handle), unlink: vi.fn(), rmdir: vi.fn(), mkdir: vi.fn(), writeFile: vi.fn(),
+  };
+  const action = vi.fn(async (_plan: Map<string, Command>, _name: string, _options: unknown): Promise<NativeResult> =>
+    ({ code: 0, out: policyMarker + '\r\n', err: '' }));
+  return { directory, script: join(directory, 'invocation probe.ps1'), handle, io, action,
+    executable: resolve('synthetic tools/Windows PowerShell/powershell.exe') };
+}
+
+describe('PowerShell process policy and harmless invocation preflight', () => {
+  beforeEach(() => { forbidden.clients.mockClear(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); expect(forbidden.spawn).not.toHaveBeenCalled(); });
+
+  it('uses the same process-only policy for all three ACL invocation forms, preserving parameters', async () => {
+    const f = fixture(), probe = policyFixture();
+    const tools = { docker: resolve('tools/docker.exe'), compose: resolve('tools/compose.exe'), powershell: probe.executable, node: process.execPath };
+    const initial = commandPlan(f.run, tools, f.root).get('acl')!;
+    const resources = resourcePlan(f.resource, tools, f.root).get('paths')!;
+    for (const command of [initial, resources]) {
+      expect(command.executable).toBe(probe.executable);
+      expect(command.args.slice(0, 5)).toEqual(policyArguments);
+      expect(command.args[5]).toBe(join(f.root, 'scripts/Set-PostgresValidationDirectoryAcl.ps1'));
+      expect(command.args.slice(6)).toEqual(['-RunId', f.run.runId, '-Path', f.run.privateDirectory, '-Operation', command === initial ? 'Protect' : 'Verify']);
+    }
+    const io = { lstat: probe.io.lstat, realpath: probe.io.realpath, mkdir: vi.fn(), writeFile: vi.fn() };
+    const action = vi.fn(async () => ({ code: 0, out: 'ACL_VERIFIED', err: '' }));
+    const native = createNativeEffects(f.run, tools, f.root, { io, runAction: action });
+    await native.private(f.run, { signal: new AbortController().signal, deadline: Date.now() + 10000, recordResource: vi.fn() });
+    for (const [plan, name] of action.mock.calls as unknown as [Map<string, Command>, string][]) {
+      expect(plan.get(name)!.executable).toBe(probe.executable);
+      expect(plan.get(name)!.args.slice(0, 5)).toEqual(policyArguments);
+      expect(plan.get(name)!.args[5]).toBe(initial.args[5]);
+    }
+    expect(action).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs only a controlled harmless file with spaces, filters inherited secrets and deletes its own empty directory', async () => {
+    const f = policyFixture();
+    const result = await preflightPowerShell(f.executable, { io: f.io, runAction: f.action,
+      env: { PATH: 'synthetic tools', PGPASSWORD: 'synthetic-password', DATABASE_HOST: 'principal.invalid',
+        NODE_OPTIONS: '--require=synthetic', PSExecutionPolicyPreference: 'Restricted' } });
+    expect(result).toEqual({ code: policyMarker, aclValidated: false });
+    const [plan, name, options] = f.action.mock.calls[0]!;
+    expect(plan.get(name)).toEqual({ executable: f.executable, args: [...policyArguments, f.script] });
+    expect(options).toMatchObject({ env: { PATH: 'synthetic tools' } });
+    expect(JSON.stringify([...plan.values()])).not.toContain('synthetic-password');
+    expect(f.io.open).toHaveBeenCalledWith(f.script, 'wx', 0o600);
+    const source = String(f.handle.writeFile.mock.calls[0]![0]);
+    expect(source).toContain('Get-ExecutionPolicy -Scope MachinePolicy');
+    expect(source).toContain('Get-ExecutionPolicy -Scope UserPolicy');
+    expect(source).not.toMatch(/Set-ExecutionPolicy|Set-Acl|Get-Acl|Set-PostgresValidationDirectoryAcl/);
+    expect(f.io.unlink).toHaveBeenCalledExactlyOnceWith(f.script);
+    expect(f.io.rmdir).toHaveBeenCalledExactlyOnceWith(f.directory);
+    expect(f.io.mkdir).not.toHaveBeenCalled();
+  });
+
+  it.each(['nonzero', 'marker', 'stderr', 'native-error'])('refuses %s with fixed sanitized diagnostics', async kind => {
+    const f = policyFixture();
+    if (kind === 'native-error') f.action.mockRejectedValue(new Error('synthetic-private-password-and-path'));
+    else f.action.mockResolvedValue({ code: kind === 'nonzero' ? 1 : 0, out: kind === 'marker' ? 'fabricated' : policyMarker,
+      err: kind === 'stderr' ? 'synthetic-private-password-and-path' : '' });
+    const error = await preflightPowerShell(f.executable, { io: f.io, runAction: f.action }).catch(value => value as Error);
+    expect(error).toMatchObject({ message: 'PRECONDITION_FAILED', cause: { message: 'POWERSHELL_PREFLIGHT_FAILED' } });
+    expect(JSON.stringify(error)).not.toContain('synthetic-private');
+    expect(f.io.unlink).toHaveBeenCalledOnce(); expect(f.io.rmdir).toHaveBeenCalledOnce();
+  });
+
+  it('handles failure to start PowerShell without exposing native errors', async () => {
+    const f = policyFixture();
+    const spawnProcess = vi.fn(() => { throw new Error('synthetic-private-spawn-path'); }) as unknown as typeof spawn;
+    await expect(preflightPowerShell(f.executable, { io: f.io,
+      runAction: (plan, name, options) => executeAction(plan, name, { ...options, spawnProcess }),
+    })).rejects.toThrow('PROCESS_FAILED');
+    expect(f.io.rmdir).toHaveBeenCalledOnce();
+  });
+
+  it.each(['timeout', 'cancel'])('preserves %s for a controlled pending subprocess without forced termination', async kind => {
+    vi.useFakeTimers(); const f = policyFixture(), abort = new AbortController();
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), connected: true, send: vi.fn(), kill: vi.fn() });
+    const spawnProcess = vi.fn(() => child) as unknown as typeof spawn;
+    const pending = preflightPowerShell(f.executable, { io: f.io, signal: abort.signal, timeout: 1000,
+      runAction: (plan, name, options) => executeAction(plan, name, { ...options, spawnProcess }),
+    });
+    const rejected = expect(pending).rejects.toThrow(kind === 'timeout' ? 'TIMEOUT' : 'CANCELLED');
+    await vi.advanceTimersByTimeAsync(0);
+    if (kind === 'timeout') await vi.advanceTimersByTimeAsync(1000); else abort.abort();
+    await rejected;
+    expect(child.kill).not.toHaveBeenCalled(); expect(f.io.rmdir).toHaveBeenCalledOnce();
+    child.stdout.write('late synthetic output'); child.emit('close', 0);
+  });
+
+  it('refuses an already cancelled preflight before filesystem access', async () => {
+    const f = policyFixture(), abort = new AbortController(); abort.abort();
+    await expect(preflightPowerShell(f.executable, { io: f.io, runAction: f.action, signal: abort.signal })).rejects.toThrow('CANCELLED');
+    expect(f.io.mkdtemp).not.toHaveBeenCalled(); expect(f.action).not.toHaveBeenCalled();
+  });
+
+  it('cancels during file preparation and closes and removes only the owned probe', async () => {
+    const f = policyFixture(), abort = new AbortController();
+    f.handle.writeFile.mockImplementation(async () => { abort.abort(); });
+    await expect(preflightPowerShell(f.executable, { io: f.io, runAction: f.action, signal: abort.signal })).rejects.toThrow('CANCELLED');
+    expect(f.action).not.toHaveBeenCalled(); expect(f.handle.close).toHaveBeenCalledOnce();
+    expect(f.io.unlink).toHaveBeenCalledExactlyOnceWith(f.script);
+  });
+
+  it('fails closed if probe cleanup is incomplete', async () => {
+    const f = policyFixture(); f.io.rmdir.mockRejectedValue(new Error('synthetic-private-cleanup'));
+    await expect(preflightPowerShell(f.executable, { io: f.io, runAction: f.action })).rejects.toMatchObject({ code: 'CLEANUP_FAILED', cause: { message: 'POWERSHELL_PREFLIGHT_CLEANUP_FAILED' } });
+  });
+
+  it('does not accept a late successful response after the monotonic deadline', async () => {
+    const f = policyFixture(), clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+    f.action.mockImplementation(async () => { clock.mockReturnValue(5100); return { code: 0, out: policyMarker, err: '' }; });
+    await expect(preflightPowerShell(f.executable, { io: f.io, runAction: f.action })).rejects.toThrow('TIMEOUT');
+    expect(f.io.rmdir).toHaveBeenCalledOnce();
+  });
+
+  it('completes preflight before private preparation using the same executable, policy and filtered environment', async () => {
+    const f = fixture(), probe = policyFixture();
+    const action = vi.fn(async (_plan: Map<string, Command>, name: string, _options: unknown) =>
+      ({ code: 0, out: name === 'powershell-preflight' ? policyMarker : 'ACL_VERIFIED', err: '' }));
+    const tools = { docker: resolve('tools/docker.exe'), compose: resolve('tools/compose.exe'), powershell: probe.executable, node: process.execPath };
+    const native = createNativeEffects(f.run, tools, f.root, { io: probe.io, runAction: action,
+      baseEnv: { PATH: 'synthetic tools', PGPASSWORD: 'synthetic-private', PSExecutionPolicyPreference: 'Restricted' } });
+    const control = { signal: new AbortController().signal, deadline: Date.now() + 60000, recordResource: vi.fn() };
+    await native.preconditions(f.run, control);
+    expect(action.mock.calls.map(([, name]) => name)).toEqual(['powershell-preflight']);
+    expect(probe.io.mkdir).not.toHaveBeenCalled(); expect(probe.io.writeFile).not.toHaveBeenCalled();
+    await native.private(f.run, control);
+    expect(action.mock.calls.map(([, name]) => name)).toEqual(['powershell-preflight', 'acl', 'acl']);
+    const environment = (action.mock.calls[0]![2] as { env: unknown }).env;
+    for (const [plan, name, options] of action.mock.calls) {
+      expect(plan.get(name)!.executable).toBe(probe.executable);
+      expect(plan.get(name)!.args.slice(0, 5)).toEqual(policyArguments);
+      expect(options).toMatchObject({ env: environment, signal: control.signal });
+    }
+    expect(JSON.stringify(environment)).not.toContain('synthetic-private');
+  });
+
+  it('never recursively removes a path returned outside its temporary prefix', async () => {
+    const f = policyFixture(); f.io.mkdtemp.mockResolvedValue(resolve('unrelated-directory'));
+    await expect(preflightPowerShell(f.executable, { io: f.io, runAction: f.action })).rejects.toThrow('PRECONDITION_FAILED');
+    expect(f.io.open).not.toHaveBeenCalled(); expect(f.io.unlink).not.toHaveBeenCalled(); expect(f.io.rmdir).not.toHaveBeenCalled();
+  });
+
+  it.each(['policy', 'startup'])('stops the native lifecycle before locks, credentials or Docker after %s failure', async kind => {
+    const f = fixture(), probe = policyFixture();
+    if (kind === 'policy') probe.action.mockResolvedValue({ code: 1, out: '', err: 'synthetic-policy-block' });
+    else probe.action.mockRejectedValue(new IsolationFailure('PROCESS_FAILED'));
+    const native = createNativeEffects(f.run, { docker: resolve('tools/docker.exe'), compose: resolve('tools/compose.exe'),
+      powershell: probe.executable, node: process.execPath }, f.root, { io: probe.io, runAction: probe.action });
+    const runtime = await import(new URL('../../scripts/e2e/run.mjs', import.meta.url).href) as RunModule;
+    const result = await runtime.orchestrateE2e({ authorizeExecution: true, port: f.run.port, timeoutSeconds: 60, cleanupOnSuccess: false }, native, { identify: () => f.run });
+    expect(result.manifest.error).toBe(kind === 'policy' ? 'PRECONDITION_FAILED' : 'PROCESS_FAILED');
+    expect(result.manifest.outcome).toBe('failed');
+    expect(probe.action.mock.calls.map(([, name]) => name)).toEqual(['powershell-preflight']);
+    expect(probe.io.mkdir).not.toHaveBeenCalled(); expect(probe.io.writeFile).not.toHaveBeenCalled();
+    expect(forbidden.clients).not.toHaveBeenCalled();
+  });
+
+  it('keeps the operational ACL script byte-for-byte unchanged', async () => {
+    const content = await fs.readFile(new URL('../../../scripts/Set-PostgresValidationDirectoryAcl.ps1', import.meta.url));
+    expect(createHash('sha256').update(content).digest('hex')).toBe('3e8c01b9789305fa12380a154d728370f9a1ae3068bc45cf5bf60281beeee685');
+  });
+});
+
+describe.skipIf(process.platform !== 'win32')('harmless scripts in actual Windows PowerShell', () => {
+  const executable = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const env = { SystemRoot: process.env.SystemRoot, PATH: '' };
+  async function actualAction(plan: Map<string, Command>, name: string, options: Parameters<typeof executeAction>[2]) {
+    const command = plan.get(name)!;
+    expect(name).toBe('powershell-preflight'); expect(command.executable).toBe(executable);
+    expect(command.args[5]).toContain('jarvis powershell preflight-');
+    expect(command.args[5]).toMatch(/invocation probe\.ps1$/);
+    const { spawn: nativeSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    return executeAction(plan, name, { ...options, spawnProcess: nativeSpawn });
+  }
+  async function policyState() {
+    const { spawn: nativeSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    return executeAction(new Map([['read-policy', { executable, args: ['-NoProfile', '-NonInteractive', '-Command', 'Get-ExecutionPolicy -List | Select-Object @{Name="Scope";Expression={$_.Scope.ToString()}},@{Name="ExecutionPolicy";Expression={$_.ExecutionPolicy.ToString()}} | ConvertTo-Json -Compress'] }]]), 'read-policy', { env, timeout: 5000, spawnProcess: nativeSpawn });
+  }
+  it('executes RemoteSigned with spaces and filtered environment without changing persistent policies or validating ACLs', async () => {
+    const before = await policyState(); let path = '';
+    const result = await preflightPowerShell(executable, { env: { ...env, PGPASSWORD: 'synthetic-sensitive',
+      PSExecutionPolicyPreference: 'Restricted', NODE_OPTIONS: '--require=synthetic' },
+      runAction: async (plan, name, options) => {
+        path = plan.get(name)!.args[5]!;
+        expect(options?.env).toEqual(env);
+        return actualAction(plan, name, options);
+      } });
+    expect(result).toEqual({ code: policyMarker, aclValidated: false });
+    expect(await policyState()).toEqual(before);
+    await expect(fs.stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 20000);
+
+  it('rejects an unconfigured invocation whenever the inherited effective policy is not RemoteSigned', async () => {
+    const before = await policyState(); let response: NativeResult | undefined;
+    const pending = preflightPowerShell(executable, { env, runAction: async (plan, name, options) => {
+      const command = plan.get(name)!;
+      // Reproduce the old invocation: remove only the policy option/value.
+      const old = new Map([[name, { ...command, args: [...command.args.slice(0, 2), ...command.args.slice(4)] }]]);
+      const { spawn: nativeSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      response = await executeAction(old, name, { ...options, spawnProcess: nativeSpawn });
+      return response;
+    } });
+    const policies = JSON.parse(before.out) as { Scope: string; ExecutionPolicy: string }[];
+    // Native precedence: MachinePolicy, UserPolicy, Process, CurrentUser, LocalMachine.
+    const effective = policies.find(policy => policy.ExecutionPolicy !== 'Undefined')?.ExecutionPolicy;
+    if (effective === 'RemoteSigned') await expect(pending).resolves.toMatchObject({ aclValidated: false });
+    else await expect(pending).rejects.toThrow('PRECONDITION_FAILED');
+    expect(response).toBeDefined();
+    expect(await policyState()).toEqual(before);
+  }, 20000);
+
+  it.each(['MachinePolicy', 'UserPolicy'])('refuses a simulated restrictive %s without changing the real group policy', async scope => {
+    const before = await policyState();
+    const action = vi.fn(actualAction);
+    const io = { ...fs, open: async (...args: Parameters<typeof fs.open>) => {
+      const handle = await fs.open(...args), write = handle.writeFile.bind(handle);
+      handle.writeFile = (data, options) => {
+        if (typeof data !== 'string') throw new Error('SYNTHETIC_SCRIPT_TEXT_REQUIRED');
+        return write(`function Get-ExecutionPolicy { param([string]$Scope) if ($Scope -eq '${scope}') { 'AllSigned' } elseif ($Scope) { 'Undefined' } else { 'RemoteSigned' } }\n${data}`, options);
+      };
+      return handle;
+    } };
+    await expect(preflightPowerShell(executable, { env, io, runAction: action })).rejects.toThrow('PRECONDITION_FAILED');
+    expect(action).toHaveBeenCalledOnce();
+    expect(await policyState()).toEqual(before);
+  }, 20000);
+});
 
 function fixture() {
   const run = newRun(55433), root = resolve('synthetic-repository');

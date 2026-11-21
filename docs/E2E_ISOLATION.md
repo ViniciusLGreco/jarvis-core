@@ -393,3 +393,44 @@ A composição padrão está implementada; sua validação é exclusivamente sim
 Continuam sem comprovação operacional Docker/Desktop, ACLs reais, PostgreSQL, migrações, comportamento de suspensão do host e os quinze E2E funcionais no caminho protegido com banco descartável. A API experimental do worker requer nova conferência em atualizações do Vitest. Uma suíte lenta pode esgotar o grant de 30 segundos e falhar inclusive na limpeza seletiva de fixtures; não há renovação para acomodá-la. Pai, adaptadores confiáveis, código do worker e host permanecem fronteiras de confiança.
 
 Não foram executados Docker, acesso PostgreSQL, SQL/migrações reais ou E2E contra banco real; não houve leitura de credenciais reais, instalação, mudança de políticas persistentes, preparação do índice, commit ou push. Os quinze testes funcionais, helpers de aplicação/contexto, protocolo/broker, Compose, migrações, datasource CLI, regras de negócio e dependências foram preservados. A próxima execução real depende da revisão do responsável e de autorização específica que confirme destino e isolamento; esta etapa não a iniciou.
+
+## Etapa 3.11.6B — correção da invocação PowerShell das ACLs
+
+Correção autorizada em 21/11/2026, iniciada em `main`, HEAD `7c108f8f9374825a40ba01b6c89587412f47b3ac`, com árvore limpa e índice vazio. A auditoria pré-operacional identificou política efetiva `Restricted`, inclusive num subprocesso com o ambiente filtrado do executor. As chamadas de ACL usavam `-File` sem política de processo e, portanto, seriam bloqueadas antes do provisionamento. A política do processo pai não é uma solução confiável: `PSExecutionPolicyPreference` não atravessa o filtro de ambiente.
+
+### Invocação e preflight implementados
+
+As três formas de chamada do script operacional em [isolation.mjs](../server/scripts/postgres/isolation.mjs) — `commandPlan.acl`, `resourcePlan.paths` e o helper nativo de ACL — agora compartilham os argumentos fixos `-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File`, seguidos pelo mesmo script, runId, caminho e operação previamente validados. Os parâmetros continuam sendo elementos separados de argv, sem shell, concatenação executável ou valores de credenciais. Não existe chamada a `Set-ExecutionPolicy`, alteração persistente ou uso de Bypass. O [script real de ACL](../scripts/Set-PostgresValidationDirectoryAcl.ps1) foi somente inspecionado e permanece inalterado; sua lógica não foi duplicada no preflight.
+
+O novo `preflightPowerShell`, com declaração em [isolation.d.mts](../server/scripts/postgres/isolation.d.mts), é chamado pelas pré-condições nativas antes de reservar porta/lock, criar credenciais ou chamar Docker. Usa o mesmo executável PowerShell, os mesmos argumentos de política e o mesmo filtro de ambiente das chamadas operacionais. O filtro existente foi extraído sem mudar sua lista de permissões; continua removendo destinos de banco, senhas herdadas, `NODE_OPTIONS` e preferências de política do pai.
+
+O preflight cria com `mkdtemp` um diretório próprio, com espaços no nome, sob a raiz temporária do sistema, fora dos diretórios reais de validação. Grava exclusivamente `invocation probe.ps1` com criação `wx`, executa esse script inofensivo e exige saída zero, marcador fixo exato e stderr vazio. O script lê `MachinePolicy`, `UserPolicy` e a política efetiva; respeita a precedência da máquina sobre o usuário e só aprova com política efetiva `RemoteSigned` compatível. Uma GPO que exija assinatura ou proíba scripts não é contornada; bloqueio de admissão, política dominante incompatível, falha de inicialização ou saída inesperada recusam o preflight.
+
+O orçamento local monotônico de até cinco segundos inclui a preparação e o subprocesso. Resultados tardios não aprovam a execução. Timeout e cancelamento preservam os códigos existentes; outros erros são sanitizados, sem encaminhar stdout/stderr brutos ou caminhos de arquivos ao diagnóstico. A limpeza tenta fechar o handle, remover somente o arquivo criado e remover seu diretório vazio, sem recursão. Raiz temporária, diretório e arquivo são conferidos por `lstat`/`realpath`, recusando redirecionamentos/links. Falha de limpeza também impede sucesso. As verificações operacionais existentes de caminhos, ACLs, timeout/cancelamento e códigos de saída foram preservadas.
+
+Sucesso retorna somente `{ code: 'JARVIS_POWERSHELL_PREFLIGHT_OK', aclValidated: false }`. Isso comprova compatibilidade daquela invocação com um script temporário local; **não comprova aplicação ou verificação de ACLs reais**, identidade Docker ou segurança do destino PostgreSQL. Também não garante admissão futura do script operacional, por exemplo se houver marca de origem remota, mudança de GPO ou de permissões.
+
+### Evidências sintéticas e limites
+
+O preflight foi executado com Windows PowerShell 5.1 e Node 26.13.0/Windows, usando somente o script sintético. Retornou `JARVIS_POWERSHELL_PREFLIGHT_OK`, com `aclValidated: false`. A comparação de `Get-ExecutionPolicy -List` antes/depois não encontrou alterações; a política efetiva da sessão continua `Restricted`. Nenhuma chamada ao script operacional de ACL ocorreu.
+
+Os testes novos no [postgres-isolation.spec.ts](../server/test/unit/postgres-isolation.spec.ts) cobrem as três formas de invocação, ambiente filtrado, caminhos com espaços, resultado sem atestação de ACL, saídas adulteradas, stderr inesperado, falha de startup, timeout/cancelamento, conclusão tardia, limpeza incompleta, recusa de caminhos alheios e interrupção do ciclo nativo antes do provisionamento. Há verificação do conteúdo original do script operacional por SHA-256. Os subprocessos reais executam somente probes temporários e leituras de política: verificam o caminho compatível, reproduzem a invocação anterior sem argumento de política e simulam `MachinePolicy`/`UserPolicy` restritivas por uma função local no script sintético, sem configurar GPOs reais. Os negativos confirmam que chegaram ao subprocesso.
+
+A primeira rodada focada teve 72 aprovações e duas falhas: a validação adicionada tentava resolver ancestrais do perfil que o sandbox bloqueia com `EPERM`, antes de iniciar PowerShell. A validação do probe passou a operar somente sobre a raiz temporária e os caminhos que ele próprio cria; `checkPathTree` e os controles dos diretórios operacionais não foram alterados. Isso não demonstra que o caminho operacional completo seja executável dentro do sandbox atual. A rodada focada posterior teve 76 aprovações.
+
+### Validação final desta correção
+
+| Comando/verificação executada | Resultado |
+| --- | --- |
+| Em `server/`: `npm.cmd test -- --config vitest.config.ts` | **532 testes aprovados em 14 arquivos**, sem banco; 22 novos: 18 com mocks e quatro com subprocessos PowerShell sintéticos |
+| Em `server/`: `npm.cmd run build` | Aprovado |
+| Em `server/`: `npm.cmd run lint` | Aprovado, sem apontamentos finais |
+| Em `server/`: `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
+| Em `server/`: `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
+| `node --check` em `server/scripts/**/*.mjs` | Oito módulos aprovados |
+| Parser PowerShell em `scripts/*.ps1` | Dois scripts aprovados, sem executar os scripts operacionais |
+| `git diff --check`, UTF-8 e links locais | Aprovados |
+
+Somente `isolation.mjs`, `isolation.d.mts`, `postgres-isolation.spec.ts` e este documento foram modificados. Branch e HEAD permanecem no checkpoint desta seção, com índice vazio e nenhum arquivo novo não rastreado. Não houve preparação de arquivos, commit ou push. Depois da suíte final houve apenas consolidação documental, sem mudança funcional. Os 510 testes da etapa anterior permanecem referência histórica.
+
+Cancelamento continua cooperativo: um processo nativo pode terminar depois da interrupção lógica, e uma falha na limpeza pode deixar somente o probe/diretório temporário para inspeção posterior. Nenhum segredo é gravado neles. As provas de GPO são simulações locais; não foram alteradas políticas de grupo reais. Não foram executados o script operacional de ACL, Docker, PostgreSQL, SQL/migrações ou E2E contra banco real. Não houve leitura de credenciais reais, instalação ou alteração de políticas persistentes. CLI/configuração públicas E2E e demais controles continuam bloqueados. Revisão final e qualquer execução operacional dependem de nova autorização.
