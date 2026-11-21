@@ -334,3 +334,62 @@ Os 15 casos executados pelo subprocesso fazem parte de um dos testes unitários 
 Não foram executados Docker, PostgreSQL, SQL/migrações reais ou os E2E contra banco real; não houve leitura de credenciais reais, instalação, git add, commit ou push. Falhas de transporte podem deixar uma criação sem ID conhecido: nesse caso não há limpeza seletiva comprovável e a execução é inválida. Diagnósticos são mantidos em memória/erros do worker, sem promessa de durabilidade após crash ou término forçado. Uma API paginada sob escrita concorrente não fornece snapshot estável; o ambiente descartável exclusivo continua necessário. A lease não é renovada para acomodar uma suíte lenta ou cleanup tardio: expiração pode impedir a limpeza, que será registrada como falha e exigirá diagnóstico no ambiente isolado. Cancelamento continua cooperativo e não comprova interrupção de operações nativas já iniciadas.
 
 Continuam pendentes, sob autorização própria, o adaptador operacional, sua seleção/reporte dos testes, a validação conjunta com o orquestrador nativo e a execução autorizada em PostgreSQL realmente descartável. As simulações não tornam os E2E operacionais.
+
+## Etapa 3.11.6A — composição do adaptador operacional protegido
+
+Implementação em 21/11/2026, iniciada na branch `main`, HEAD `88802ffbb8333697135cfd38fedd0ed6ddc214f7`, com árvore limpa e índice vazio. Esta seção atualiza a pendência de composição das seções históricas; não autoriza a validação operacional real nem libera comandos públicos.
+
+### Diagnóstico e composição
+
+No checkpoint, [startProtectedVitest](../server/scripts/e2e/vitest-runner.mjs) produzia `INTEGRATION_PENDING` em dois pontos: ausência de `authority` e ausência de uma função `execute`. O adaptador [createNativeEffects.vitest](../server/scripts/postgres/isolation.mjs) já encaminhava `broker.authority` e cancelamento, mas não fornecia `execute`. Assim, mesmo um broker válido não chegava à seleção e execução dos arquivos funcionais. O protocolo v2, o custom pool e o bootstrap protegido já estavam disponíveis; não foi necessário criar protocolo, camada de autorização ou arquitetura adicional.
+
+O runner agora possui um adaptador padrão com a API pública instalada do **Vitest 4.1.12**: `createVitest`, `init`, `TestProject.createSpecification`, `runTestSpecifications`, resultados de `TestModule`/`TestCase`, `cancelCurrentRun` e `close`. Mantém o custom pool existente, cuja API de worker continua experimental. Seleciona exclusivamente `test/app.e2e-spec.ts` e `test/knowledge.e2e-spec.ts`, com caminhos absolutos derivados do próprio módulo, e instala obrigatoriamente `test/setup-e2e.ts`. Não usa descoberta ampla de especificações.
+
+A configuração interna é explícita: `config: false`, `envFile: false`, modo sem watch, globals, um worker por vez, arquivos sem paralelismo, sequência sem concorrência, `allowOnly: false`, ausência de testes recusada, cache e reporters de console desabilitados. Os streams de saída do Vitest e dos filhos são descartados; erros nativos da composição padrão são convertidos em códigos fixos. Nenhum caminho de ambiente habilita essa composição. A configuração pública permanece bloqueada e não é carregada pelo adaptador interno.
+
+O runner reutiliza `createResultCollector` em memória, sem usar o IPC RPC como transporte de envelopes Jarvis. Confere dois módulos distintos nos caminhos esperados, estado aprovado e ausência de erros por módulo ou erros não tratados. Cada caso é conferido individualmente pelo coletor existente, com limites de dois casos Health e treze Knowledge. Só retorna sucesso com quinze aprovações, zero falhas, zero skips e zero erros; arquivos duplicados/adicionais/ausentes, caminho alheio, caso pendente e contagens inconsistentes falham.
+
+### Controles preservados e encerramento
+
+- A referência opaca de `broker.authority` continua restrita ao pai. Antes de criar Vitest, `createWorkerLaunch` verifica autoridade registrada, execução/contexto correspondentes e broker vivo; o lançamento permanece de consumo único. A ausência de autoridade conserva `INTEGRATION_PENDING`.
+- O contexto continua sendo uma cópia independente validada e congelada antes do primeiro await. O custom pool conserva o objeto `ChildProcess` efetivo, seu PID e o pipe privado fd 4; fd 3 permanece exclusivo do RPC Vitest. Nenhuma credencial administrativa é fornecida ao worker.
+- O worker continua recebendo sua autoridade local somente após o handshake autenticado. O setup exige esse runtime; o helper existente emite o permit local após novo check, importa a aplicação, usa `forE2e`, inicializa e confere o datasource/sessão antes de entregar HTTP.
+- Grants de até 30 segundos, operações de até 5 segundos, deadlines monotônicos locais, nonce/desafios sem replay, FIFO de uma ativa mais 32 aguardando e atestação por conexão e consulta permanecem no broker sem mudanças. Não foi adicionada renovação de autoridade.
+- O ambiente dos filhos continua filtrado. As simulações agora também colocam valores conflitantes sintéticos de `PGHOST`, `PGPORT`, `DATABASE_HOST` e `JARVIS_E2E_CONTEXT_FILE` no pai e conferem sua ausência nos workers. Não há fallback para configuração principal, `.env`, `forRuntime` ou banco na porta 5432.
+
+O adaptador nativo encaminha também o orçamento restante do orquestrador, limitado a 180 segundos. Timeout, cancelamento ou revogação invalidam o lançamento; o adaptador padrão solicita cancelamento ao Vitest e aguarda seu fechamento com limite de 20 segundos antes de encerrar o pool. Falha de fechamento invalida sucesso; uma falha secundária é indicada por `PROCESS_FAILED`, preservando a primeira causa. O mecanismo existente de parada dos workers continua limitado e fecha o fd privado.
+
+Uma factory ou inicialização que termine depois da interrupção não pode despachar testes. Se criar recursos tardiamente, há nova tentativa limitada de fechamento. Isso não comprova interrupção física de toda operação nativa nem durabilidade de diagnósticos após término forçado. O adaptador `execute` sintético preexistente continua responsável pelo próprio teardown cooperativo; sua conclusão precede a parada do pool. O novo argumento `createVitest` é uma dependência de teste confiável no pai, não uma flag pública ou fonte de autoridade.
+
+### Validação simulada
+
+Foram acrescentados 39 testes ao [e2e-orchestration.spec.ts](../server/test/unit/e2e-orchestration.spec.ts): 27 com runtime sintético e 12 com subprocessos controlados/real custom pool. Os primeiros compõem o núcleo do orquestrador ao adaptador padrão com broker simulado; cobrem seleção/reporte, autoridade ausente/fabricada/de outra execução, contexto adulterado, broker indisponível, resultados inconsistentes, falhas de factory/init/worker/close, timeout com conclusão tardia, cancelamento e recursos pendentes no fechamento.
+
+Os subprocessos usam a API real de Vitest, o pool real e dois workers efetivos autenticados pelo fd 4. Uma factory de teste acrescenta um plugin virtual para fornecer código sintético nos dois caminhos funcionais fixos, preservando seleção, setup, contagem e teardown do adaptador padrão. O cenário positivo executa quinze casos sintéticos e, em cada worker, inicializa Nest/TypeORM protegidos com leitura de senha e `pg.Pool` simulados, faz HTTP Health e duas consultas concorrentes. Esses quinze casos não são os quinze testes funcionais originais nem são somados novamente à contagem unitária.
+
+Os negativos cobrem adulteração do contexto/MAC, replay de desafio/grant, expiração, timeout, cancelamento, fechamento do broker, divergência de sessão, falha do worker e inicialização parcial. Continuam as regressões anteriores de limites exatos, FIFO, atestação por conexão/consulta, consumo único, preservação dos canais e bloqueios públicos. Identidade Docker, ACL, arquivos de senha, migração e sessões administrativas são simulados: nenhuma conexão PostgreSQL é aberta.
+
+Durante a validação, uma mudança inicial na corrida de cancelamento interferiu no teardown dos adaptadores sintéticos antigos e causou timeout em replay/expiração; a ordem foi corrigida e o teste focado de replay passou. A primeira rodada completa posterior registrou 509 aprovações e uma falha de expectativa da fixture nova de contexto adulterado: ela escolhia a própria porta do broker e era recusada pelo schema antes da verificação de autoridade. A fixture foi corrigida para exercitar um contexto estruturalmente válido de outro destino. Esses resultados intermediários não são apresentados como validação final aprovada.
+
+Resultado final executado após as correções, sem PostgreSQL ou Docker:
+
+| Comando/verificação | Resultado |
+| --- | --- |
+| Em `server/`: `npm.cmd test -- --config vitest.config.ts` | **510 testes aprovados em 14 arquivos**; 39 novos em relação à referência histórica de 471 |
+| Em `server/`: `npm.cmd run build` | Aprovado |
+| Em `server/`: `npm.cmd run lint` | Aprovado |
+| Em `server/`: `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
+| Em `server/`: `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
+| `node --check` em `server/scripts/**/*.mjs` | Oito módulos aprovados, sem executá-los |
+| Parser PowerShell em `scripts/*.ps1` | Dois scripts aprovados, sem executá-los |
+| `git diff --check`, UTF-8 e links locais deste documento | Aprovados |
+
+Estado final: branch `main`, HEAD preservado em `88802ffbb8333697135cfd38fedd0ed6ddc214f7`, seis arquivos rastreados modificados, índice vazio e nenhum arquivo novo não rastreado. Foram alterados somente este documento, `run.mjs`, `vitest-runner.mjs`, `isolation.mjs`, `isolation.d.mts` e o teste unitário existente de orquestração. Depois da rodada final houve apenas consolidação documental, sem mudança funcional.
+
+### Limites e próxima autorização
+
+A composição padrão está implementada; sua validação é exclusivamente simulada. [run.mjs](../server/scripts/e2e/run.mjs) e [vitest.config.e2e.ts](../server/vitest.config.e2e.ts) continuam bloqueados, inclusive com argumentos de autorização. Não existe flag de bypass. A mensagem da CLI agora informa a pendência de revisão e autorização operacional, sem afirmar que a adaptação funcional ainda falta.
+
+Continuam sem comprovação operacional Docker/Desktop, ACLs reais, PostgreSQL, migrações, comportamento de suspensão do host e os quinze E2E funcionais no caminho protegido com banco descartável. A API experimental do worker requer nova conferência em atualizações do Vitest. Uma suíte lenta pode esgotar o grant de 30 segundos e falhar inclusive na limpeza seletiva de fixtures; não há renovação para acomodá-la. Pai, adaptadores confiáveis, código do worker e host permanecem fronteiras de confiança.
+
+Não foram executados Docker, acesso PostgreSQL, SQL/migrações reais ou E2E contra banco real; não houve leitura de credenciais reais, instalação, mudança de políticas persistentes, preparação do índice, commit ou push. Os quinze testes funcionais, helpers de aplicação/contexto, protocolo/broker, Compose, migrações, datasource CLI, regras de negócio e dependências foram preservados. A próxima execução real depende da revisão do responsável e de autorização específica que confirme destino e isolamento; esta etapa não a iniciou.

@@ -127,7 +127,7 @@ export interface BrokerModule {
   createAttestedPool(pool: { connect(): Promise<PoolClient>; on?(event: 'error', listener: () => void): unknown; end?(callback: (error?: Error) => void): void }, attest: (row: Record<string, unknown>) => Promise<void>, options?: { signal?: AbortSignal }): GuardedPool;
 }
 export interface WorkerLaunch {
-  assert(): void; close(): void; readonly signal: AbortSignal;
+  assert(): void; close(code?: string): void; readonly signal: AbortSignal;
   bind(child: ChildProcess): { close(): void };
 }
 export interface PrivateWorker {
@@ -150,7 +150,8 @@ export interface ReporterModule {
 }
 export interface RunnerModule {
   startProtectedVitest(context: WorkerContext, options?: {
-    authority?: unknown; signal?: AbortSignal;
+    authority?: unknown; signal?: AbortSignal; timeout?: number;
+    createVitest?: typeof import('vitest/node').createVitest;
     execute?: (input: { context: WorkerContext; pool: import('vitest/node').PoolRunnerInitializer; signal: AbortSignal }) => Promise<Counts>;
   }): Promise<Counts>;
   createVitestTransport(child: EventEmitter & { connected: boolean; send(message: unknown, callback?: (error?: Error | null) => void): void }, context: WorkerContext, options?: { timeout?: number; signal?: AbortSignal }): { result: Promise<Counts>; cancel(): void };

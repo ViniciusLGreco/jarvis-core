@@ -7,11 +7,14 @@ import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import type { createVitest } from 'vitest/node';
+import type { BrokerModule } from '../../scripts/postgres/isolation.mjs';
 
 const runtime = await import(new URL('../../scripts/e2e/run.mjs', import.meta.url).href) as RunModule;
 const reporter = await import(new URL('../../scripts/e2e/reporter.mjs', import.meta.url).href) as ReporterModule;
 const runner = await import(new URL('../../scripts/e2e/vitest-runner.mjs', import.meta.url).href) as RunnerModule;
 const cleanupModule = await import(new URL('../../scripts/e2e/cleanup.mjs', import.meta.url).href) as CleanupModule;
+const brokerModule = await import(new URL('../../scripts/e2e/broker.mjs', import.meta.url).href) as BrokerModule;
 
 function fixture() {
   const run = newRun(55433);
@@ -276,6 +279,136 @@ describe('simulated E2E lifecycle', () => {
 });
 
 
+describe('protected default Vitest adapter with synthetic runtime', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  async function adapterFixture() {
+    const f = fixture();
+    const server = Object.assign(new EventEmitter(), { listening: true,
+      listen: (_options: unknown, done: () => void) => done(),
+      address: () => ({ address: '127.0.0.1', port: 55434 }),
+      close: (done: () => void) => { server.listening = false; done(); }, closeAllConnections() {},
+    });
+    const service = await brokerModule.startBroker({ context: f.context, capability: 'S'.repeat(64),
+      admin: { query: vi.fn().mockResolvedValue({ rows: [{ count: 1 }] }) },
+      verifyIdentity: vi.fn(), verifyPaths: vi.fn(), deadline: Date.now() + 60000,
+    }, { serverFactory: () => server });
+    const paths = ['app.e2e-spec.ts', 'knowledge.e2e-spec.ts'].map(file =>
+      fileURLToPath(new URL(`../${file}`, import.meta.url)).replaceAll('\\', '/'));
+    const modules = paths.map((moduleId, index) => ({ moduleId, state: (): string => 'passed', errors: () => [],
+      children: { allTests: () => Array.from({ length: index ? 13 : 2 }, () => ({ result: () => ({ state: 'passed' }) })) },
+    }));
+    const result = { testModules: modules, unhandledErrors: [] as unknown[] };
+    const runtime = { init: vi.fn(), close: vi.fn(), cancelCurrentRun: vi.fn(),
+      projects: [{ createSpecification: vi.fn((path: string) => path) }],
+      runTestSpecifications: vi.fn().mockResolvedValue(result),
+    };
+    const factory = vi.fn().mockResolvedValue(runtime);
+    const options = { authority: service.authority, createVitest: factory as unknown as typeof createVitest };
+    return { ...f, runOptions: f.options, service, paths, result, modules, runtime, factory, options };
+  }
+  it('composes the orchestrator and default adapter, selects exactly 2 + 13 results and closes before logs', async () => {
+    const f = await adapterFixture();
+    vi.mocked(f.effects.vitest).mockImplementation((context, control) => runner.startProtectedVitest(context,
+      { ...f.options, signal: control.signal }));
+    vi.mocked(f.effects.logs).mockImplementation(async () => { expect(f.runtime.close).toHaveBeenCalledOnce(); });
+    vi.mocked(f.effects.close).mockImplementation(() => f.service.close());
+    try {
+      const result = await runtime.orchestrateE2e(f.runOptions, f.effects, { identify: f.identify });
+      expect(result.code).toBe(0); expect(result.manifest.phase).toBe('preserved');
+      expect(f.runtime.runTestSpecifications).toHaveBeenCalledWith(f.paths);
+      const [, options, overrides] = f.factory.mock.calls[0]!;
+      expect(options).toMatchObject({ config: false, watch: false, globals: true, maxWorkers: 1, fileParallelism: false,
+        sequence: { concurrent: false }, allowOnly: false, passWithNoTests: false, reporters: [], cache: false,
+        include: ['test/app.e2e-spec.ts', 'test/knowledge.e2e-spec.ts'] });
+      expect(options.pool.name).toBe('jarvis-forks');
+      expect(options.setupFiles).toEqual([fileURLToPath(new URL('../setup-e2e.ts', import.meta.url))]);
+      expect(overrides).toMatchObject({ envFile: false, server: { watch: null } });
+      expect(f.effects.cleanup).not.toHaveBeenCalled();
+    } finally { await f.service.close(); }
+  });
+  it.each(['missing', 'fabricated', 'other-run', 'unavailable', 'context'])(
+    'refuses %s authority/context before creating Vitest', async kind => {
+      const f = await adapterFixture();
+      const other = kind === 'other-run' ? await adapterFixture() : undefined;
+      const context = kind === 'context' ? { ...f.context, port: f.context.port + 2 } : f.context;
+      const authority = kind === 'missing' ? undefined : kind === 'fabricated' ? {} : other?.service.authority ?? f.service.authority;
+      if (kind === 'unavailable') await f.service.close();
+      try {
+        await expect(runner.startProtectedVitest(context, { ...f.options, authority })).rejects.toThrow(kind === 'missing' ? 'INTEGRATION_PENDING' : 'ATTESTATION_FAILED');
+        expect(f.factory).not.toHaveBeenCalled();
+      } finally { await f.service.close(); await other?.service.close(); }
+    });
+  it.each(['missing-file', 'extra-file', 'duplicate-file', 'foreign-path', 'missing-case', 'extra-case', 'failed', 'skipped', 'pending', 'module-error', 'module-failure', 'unhandled'])(
+    'rejects an incomplete or inconsistent %s result', async kind => {
+      const f = await adapterFixture();
+      if (kind === 'missing-file') f.result.testModules.pop();
+      if (kind === 'extra-file') f.result.testModules.push(f.modules[0]!);
+      if (kind === 'duplicate-file') f.modules[1]!.moduleId = f.modules[0]!.moduleId;
+      if (kind === 'foreign-path') f.modules[0]!.moduleId = f.paths[0]!.replace('/test/', '/other/');
+      if (kind === 'missing-case' || kind === 'extra-case') f.modules[0]!.children.allTests = () => Array.from({ length: kind === 'missing-case' ? 1 : 3 }, () => ({ result: () => ({ state: 'passed' }) }));
+      if (['failed', 'skipped', 'pending'].includes(kind)) f.modules[0]!.children.allTests = () => [{ result: () => ({ state: kind }) }];
+      if (kind === 'module-error') f.modules[0]!.errors = () => ['synthetic-private-error'] as never[];
+      if (kind === 'module-failure') f.modules[0]!.state = () => 'failed';
+      if (kind === 'unhandled') f.result.unhandledErrors.push(new Error('synthetic-private-error'));
+      try {
+        await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
+        expect(f.runtime.close).toHaveBeenCalledOnce();
+      } finally { await f.service.close(); }
+    });
+  it.each(['factory', 'init', 'worker', 'close'])(
+    'sanitizes a %s failure and closes resources that were created', async kind => {
+      const f = await adapterFixture();
+      const fail = new Error('synthetic-private-native-error');
+      if (kind === 'factory') f.factory.mockRejectedValue(fail);
+      if (kind === 'init') f.runtime.init.mockRejectedValue(fail);
+      if (kind === 'worker') f.runtime.runTestSpecifications.mockRejectedValue(fail);
+      if (kind === 'close') f.runtime.close.mockRejectedValue(fail);
+      try {
+        await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow(kind === 'close' ? 'PROCESS_FAILED' : 'VITEST_FAILED');
+        expect(f.runtime.close).toHaveBeenCalledTimes(kind === 'factory' ? 0 : 1);
+      } finally { await f.service.close(); }
+    });
+  it.each(['factory', 'init', 'run'])(
+    'bounds timeout during %s and refuses continuation after late completion', async phase => {
+      vi.useFakeTimers();
+      const f = await adapterFixture();
+      let finish!: () => void;
+      if (phase === 'factory') f.factory.mockImplementation(() => new Promise(ok => { finish = () => ok(f.runtime); }));
+      else f.runtime[phase === 'init' ? 'init' : 'runTestSpecifications'].mockImplementation(() => new Promise(ok => { finish = () => ok(f.result); }));
+      const pending = runner.startProtectedVitest(f.context, { ...f.options, timeout: 10 });
+      const refused = expect(pending).rejects.toThrow('TIMEOUT');
+      await vi.advanceTimersByTimeAsync(10); await refused;
+      expect(f.runtime.close).toHaveBeenCalledTimes(phase === 'factory' ? 0 : 1);
+      finish(); await vi.advanceTimersByTimeAsync(0);
+      expect(f.runtime.close).toHaveBeenCalledTimes(phase === 'run' ? 1 : phase === 'factory' ? 1 : 2);
+      if (phase !== 'run') expect(f.runtime.runTestSpecifications).not.toHaveBeenCalled();
+      await f.service.close();
+    });
+  it('cancels a pending run and waits for its bounded shutdown before returning', async () => {
+    const f = await adapterFixture(), abort = new AbortController();
+    let finish!: () => void;
+    f.runtime.close.mockImplementation(() => new Promise<void>(ok => { finish = ok; }));
+    f.runtime.runTestSpecifications.mockImplementation(() => new Promise(() => {}));
+    const pending = runner.startProtectedVitest(f.context, { ...f.options, signal: abort.signal });
+    const refused = expect(pending).rejects.toThrow('CANCELLED');
+    await vi.waitFor(() => expect(f.runtime.runTestSpecifications).toHaveBeenCalledOnce());
+    abort.abort();
+    await vi.waitFor(() => expect(f.runtime.close).toHaveBeenCalledOnce());
+    expect(f.runtime.cancelCurrentRun).toHaveBeenCalledOnce();
+    let settled = false; void pending.catch(() => { settled = true; });
+    await Promise.resolve(); expect(settled).toBe(false);
+    finish(); await refused; await f.service.close();
+  });
+  it('fails shutdown with pending resources rather than reporting success', async () => {
+    vi.useFakeTimers(); const f = await adapterFixture();
+    f.runtime.close.mockImplementation(() => new Promise(() => {}));
+    const pending = runner.startProtectedVitest(f.context, f.options);
+    const refused = expect(pending).rejects.toThrow('PROCESS_FAILED');
+    await vi.advanceTimersByTimeAsync(20000); await refused;
+    await f.service.close();
+  });
+});
+
 describe('IPC v2 with the supported Vitest custom pool and actual fork workers', () => {
   const workerCode = String.raw`
 import {test,expect,vi,inject} from 'vitest';
@@ -303,6 +436,7 @@ test('protected application in actual Vitest worker',async({task})=>{
  const state=createRequire(import.meta.url)('../../scripts/e2e/broker.mjs').getPrivateWorker();
  expect(state.context.runId).toBe(inject('run'));expect(process.pid).not.toBe(inject('parent'));
  expect(process.env.PGHOST).toBeUndefined();expect(process.env.JARVIS_E2E_CONTEXT_FILE).toBeUndefined();
+ expect(process.env.PGPORT).toBeUndefined();expect(process.env.DATABASE_HOST).toBeUndefined();
  const pg=await import(new URL('../../node_modules/pg/lib/index.js',import.meta.url).href);
  let pid=100;
  class Pool extends EventEmitter{
@@ -319,13 +453,16 @@ test('protected application in actual Vitest worker',async({task})=>{
  }
  vi.spyOn(pg.default,'Pool').mockImplementation(function(options){return new Pool(options);});
  const {createProtectedTestApplication}=await import('../support/application.js');
- if(mode==='partial'){
+ if(mode==='worker-failure')throw Error('SYNTHETIC_WORKER_FAILED');
+ if(mode==='partial'||mode==='partial-failure'){
   await expect(createProtectedTestApplication({createApplication:async()=>({
    init:async()=>{throw Error('SYNTHETIC_INIT_FAILED');},get:()=>{throw Error('UNAVAILABLE');},
    close:async()=>{metrics.partialClosed++;}
   })})).rejects.toThrow('E2E_WORKER_INITIALIZATION_FAILED');
   expect(metrics.partialClosed).toBe(1);expect(metrics.reads).toBe(0);expect(metrics.queries).toBe(0);
-  task.meta.partialClosed=metrics.partialClosed;return;
+  task.meta.partialClosed=metrics.partialClosed;
+  if(mode==='partial-failure')throw Error('SYNTHETIC_PARTIAL_INIT_FAILED');
+  return;
  }
  if(mode==='premature'){
   const {AppModule}=await import('../../src/app.module.js');
@@ -364,6 +501,10 @@ import {newRun} from ISOLATION_URL;
 import {workerContextSchema} from CONTRACT_URL;
 process.once('message',async({context,mode})=>{
  const root=ROOT_PATH;
+ process.env.PGHOST='principal.invalid';process.env.PGPORT='5432';
+ process.env.DATABASE_HOST='principal.invalid';process.env.JARVIS_E2E_CONTEXT_FILE='must-not-read.env';
+ const defaultAdapter=mode.startsWith('adapter-');
+ if(defaultAdapter)mode=mode.slice('adapter-'.length);
  const trace={pids:[],privatePids:[],requests:0,answers:0,responses:0,sessions:0,appImports:0,premature:false,
   afterRpcStop:0,stdoutBytes:0,stderrBytes:0,businessQueries:0,unexpectedStdout:false,
   rpcSecretLeak:false,outputSecretLeak:false,argvSecretLeak:false};
@@ -437,6 +578,24 @@ process.once('message',async({context,mode})=>{
     skipped:tests.filter(test=>test.result().state==='skipped').length,errors:result.unhandledErrors.length};
   }finally{await ctx.close();}
  };
+ // Exercise the production selection/counting/teardown with only its Vitest
+ // factory replaced. The real factory still creates authenticated fd 4 workers;
+ // a virtual plugin supplies synthetic code for the fixed functional paths.
+ const syntheticFactory=async(kind,options,overrides,streams)=>{
+  const paths=options.include.map(file=>resolve(root,file).replaceAll('\\','/'));
+  return createVitest(kind,{...options,provide:{run:context.runId,parent:process.pid,mode},
+    reporters:[{onTestCaseResult(test){metas.push(test.meta());}}]},
+    {...overrides,plugins:[{name:'jarvis-default-adapter-synthetic',enforce:'pre',
+      load:id=>{
+       if(!paths.includes(id))return;
+       const code=WORKER_CODE.replaceAll('../support/application.js','./support/application.js')
+        .replaceAll('../../scripts/','../scripts/').replaceAll('../../src/','../src/').replaceAll('../../node_modules/','../node_modules/');
+       const count=id.endsWith('/app.e2e-spec.ts')?1:12;
+       return code+'\nfor(let i=0;i<'+count+';i++)test("synthetic adapter case "+i,()=>expect(true).toBe(true));';
+      },
+      transform:(_code,id)=>{if(id.replaceAll('\\','/').endsWith('/src/app.module.ts')){trace.appImports++;if(trace.responses<2)trace.premature=true;}}
+    }]},streams);
+ };
  let report;
  try{
   let input=context,authority=service.authority;
@@ -448,11 +607,12 @@ process.once('message',async({context,mode})=>{
     broker:{...context.broker,capabilityFile:join(run.privateDirectory,'broker.capability')}});
   }
   if(mode==='unavailable')await service.close();
-  const counts=mode==='unregistered'?await execute({pool:undefined}):await startProtectedVitest(input,{authority,signal:cancel.signal,execute});
+  const counts=mode==='unregistered'?await execute({pool:undefined}):await startProtectedVitest(input,
+    {authority,signal:cancel.signal,...(defaultAdapter?{createVitest:syntheticFactory}:{execute})});
   let reuseDenied=false;
   if(mode==='reuse'){try{await startProtectedVitest(context,{authority:service.authority,execute});}catch{reuseDenied=true;}}
   report={ok:true,counts,reuseDenied};
- }catch(error){report={ok:false,code:['ATTESTATION_FAILED','TIMEOUT','CANCELLED','INTEGRATION_PENDING'].includes(error.code)?error.code:'UNEXPECTED'};}
+ }catch(error){report={ok:false,code:['ATTESTATION_FAILED','TIMEOUT','CANCELLED','INTEGRATION_PENDING','VITEST_FAILED','PROCESS_FAILED'].includes(error.code)?error.code:'UNEXPECTED'};}
  finally{ChildProcess.prototype.spawn=nativeSpawn;await service.close();await Promise.allSettled([...nativeOperations,...outputClosed]);}
  trace.argvSecretLeak=argvRecords.some(payload=>[...secrets].some(secret=>payload.includes(secret)));
  process.exitCode=0;console.log(JSON.stringify({...report,trace,metas,distinctNonces:nonceSet.size===trace.requests,outputBytes}));
@@ -466,7 +626,7 @@ process.send({ready:true});
     .replace('ISOLATION_URL', JSON.stringify(new URL('../../scripts/postgres/isolation.mjs', import.meta.url).href))
     .replace('CONTRACT_URL', JSON.stringify(new URL('../../scripts/postgres/contract.mjs', import.meta.url).href))
     .replace('ROOT_PATH', JSON.stringify(fileURLToPath(new URL('../../', import.meta.url))))
-    .replace('WORKER_CODE', JSON.stringify(workerCode));
+    .replaceAll('WORKER_CODE', JSON.stringify(workerCode));
   interface PoolReport {
     ok: boolean; code?: string; counts?: {passed:number;failed:number;skipped:number;errors:number}; reuseDenied?:boolean;
     trace: {pids:number[];privatePids:number[];requests:number;answers:number;responses:number;sessions:number;
@@ -506,6 +666,20 @@ process.send({ready:true});
     if(mode!=='premature')expect(report.trace.premature).toBe(false);
     if(mode==='reuse')expect(report.reuseDenied).toBe(true);
   },20000);
+  it('runs the default adapter over 15 synthetic cases with two authenticated workers and the protected application',async()=>{
+    const report=await executePool('adapter-valid');
+    expect(report).toMatchObject({ok:true,counts:{passed:15,failed:0,skipped:0,errors:0}});
+    expect(report.metas).toHaveLength(15);
+    expect(new Set(report.trace.privatePids).size).toBe(2);
+    expect(report.trace.businessQueries).toBe(4);expect(report.trace.premature).toBe(false);
+    expect(report.trace.afterRpcStop).toBe(2);
+    expect(report.trace.sessions).toBeGreaterThanOrEqual(8);
+  },20000);
+  it.each(['context','tampered','replay','grant-replay','expiry','timeout','cancel','closed','session-mismatch','worker-failure','partial-failure'])(
+    'refuses default adapter execution on %s before a business query',async mode=>{
+      const report=await executePool(`adapter-${mode}`);
+      expect(report.ok).toBe(false);expect(report.trace.businessQueries).toBe(0);
+    },20000);
   it('recreates authenticated workers and keeps Jarvis separate until RPC teardown completes',async()=>{
     const report=await executePool('teardown');
     expect(report).toMatchObject({ok:true,counts:{passed:2,failed:0,skipped:0,errors:0}});

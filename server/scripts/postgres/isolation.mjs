@@ -558,7 +558,7 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
     async vitest(context, control) {
       active(); ensure(broker, 'ATTESTATION_FAILED');
       return (await import('../e2e/vitest-runner.mjs')).startProtectedVitest(context,
-        { authority: broker.authority, signal: control.signal });
+        { authority: broker.authority, signal: control.signal, timeout: Math.min(180000, control.deadline - Date.now()) });
     },
     async close() {
       closing = true;

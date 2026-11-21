@@ -1,5 +1,5 @@
-// Protected custom-pool integration supports synthetic specifications only.
-// The operational route stays closed until the functional E2E are adapted.
+// Trusted parent composition. Public CLI/configuration remain closed pending
+// separately authorized operational validation.
 import { workerContextSchema } from '../postgres/contract.mjs';
 import { IsolationFailure, ensure } from '../postgres/isolation.mjs';
 import { childEnvironment } from '../postgres/isolation.mjs';
@@ -7,6 +7,8 @@ import { createWorkerLaunch, initializePrivateWorker } from './broker.mjs';
 import { EventEmitter } from 'node:events';
 import { fork } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Writable } from 'node:stream';
+import { createResultCollector } from './reporter.mjs';
 
 export function createVitestTransport(child, input, { timeout = 180000, signal } = {}) {
   const context = workerContextSchema.parse(input);
@@ -143,22 +145,116 @@ function protectedPool(launch) {
     } });
 }
 
+/** Uses only the installed public Vitest API and an already authorized pool.
+ * createVitest is a trusted dependency seam for synthetic unit validation. */
+async function executeProtectedTests({ pool, signal }, createVitest) {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const paths = ['app.e2e-spec.ts', 'knowledge.e2e-spec.ts'].map(file =>
+    fileURLToPath(new URL(`../../test/${file}`, import.meta.url)).replaceAll('\\', '/'));
+  const quiet = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  let runtime, terminal = false;
+  const active = () => ensure(!terminal && !signal.aborted, 'CANCELLED');
+  const close = async (target) => {
+    if (!target) return;
+    let timer;
+    try {
+      await Promise.race([Promise.resolve().then(() => target.close()), new Promise((_, fail) => {
+        timer = setTimeout(() => fail(new IsolationFailure('PROCESS_FAILED')), 20000);
+      })]);
+    } finally { clearTimeout(timer); }
+  };
+  let interrupted;
+  const cancelled = new Promise((_, fail) => {
+    interrupted = () => {
+      fail(new IsolationFailure('CANCELLED'));
+      // Do not await cooperative cancellation before beginning bounded close.
+      void Promise.resolve().then(() => runtime?.cancelCurrentRun('keyboard-input')).catch(() => {});
+    };
+    signal.addEventListener('abort', interrupted, { once: true });
+    if (signal.aborted) interrupted();
+  });
+  const operation = (async () => {
+    active();
+    const create = createVitest ?? (await import('vitest/node')).createVitest;
+    active();
+    runtime = await create('test', {
+      root, config: false, watch: false, globals: true, pool,
+      include: ['test/app.e2e-spec.ts', 'test/knowledge.e2e-spec.ts'],
+      setupFiles: [fileURLToPath(new URL('../../test/setup-e2e.ts', import.meta.url))],
+      maxWorkers: 1, fileParallelism: false, sequence: { concurrent: false },
+      allowOnly: false, passWithNoTests: false, cache: false, reporters: [], testTimeout: 5000,
+    }, { envFile: false, server: { watch: null } }, { stdout: quiet, stderr: quiet });
+    // A late factory/init must not publish tests or retain newly created resources.
+    if (terminal) { await close(runtime); active(); }
+    active();
+    try { await runtime.init(); }
+    finally { if (terminal) await close(runtime); }
+    active();
+    ensure(runtime.projects.length === 1, 'VITEST_FAILED');
+    const result = await runtime.runTestSpecifications(paths.map(path => runtime.projects[0].createSpecification(path)));
+    active();
+    ensure(result.testModules.length === 2 && result.unhandledErrors.length === 0, 'VITEST_FAILED');
+    const collector = createResultCollector(), seen = new Set();
+    for (const module of result.testModules) {
+      const path = module.moduleId.replaceAll('\\', '/');
+      ensure(paths.includes(path) && !seen.has(path) && module.errors().length === 0 && module.state() === 'passed', 'VITEST_FAILED');
+      seen.add(path);
+      for (const test of module.children.allTests()) collector.record(path.split('/').at(-1), test.result().state);
+    }
+    const counts = collector.finish();
+    ensure(counts.passed === 15 && counts.failed === 0 && counts.skipped === 0 && counts.errors === 0, 'VITEST_FAILED');
+    return counts;
+  })();
+  let failure, result;
+  try { result = await Promise.race([operation, cancelled]); }
+  catch (error) { failure = error instanceof IsolationFailure ? error : new IsolationFailure('VITEST_FAILED'); }
+  finally {
+    terminal = true; signal.removeEventListener('abort', interrupted);
+    try { await close(runtime); }
+    catch { if (failure) failure.cause ??= new IsolationFailure('PROCESS_FAILED'); else failure = new IsolationFailure('PROCESS_FAILED'); }
+  }
+  if (failure) throw failure;
+  return result;
+}
+
 /** Trusted parent composition only. No JSON/env/runId can replace authority.
- * An explicit runner adapter permits synthetic specifications in this stage;
- * the default operational route remains closed until functional E2E adaptation. */
-export async function startProtectedVitest(input, { authority, signal, execute } = {}) {
+ * The default adapter selects exactly the two protected functional files.
+ * execute/createVitest are in-process test dependencies, never CLI/env options. */
+export async function startProtectedVitest(input, { authority, signal, execute, createVitest, timeout = 180000 } = {}) {
   const context = freeze(workerContextSchema.parse(input)); // before first await
   if (!authority) throw new IsolationFailure('INTEGRATION_PENDING');
+  ensure(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 180000, 'VITEST_FAILED');
   const launch = createWorkerLaunch(authority, context, { signal });
   const pool = protectedPool(launch);
-  let failure, failed = false, result;
+  let failure, failed = false, result, timer, interrupted, execution;
+  const cancelled = new Promise((_, fail) => {
+    interrupted = () => { try { launch.assert(); } catch (error) { fail(error); } };
+    launch.signal.addEventListener('abort', interrupted, { once: true });
+    timer = setTimeout(() => launch.close('TIMEOUT'), timeout);
+  });
+  // Legacy synthetic executors own their Vitest teardown. Let them settle it
+  // before stopping the pool, even when the launch is revoked in the meantime.
+  void cancelled.catch(() => {});
   try {
     launch.assert();
-    if (typeof execute !== 'function') throw new IsolationFailure('INTEGRATION_PENDING');
-    result = await execute(Object.freeze({ context, pool, signal: launch.signal }));
+    const parameters = Object.freeze({ context, pool, signal: launch.signal });
+    execution = Promise.resolve().then(() => {
+      launch.assert();
+      return execute ? execute(parameters) : executeProtectedTests(parameters, createVitest);
+    });
+    result = await (execute ? execution : Promise.race([execution, cancelled]));
     launch.assert();
     ensure(result && ['passed', 'failed', 'skipped', 'errors'].every(key => Number.isSafeInteger(result[key]) && result[key] >= 0), 'VITEST_FAILED');
-  } catch (error) { failure = error; failed = true; }
+  } catch (error) {
+    failure = error; failed = true;
+    launch.close(error instanceof IsolationFailure ? error.code : 'VITEST_FAILED');
+    // The built-in adapter has bounded shutdown. Observe it before reporting a
+    // terminal result; arbitrary test adapters remain cooperatively cancellable.
+    if (!execute && execution) await execution.catch((closingError) => {
+      if (closingError?.cause && failure instanceof Error) failure.cause ??= new IsolationFailure('PROCESS_FAILED');
+    });
+  }
+  finally { clearTimeout(timer); launch.signal.removeEventListener('abort', interrupted); }
   try { await pool.close(); }
   catch (error) {
     if (!failed) { failure = error; failed = true; }

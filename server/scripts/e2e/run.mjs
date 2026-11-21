@@ -1,11 +1,11 @@
-// Public CLI stays closed in 4A. Imports declare functions and contracts only;
+// Public CLI stays closed through 3.11.6A. Imports declare functions and contracts only;
 // no argument or environment variable enables native execution in this increment.
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { executionOptionsSchema, manifestSchema, resourceIdentitySchema, workerContextSchema } from '../postgres/contract.mjs';
 import { IsolationFailure, assertCluster, assertVerificationRows, ensure, newRun } from '../postgres/isolation.mjs';
 
-const unavailable = 'E2E_ORCHESTRATOR_NOT_OPERATIONAL: transporte de autorizacao entre processos e adaptacao dos E2E pendentes; nenhuma infraestrutura sera iniciada.';
+const unavailable = 'E2E_ORCHESTRATOR_NOT_OPERATIONAL: validacao operacional isolada depende de revisao e autorizacao especifica; nenhuma infraestrutura sera iniciada.';
 
 function parseArguments(args) {
   const { values } = parseArgs({ args, options: {
@@ -39,7 +39,7 @@ const order = ['authorized', 'preconditions', 'reserved', 'private', 'compiled',
 const errorCodes = new Set(['PRECONDITION_FAILED', 'PORT_RESERVED', 'PORT_OCCUPIED', 'DIRECTORY_EXISTS', 'ACL_FAILED', 'PATH_REJECTED', 'PATH_REPARSE_POINT', 'CREDENTIAL_INVALID', 'COMPOSE_REJECTED', 'IDENTITY_MISMATCH', 'CLUSTER_MISMATCH', 'AUTHENTICATION_FAILED', 'PROVISIONING_FAILED', 'MIGRATION_FAILED', 'ATTESTATION_FAILED', 'SESSION_MISMATCH', 'VITEST_FAILED', 'INTEGRATION_PENDING', 'CANCELLED', 'TIMEOUT', 'CLEANUP_FAILED', 'PROCESS_FAILED', 'LOG_SECRET_DETECTED']);
 
 /** Full lifecycle core. Effects are explicit, testable adapters; no ambient
- * configuration or fallback. Native assembly stays disabled until integration.
+ * configuration or fallback. Public native assembly stays disabled pending review.
  * An adapter must await recordResource as soon as each resource is discovered,
  * including after a partially failed create, and honor signal before mutations.
  */
@@ -196,8 +196,8 @@ export async function orchestrateE2e(input, effects, { signal, now = Date.now, i
   return { code, manifest: manifestSchema.parse(manifest) };
 }
 
-// Public entry point stays closed. Process-local integration is insufficient
-// to authorize real workers or the unchanged functional E2E files.
+// Public entry point stays closed. Simulated adapter validation does not
+// authorize infrastructure or operational execution of the functional E2E.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) try {
   const values = parseExecutionArguments(process.argv.slice(2));
   if ('help' in values) {
