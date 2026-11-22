@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { EXPECTED_IMAGE, manifestSchema, resourceIdentitySchema, runIdentifiersSchema } from './contract.mjs';
+import { persistVitestDiagnostic } from '../e2e/diagnostics.mjs';
 
 export class IsolationFailure extends Error {
   constructor(code = 'ISOLATION_FAILED') { super(code); this.code = code; }
@@ -649,7 +650,13 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
     async vitest(context, control) {
       active(); ensure(broker, 'ATTESTATION_FAILED');
       return (await import('../e2e/vitest-runner.mjs')).startProtectedVitest(context,
-        { authority: broker.authority, signal: control.signal, timeout: Math.min(180000, control.deadline - Date.now()) });
+        { authority: broker.authority, signal: control.signal, timeout: Math.min(180000, control.deadline - Date.now()),
+          // Like final manifest bookkeeping, diagnostics may outlive logical
+          // cancellation. Only the existing secured directory may be written.
+          onDiagnostic: (report) => persistVitestDiagnostic(report, run, { io: rawIo,
+            verifyDirectory: async () => { await acl(directory, 'Verify', true); await checkPathTree(directory, { io: rawIo, recursive: true }); },
+          }),
+        });
     },
     async close() {
       closing = true;

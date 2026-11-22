@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import type { createVitest } from 'vitest/node';
 import type { BrokerModule } from '../../scripts/postgres/isolation.mjs';
+import type { VitestDiagnostic } from '../../scripts/e2e/diagnostics.mjs';
 
 const runtime = await import(new URL('../../scripts/e2e/run.mjs', import.meta.url).href) as RunModule;
 const reporter = await import(new URL('../../scripts/e2e/reporter.mjs', import.meta.url).href) as ReporterModule;
@@ -596,7 +597,7 @@ process.once('message',async({context,mode})=>{
       transform:(_code,id)=>{if(id.replaceAll('\\','/').endsWith('/src/app.module.ts')){trace.appImports++;if(trace.responses<2)trace.premature=true;}}
     }]},streams);
  };
- let report;
+ let report,diagnostic;
  try{
   let input=context,authority=service.authority;
   if(mode==='fabricated')authority={};
@@ -608,14 +609,15 @@ process.once('message',async({context,mode})=>{
   }
   if(mode==='unavailable')await service.close();
   const counts=mode==='unregistered'?await execute({pool:undefined}):await startProtectedVitest(input,
-    {authority,signal:cancel.signal,...(defaultAdapter?{createVitest:syntheticFactory}:{execute})});
+    {authority,signal:cancel.signal,onDiagnostic:value=>{diagnostic=value;},...(defaultAdapter?{createVitest:syntheticFactory}:{execute})});
   let reuseDenied=false;
   if(mode==='reuse'){try{await startProtectedVitest(context,{authority:service.authority,execute});}catch{reuseDenied=true;}}
   report={ok:true,counts,reuseDenied};
  }catch(error){report={ok:false,code:['ATTESTATION_FAILED','TIMEOUT','CANCELLED','INTEGRATION_PENDING','VITEST_FAILED','PROCESS_FAILED'].includes(error.code)?error.code:'UNEXPECTED'};}
  finally{ChildProcess.prototype.spawn=nativeSpawn;await service.close();await Promise.allSettled([...nativeOperations,...outputClosed]);}
  trace.argvSecretLeak=argvRecords.some(payload=>[...secrets].some(secret=>payload.includes(secret)));
- process.exitCode=0;console.log(JSON.stringify({...report,trace,metas,distinctNonces:nonceSet.size===trace.requests,outputBytes}));
+ const diagnosticSecretLeak=diagnostic?[...secrets].some(secret=>JSON.stringify(diagnostic).includes(secret)):false;
+ process.exitCode=0;console.log(JSON.stringify({...report,trace,metas,diagnostic,diagnosticSecretLeak,distinctNonces:nonceSet.size===trace.requests,outputBytes}));
  if(process.connected)process.disconnect();
 });
 process.send({ready:true});
@@ -628,6 +630,7 @@ process.send({ready:true});
     .replace('ROOT_PATH', JSON.stringify(fileURLToPath(new URL('../../', import.meta.url))))
     .replaceAll('WORKER_CODE', JSON.stringify(workerCode));
   interface PoolReport {
+    diagnostic?: VitestDiagnostic; diagnosticSecretLeak: boolean;
     ok: boolean; code?: string; counts?: {passed:number;failed:number;skipped:number;errors:number}; reuseDenied?:boolean;
     trace: {pids:number[];privatePids:number[];requests:number;answers:number;responses:number;sessions:number;
       appImports:number;premature:boolean;afterRpcStop:number;stdoutBytes:number;stderrBytes:number;
@@ -653,6 +656,7 @@ process.send({ready:true});
     expect(report.trace.stdoutBytes).toBe(report.trace.businessQueries*Buffer.byteLength('JARVIS_SYNTHETIC_QUERY\n'));
     expect(report.trace.unexpectedStdout).toBe(false);expect(report.trace.stderrBytes).toBe(0);
     expect(report.trace.rpcSecretLeak).toBe(false);expect(report.trace.outputSecretLeak).toBe(false);expect(report.trace.argvSecretLeak).toBe(false);
+    expect(report.diagnosticSecretLeak).toBe(false);
     return report;
   }
   it.each(['valid','premature','reuse'])('initializes protected Nest and two parallel queries with %s',async mode=>{
@@ -674,6 +678,10 @@ process.send({ready:true});
     expect(report.trace.businessQueries).toBe(4);expect(report.trace.premature).toBe(false);
     expect(report.trace.afterRpcStop).toBe(2);
     expect(report.trace.sessions).toBeGreaterThanOrEqual(8);
+    expect(report.diagnostic?.workers).toHaveLength(2);
+    expect(report.diagnostic?.workers.every(w=>w.created&&w.handshake==='completed'&&w.exit!==null)).toBe(true);
+    expect(report.diagnostic?.files.health.counts).toEqual({passed:2,failed:0,skipped:0,pending:0});
+    expect(report.diagnostic?.files.knowledge.counts).toEqual({passed:13,failed:0,skipped:0,pending:0});
   },20000);
   it.each(['context','tampered','replay','grant-replay','expiry','timeout','cancel','closed','session-mismatch','worker-failure','partial-failure'])(
     'refuses default adapter execution on %s before a business query',async mode=>{

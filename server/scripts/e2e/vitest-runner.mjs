@@ -9,6 +9,7 @@ import { fork } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Writable } from 'node:stream';
 import { createResultCollector } from './reporter.mjs';
+import { createVitestDiagnostic } from './diagnostics.mjs';
 
 export function createVitestTransport(child, input, { timeout = 180000, signal } = {}) {
   const context = workerContextSchema.parse(input);
@@ -76,7 +77,7 @@ function freeze(value) {
 }
 
 /** Public PoolWorker API, with a separate inherited fd 4 for Jarvis. */
-function protectedPool(launch) {
+function protectedPool(launch, diagnostic) {
   const workers = new Set();
   class ProtectedWorker {
     name = 'jarvis-forks';
@@ -85,7 +86,7 @@ function protectedPool(launch) {
     child;
     binding;
     stopping;
-    constructor() { workers.add(this); }
+    constructor() { this.logicalId = diagnostic.worker(); workers.add(this); }
     canReuse() { return false; }
     on(event, callback) { this.events.on(event, callback); }
     off(event, callback) { this.events.off(event, callback); }
@@ -99,30 +100,43 @@ function protectedPool(launch) {
     }
     failed() {
       if (this.stopping) return;
+      diagnostic.category('worker-process', 'execute', this.logicalId);
       launch.close();
     }
     async start() {
-      launch.assert(); ensure(!this.child, 'VITEST_FAILED');
-      // No inherited NODE_OPTIONS, PG*, application credentials or execArgv.
-      // Windows needs overlapped I/O on the extra asynchronous private pipe.
-      this.child = fork(fileURLToPath(import.meta.url), ['--jarvis-worker'], { windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'overlapped'], serialization: 'advanced', execArgv: [],
-        env: childEnvironment(process.env, { NODE_ENV: 'test' }) });
-      this.child.stdout.resume(); this.child.stderr.resume(); // No raw child logs.
-      this.child.on('message', message => this.events.emit('message', message));
-      this.child.on('error', () => this.failed());
-      this.child.once('exit', code => { if (!this.stopping) this.events.emit('exit', code); });
-      this.cancel = () => {
-        if (!this.stopping && this.events.listenerCount('error')) this.events.emit('error', new IsolationFailure('VITEST_FAILED'));
-      };
-      launch.signal.addEventListener('abort', this.cancel, { once: true });
-      try { this.binding = launch.bind(this.child); }
-      catch { await this.stop(); throw new IsolationFailure('ATTESTATION_FAILED'); }
+      try {
+        launch.assert(); ensure(!this.child, 'VITEST_FAILED');
+        // No inherited NODE_OPTIONS, PG*, application credentials or execArgv.
+        // Windows needs overlapped I/O on the extra asynchronous private pipe.
+        this.child = fork(fileURLToPath(import.meta.url), ['--jarvis-worker'], { windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'overlapped'], serialization: 'advanced', execArgv: [],
+          env: childEnvironment(process.env, { NODE_ENV: 'test' }) });
+        this.child.stdout.resume(); this.child.stderr.resume(); // No raw child logs.
+        this.child.once('spawn', () => diagnostic.created(this.logicalId));
+        this.child.on('message', message => { this.observeHandshake(); this.events.emit('message', message); });
+        this.child.on('error', () => this.failed());
+        this.child.once('exit', (code, signal) => {
+          this.observeHandshake(); diagnostic.exit(this.logicalId, code, signal, Boolean(this.stopping));
+          if (!this.stopping) this.events.emit('exit', code);
+        });
+        this.cancel = () => {
+          if (!this.stopping && this.events.listenerCount('error')) this.events.emit('error', new IsolationFailure('VITEST_FAILED'));
+        };
+        launch.signal.addEventListener('abort', this.cancel, { once: true });
+        diagnostic.handshake(this.logicalId, 'started');
+        try { this.binding = launch.bind(this.child); this.observeHandshake(); }
+        catch (error) {
+          diagnostic.handshake(this.logicalId, 'failed'); diagnostic.failure(error, 'pool-start', this.logicalId);
+          await this.stop(); throw new IsolationFailure('ATTESTATION_FAILED');
+        }
+      } catch (error) { diagnostic.failure(error, 'pool-start', this.logicalId); throw error; }
     }
+    observeHandshake() { if (this.binding) diagnostic.handshake(this.logicalId, this.binding.handshake); }
     stop() {
       this.stopping ??= (async () => {
+        this.observeHandshake();
         if (this.cancel) launch.signal.removeEventListener('abort', this.cancel);
-        this.binding?.close();
+        this.binding?.close(); this.observeHandshake();
         const child = this.child;
         try {
           if (child && child.exitCode === null && child.signalCode === null) {
@@ -138,7 +152,10 @@ function protectedPool(launch) {
       return this.stopping;
     }
   }
-  return Object.freeze({ name: 'jarvis-forks', createPoolWorker() { launch.assert(); return new ProtectedWorker(); },
+  return Object.freeze({ name: 'jarvis-forks', createPoolWorker() {
+    try { launch.assert(); return new ProtectedWorker(); }
+    catch (error) { diagnostic.failure(error, 'pool-init'); throw error; }
+  },
     async close() {
       const results = await Promise.allSettled([...workers].map(worker => worker.stop())); launch.close();
       ensure(results.every(result => result.status === 'fulfilled'), 'PROCESS_FAILED');
@@ -147,7 +164,7 @@ function protectedPool(launch) {
 
 /** Uses only the installed public Vitest API and an already authorized pool.
  * createVitest is a trusted dependency seam for synthetic unit validation. */
-async function executeProtectedTests({ pool, signal }, createVitest) {
+async function executeProtectedTests({ pool, signal }, createVitest, diagnostic) {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const paths = ['app.e2e-spec.ts', 'knowledge.e2e-spec.ts'].map(file =>
     fileURLToPath(new URL(`../../test/${file}`, import.meta.url)).replaceAll('\\', '/'));
@@ -175,8 +192,10 @@ async function executeProtectedTests({ pool, signal }, createVitest) {
   });
   const operation = (async () => {
     active();
+    diagnostic.stage('vitest-import');
     const create = createVitest ?? (await import('vitest/node')).createVitest;
     active();
+    diagnostic.stage('vitest-create');
     runtime = await create('test', {
       root, config: false, watch: false, globals: true, pool,
       include: ['test/app.e2e-spec.ts', 'test/knowledge.e2e-spec.ts'],
@@ -187,12 +206,17 @@ async function executeProtectedTests({ pool, signal }, createVitest) {
     // A late factory/init must not publish tests or retain newly created resources.
     if (terminal) { await close(runtime); active(); }
     active();
+    diagnostic.stage('vitest-init');
     try { await runtime.init(); }
     finally { if (terminal) await close(runtime); }
     active();
+    diagnostic.stage('selection');
     ensure(runtime.projects.length === 1, 'VITEST_FAILED');
-    const result = await runtime.runTestSpecifications(paths.map(path => runtime.projects[0].createSpecification(path)));
+    const specifications = paths.map(path => runtime.projects[0].createSpecification(path));
+    diagnostic.stage('execute'); diagnostic.dispatch();
+    const result = await runtime.runTestSpecifications(specifications);
     active();
+    diagnostic.stage('results'); diagnostic.modules(result.testModules, paths);
     ensure(result.testModules.length === 2 && result.unhandledErrors.length === 0, 'VITEST_FAILED');
     const collector = createResultCollector(), seen = new Set();
     for (const module of result.testModules) {
@@ -207,11 +231,12 @@ async function executeProtectedTests({ pool, signal }, createVitest) {
   })();
   let failure, result;
   try { result = await Promise.race([operation, cancelled]); }
-  catch (error) { failure = error instanceof IsolationFailure ? error : new IsolationFailure('VITEST_FAILED'); }
+  catch (error) { diagnostic.failure(error); failure = error instanceof IsolationFailure ? error : new IsolationFailure('VITEST_FAILED'); }
   finally {
     terminal = true; signal.removeEventListener('abort', interrupted);
+    diagnostic.stage('close');
     try { await close(runtime); }
-    catch { if (failure) failure.cause ??= new IsolationFailure('PROCESS_FAILED'); else failure = new IsolationFailure('PROCESS_FAILED'); }
+    catch (error) { diagnostic.failure(error, 'close'); if (failure) failure.cause ??= new IsolationFailure('PROCESS_FAILED'); else failure = new IsolationFailure('PROCESS_FAILED'); }
   }
   if (failure) throw failure;
   return result;
@@ -220,12 +245,13 @@ async function executeProtectedTests({ pool, signal }, createVitest) {
 /** Trusted parent composition only. No JSON/env/runId can replace authority.
  * The default adapter selects exactly the two protected functional files.
  * execute/createVitest are in-process test dependencies, never CLI/env options. */
-export async function startProtectedVitest(input, { authority, signal, execute, createVitest, timeout = 180000 } = {}) {
+async function runProtectedVitest(input, { authority, signal, execute, createVitest, timeout = 180000 }, diagnostic) {
   const context = freeze(workerContextSchema.parse(input)); // before first await
   if (!authority) throw new IsolationFailure('INTEGRATION_PENDING');
   ensure(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 180000, 'VITEST_FAILED');
   const launch = createWorkerLaunch(authority, context, { signal });
-  const pool = protectedPool(launch);
+  diagnostic.stage('pool-init');
+  const pool = protectedPool(launch, diagnostic);
   let failure, failed = false, result, timer, interrupted, execution;
   const cancelled = new Promise((_, fail) => {
     interrupted = () => { try { launch.assert(); } catch (error) { fail(error); } };
@@ -240,12 +266,14 @@ export async function startProtectedVitest(input, { authority, signal, execute, 
     const parameters = Object.freeze({ context, pool, signal: launch.signal });
     execution = Promise.resolve().then(() => {
       launch.assert();
-      return execute ? execute(parameters) : executeProtectedTests(parameters, createVitest);
+      if (execute) { diagnostic.stage('execute'); diagnostic.dispatch(); return execute(parameters); }
+      return executeProtectedTests(parameters, createVitest, diagnostic);
     });
     result = await (execute ? execution : Promise.race([execution, cancelled]));
     launch.assert();
     ensure(result && ['passed', 'failed', 'skipped', 'errors'].every(key => Number.isSafeInteger(result[key]) && result[key] >= 0), 'VITEST_FAILED');
   } catch (error) {
+    diagnostic.failure(error);
     failure = error; failed = true;
     launch.close(error instanceof IsolationFailure ? error.code : 'VITEST_FAILED');
     // The built-in adapter has bounded shutdown. Observe it before reporting a
@@ -259,6 +287,27 @@ export async function startProtectedVitest(input, { authority, signal, execute, 
   catch (error) {
     if (!failed) { failure = error; failed = true; }
     else if (failure instanceof Error) failure.cause ??= new IsolationFailure('PROCESS_FAILED');
+  }
+  if (failed) throw failure;
+  return result;
+}
+
+export async function startProtectedVitest(input, options = {}) {
+  const diagnostic = createVitestDiagnostic();
+  let failure, failed = false, result;
+  try { result = await runProtectedVitest(input, options, diagnostic); diagnostic.stage('complete'); }
+  catch (error) { diagnostic.failure(error); failure = error; failed = true; }
+  const snapshot = diagnostic.seal(); // No late factory/worker can revise evidence.
+  if (options.onDiagnostic) {
+    let timer;
+    try {
+      await Promise.race([options.onDiagnostic(snapshot), new Promise((_, fail) => {
+        timer = setTimeout(() => fail(new IsolationFailure('PROCESS_FAILED')), 5000);
+      })]);
+    } catch {
+      if (failed && failure instanceof Error) failure.cause ??= new IsolationFailure('PROCESS_FAILED');
+      else { failure = new IsolationFailure('PROCESS_FAILED'); failed = true; }
+    } finally { clearTimeout(timer); }
   }
   if (failed) throw failure;
   return result;

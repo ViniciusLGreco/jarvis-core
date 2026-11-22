@@ -524,3 +524,35 @@ Validações finais executadas em `server/` nesta consolidação de 22/11/2026:
 | `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
 
 Esta correção não demonstra validação operacional. Nenhuma nova tentativa, acesso Docker/PostgreSQL, migração, E2E real, ACL operacional ou limpeza de resíduos foi executado nesta rodada. Os bloqueios públicos E2E permanecem ativos.
+
+### Diagnóstico seguro do runner protegido
+
+A tentativa real posterior, runId `0ee90b8794d34d73a6f75035b8e8dcad`, chegou à ação `vitest` após provisionamento, autenticação e migrações, mas retornou `VITEST_FAILED`. O processo pai terminou com código 1. O diagnóstico somente de leitura confirmou que os artefatos preservavam o manifesto e o build, sem stderr, códigos de saída dos workers, contagens ou erro original recuperáveis. Não foi demonstrada falha de IPC, worker ou teste específico. Os resíduos dessa execução não foram alterados nesta implementação.
+
+O [runner](../server/scripts/e2e/vitest-runner.mjs) passa a produzir um diagnóstico com vocabulário fechado, definido em [diagnostics.mjs](../server/scripts/e2e/diagnostics.mjs). Registra:
+
+- Estágios de autorização, pool, importação/criação/inicialização Vitest, seleção, execução, resultados e encerramento. `firstFailure` preserva a primeira causa classificável observada, com categoria segura, estágio e identificador lógico do worker quando disponível; não reconstrói a ordem de erros recebidos somente no resultado final.
+- Workers numerados localmente, evento de criação confirmado por `spawn`, encerramento confirmado por `exit`, código ou sinal permitido quando fornecido pelo processo e indicação de encerramento esperado. Não usa chaves, identidades criptográficas ou payloads como identificadores de diagnóstico.
+- Bootstrap não iniciado, iniciado, concluído ou falho. A evidência `parent-bootstrap` é a visão do pai: o getter somente de leitura do broker indica que a verificação autenticada de bootstrap foi aceita. Não comprova, isoladamente, recebimento da resposta ou instalação da autorização local no worker. Nenhum envelope, desafio, prazo ou mecanismo de autorização foi alterado.
+- Descoberta confirmada somente quando existem casos observáveis retornados para os dois caminhos exatos. Antes do despacho, execução é `not-executed`; após despacho sem evidência é `unknown`; resultados efetivos são `observed`. Contagens permanecem `null` quando não há resultados conhecidos. Contagens numéricas abrangem somente os resultados observados, podem ser parciais e distinguem aprovações, reprovações, skips e pendências. `unknownResults` conta apenas casos observados sem estado reconhecido; não estima casos ausentes.
+
+A observação dos resultados acontece antes das recusas do contrato de aprovação, permitindo preservar contagens parciais sem transformar módulos ou casos recusados em sucesso. Continuam obrigatórios dois módulos exclusivos, 2 Health e 13 Knowledge aprovados, zero erros, falhas, skips ou pendências. CLI pública, configuração E2E, pool protegido, IPC v2, atestação e critérios de cleanup permanecem preservados.
+
+O adaptador nativo persiste somente `vitest-diagnostic.json` no diretório privado da execução. O schema estrito valida e copia o relatório **antes** de qualquer escrita; campos adicionais são recusados. Há nova verificação da ACL e dos caminhos sem reparse points, criação exclusiva `wx`, modo 0600 e nenhuma alternativa para outro diretório. Como a persistência final do manifesto, esse registro pode ocorrer após cancelamento lógico, exclusivamente no diretório privado já existente e verificado. O runner limita a espera de persistência a cinco segundos. Falha nessa persistência não pode aprovar uma execução; em uma execução já falha, conserva a falha original e acrescenta somente `PROCESS_FAILED` como causa secundária.
+
+Não são retidos mensagens, stacks, nomes arbitrários de testes, caminhos recebidos, stdout/stderr, erros brutos, SQL ou payloads de IPC. Somente categorias fixas, enums, booleanos e números limitados compõem o relatório. Há limites de 32 workers, 128 eventos, 32 módulos examinados e 100 observações por módulo, com indicação de truncamento. O snapshot é selado após o encerramento; eventos tardios não reescrevem a primeira causa. Não houve aumento global de logs, telemetria ou dependências novas.
+
+Limites: categorias genéricas não revelam o texto original; erro anterior ao retorno do Vitest pode manter descoberta e contagens desconhecidas. O relatório não é streaming de resultados nem uma confirmação independente da autorização instalada no worker. Falha de disco/ACL, interrupção do processo ou escrita nativa pendente pode impedir um JSON completo; timeout lógico não garante cancelamento físico de I/O. Cleanup bem-sucedido remove também o diagnóstico com o diretório privado. A instrumentação não recupera evidências descartadas pela tentativa anterior e não valida uma nova execução operacional.
+
+Validações executadas nesta implementação, em `server/`:
+
+| Comando | Resultado |
+| --- | --- |
+| `npm.cmd test -- --config vitest.config.ts test/unit/e2e-diagnostics.spec.ts test/unit/e2e-orchestration.spec.ts -t "safe protected Vitest diagnostics\|protected default Vitest adapter with synthetic runtime\|runs the default adapter over 15 synthetic cases"` | 53 aprovados; 78 fora do filtro |
+| `npm.cmd test -- --config vitest.config.ts` | **656 testes aprovados em 15 arquivos**, sem falhas ou skips; 25 novos sobre a referência de 631 |
+| `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
+| `npm.cmd run build` | Aprovado |
+| `npm.cmd run lint` | Aprovado |
+| `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
+
+As novas regressões usam mocks e fixtures, incluindo rejeição de dados sensíveis sintéticos antes da persistência, primeira causa, estados desconhecidos, falhas de worker/pool e recusa de aprovação incompleta. O cenário preexistente com workers reais controlados também confere o relatório, bootstrap na visão do pai, encerramento e ausência de capacidades sintéticas no JSON. Esses casos continuam sendo simulações sem PostgreSQL, sem E2E operacionais e sem acesso aos resíduos existentes. Nenhuma infraestrutura ou ACL operacional foi alterada nesta rodada.

@@ -131,7 +131,7 @@ export interface BrokerModule {
 }
 export interface WorkerLaunch {
   assert(): void; close(code?: string): void; readonly signal: AbortSignal;
-  bind(child: ChildProcess): { close(): void };
+  bind(child: ChildProcess): { close(): void; readonly handshake: 'started' | 'completed' | 'failed' };
 }
 export interface PrivateWorker {
   readonly context: WorkerContext; readonly authority: object; readonly applicationName: string;
@@ -154,6 +154,7 @@ export interface ReporterModule {
 export interface RunnerModule {
   startProtectedVitest(context: WorkerContext, options?: {
     authority?: unknown; signal?: AbortSignal; timeout?: number;
+    onDiagnostic?: (report: import('../e2e/diagnostics.mjs').VitestDiagnostic) => void | Promise<void>;
     createVitest?: typeof import('vitest/node').createVitest;
     execute?: (input: { context: WorkerContext; pool: import('vitest/node').PoolRunnerInitializer; signal: AbortSignal }) => Promise<Counts>;
   }): Promise<Counts>;

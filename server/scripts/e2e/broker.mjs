@@ -217,7 +217,8 @@ function bindChannel(child, channel, authority, { signal, timeout = 30000, clock
   child.once('exit', close);
   child.on('error', close); signal?.addEventListener('abort', close, { once: true });
   try { active(); sendPrivate(channel, grant, close); } catch { close(); }
-  return Object.freeze({ close });
+  // Read-only parent-side evidence; it neither authorizes work nor changes IPC.
+  return Object.freeze({ close, get handshake() { return bootstrapped ? 'completed' : stopped ? 'failed' : 'started'; } });
 }
 
 /** The initial grant only enrolls the inherited channel. A fresh broker challenge
@@ -417,7 +418,7 @@ export function createWorkerLaunch(authority, input, { signal } = {}) {
         const native = bindChannel(child, channel, authority, { signal: cancellation.signal });
         ensure(channel.connected, 'ATTESTATION_FAILED');
         const disconnected = () => { bindings.delete(binding); close(); };
-        const binding = Object.freeze({ close() {
+        const binding = Object.freeze({ get handshake() { return native.handshake; }, close() {
           channel.removeListener('disconnect', disconnected); bindings.delete(binding); native.close();
         } });
         bindings.add(binding); channel.once('disconnect', disconnected);
