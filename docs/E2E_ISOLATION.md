@@ -497,3 +497,30 @@ O ajuste final substituiu a comparação com `undefined` pela verificação expl
 | `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
 
 Esta rodada não executou infraestrutura Docker, acesso a PostgreSQL, migrações, ACLs operacionais ou E2E reais, nem leu credenciais reais ou instalou dependências. O responsável autorizou a revisão objetiva e o commit condicionado às verificações; os bloqueios públicos E2E permanecem ativos e a próxima execução operacional depende de nova autorização.
+
+### Identidade da rede antes do primeiro início do container
+
+O diagnóstico autorizado posterior identificou a causa de `IDENTITY_MISMATCH` na comparação de rede em `assertResourceIdentity()`, depois da criação e antes de iniciar o container. No modelo Docker observado, o container estava em `created`, com `Running: false`, e o campo `NetworkSettings.Networks[rede].NetworkID` era uma string vazia. A inspeção independente da rede retornava o ID físico esperado; a comparação local exigia esse ID também no campo ainda vazio do container. Essa evidência não atribui a divergência à normalização de secrets pelo Compose.
+
+A correção aceita `NetworkID === ''` somente com estado `created`, `Running === false`, uma única rede configurada sob o nome exato da execução e `HostConfig.NetworkMode` igual a esse nome. A inspeção independente continua exigindo o ID físico, nome e labels esperados. IDs de container e imagem, projeto, serviço, porta, volume, exclusividade dos recursos e os cinco binds somente de leitura continuam obrigatórios. Nomes ou labels isolados não substituem a identidade física.
+
+Um `NetworkID` preenchido precisa corresponder exatamente ao ID físico, inclusive em `created`. Valores ausentes, `null`, `false` e zero são recusados. Nos demais estados, inclusive containers iniciados ou parados após execução, permanece a comparação estrita anterior do ID. Uma rede adicional ou vínculo divergente continua recusado.
+
+As 46 regressões usam somente fixtures e metadados sintéticos. Cobrem estados, IDs vazios/corretos/divergentes, nome e modo da rede, inspeção independente, labels, projeto, imagem, porta, volume, binds e recursos adicionais. O teste de cleanup confirma que `identityFailed: true` continua bloqueando qualquer efeito, mesmo quando os metadados de um container `created` passam na nova comparação. Não foi alterado o fluxo de cleanup, nem liberada a limpeza dos resíduos existentes.
+
+A primeira validação desta correção teve 631 testes aprovados em 14 arquivos, mas o TypeScript recusou duas mutações negativas das fixtures: `Image` e `HostIp` haviam herdado os tipos literais do contrato (`pgvector/pgvector:0.8.7-pg17-bookworm` e `127.0.0.1`). A retomada ampliou somente esses campos da fixture local para `string`, preservando os casos negativos `postgres:latest` e `0.0.0.0`. Os tipos de produção e as verificações TypeScript permanecem intactos.
+
+A validação intermediária seguinte encontrou incompatibilidade ao copiar `HostConfig.PortBindings` para `NetworkSettings.Ports`, ainda tipado com o endereço literal original. A fixture final distingue bindings configurados de mapeamentos runtime: estes podem estar ausentes ou nulos e são construídos explicitamente para os casos de container iniciado, usando somente dados sintéticos da execução. Não há cópia entre as duas estruturas, supressão de erros ou alteração de contratos de produção.
+
+Validações finais executadas em `server/` nesta consolidação de 22/11/2026:
+
+| Comando | Resultado |
+| --- | --- |
+| `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
+| `npm.cmd test -- --config vitest.config.ts test/unit/postgres-isolation.spec.ts -t "created Docker container identity without native infrastructure"` | 46 aprovados; 129 fora do filtro |
+| `npm.cmd test -- --config vitest.config.ts` | **631 testes aprovados em 14 arquivos**, sem falhas ou skips; 46 regressões sobre a referência de 585 |
+| `npm.cmd run build` | Aprovado |
+| `npm.cmd run lint` | Aprovado |
+| `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
+
+Esta correção não demonstra validação operacional. Nenhuma nova tentativa, acesso Docker/PostgreSQL, migração, E2E real, ACL operacional ou limpeza de resíduos foi executado nesta rodada. Os bloqueios públicos E2E permanecem ativos.

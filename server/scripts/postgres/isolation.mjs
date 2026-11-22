@@ -318,8 +318,15 @@ export function assertResourceIdentity(context, snapshot, { running = true } = {
   const volumes = c.Mounts?.filter((m) => m.Type === 'volume');
   ensure(volumes?.length === 1 && volumes[0].Name === e.volume && volumes[0].Destination === '/var/lib/postgresql/data');
   ensure(v?.Name === e.volume && v.Driver === 'local' && Object.keys(v.Options ?? {}).length === 0 && v.Labels?.['com.docker.compose.project'] === e.project && v.Labels?.['com.docker.compose.volume'] === 'provision_data');
-  const networks = Object.values(c.NetworkSettings?.Networks ?? {});
-  ensure(networks.length === 1 && networks[0].NetworkID === e.network.id);
+  const networks = Object.entries(c.NetworkSettings?.Networks ?? {});
+  ensure(networks.length === 1);
+  const [networkName, network] = networks[0];
+  if (c.State.Status === 'created' && c.State.Running === false) {
+    // Before the first start, Docker can leave NetworkID empty. Bind that
+    // configuration to the independently inspected physical network below.
+    ensure(networkName === e.network.name && c.HostConfig?.NetworkMode === e.network.name);
+    ensure(network.NetworkID === '' || network.NetworkID === e.network.id);
+  } else ensure(network.NetworkID === e.network.id);
   ensure(n?.Id === e.network.id && n.Name === e.network.name && n.Labels?.['com.docker.compose.project'] === e.project && n.Labels?.['com.docker.compose.network'] === 'default');
   ensure(Object.keys(n.Containers ?? {}).every((id) => id === e.containerId));
   ensure(Array.isArray(volumeUsers) && volumeUsers.length === 1 && volumeUsers[0] === e.containerId);

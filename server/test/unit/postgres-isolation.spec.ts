@@ -11,7 +11,7 @@ import { createNativeEffects, newRun, childEnvironment, commandPlan, resourcePla
   createPrivateFiles, reservePort, assertResourceIdentity, assertCluster, assertVerificationRows,
   assertNoSecretOutput, validateCompose, stripPsqlMetaCommands, SESSION_SQL, assertRemainingResourceIdentity, createManifestJournal,
   preflightPowerShell, IsolationFailure } from '../../scripts/postgres/isolation.mjs';
-import type { Command, NativeResult, RunModule } from '../../scripts/postgres/isolation.mjs';
+import type { CleanupEffects, CleanupModule, Command, NativeResult, RunModule } from '../../scripts/postgres/isolation.mjs';
 import { manifestSchema, resourceIdentitySchema, workerContextSchema } from '../../scripts/postgres/contract.mjs';
 
 const forbidden = vi.hoisted(() => ({ spawn: vi.fn(() => { throw new Error('REAL_PROCESS_FORBIDDEN'); }), clients: vi.fn() }));
@@ -292,6 +292,118 @@ function fixture() {
   };
   return { run, resource, root, credentials, snapshot, model };
 }
+
+function createdContainerFixture() {
+  const f = fixture(), c = f.snapshot.container;
+  // Projected Docker metadata accepts arbitrary strings; negative cases must
+  // reach the runtime validator without widening the production contracts.
+  const config: { Image: string; Labels: typeof c.Config.Labels } = { ...c.Config };
+  const portBindings: { '5432/tcp': { HostIp: string; HostPort: string }[] } = c.HostConfig.PortBindings;
+  // Runtime mappings may be absent or null; keep them separate from configured
+  // bindings and populate running fixtures explicitly from synthetic run data.
+  const runtimePorts: Record<string, { HostIp: string; HostPort: string }[] | null> = {};
+  return { ...f, snapshot: { ...f.snapshot,
+    container: { ...c, Config: config, State: { Running: false, Status: 'created' },
+      HostConfig: { ...c.HostConfig, PortBindings: portBindings, NetworkMode: f.resource.network.name },
+      NetworkSettings: { Ports: runtimePorts,
+        Networks: { [f.resource.network.name]: { NetworkID: '' } } },
+    },
+    network: { ...f.snapshot.network, Containers: {} as Record<string, object> },
+  } };
+}
+
+describe('created Docker container identity without native infrastructure', () => {
+  afterEach(() => { expect(forbidden.spawn).not.toHaveBeenCalled(); });
+
+  it.each(['empty', 'matching'])('accepts created with %s NetworkID and independent physical identity', kind => {
+    const f = createdContainerFixture();
+    if (kind === 'matching') f.snapshot.container.NetworkSettings.Networks[f.resource.network.name]!.NetworkID = f.resource.network.id;
+    expect(assertResourceIdentity(f.resource, f.snapshot, { running: false })).toBe(true);
+  });
+
+  it.each<{ label: string; mutate: (f: ReturnType<typeof createdContainerFixture>) => void }>([
+    { label: 'a different populated NetworkID', mutate: f => { f.snapshot.container.NetworkSettings.Networks[f.resource.network.name]!.NetworkID = 'd'.repeat(64); } },
+    { label: 'another configured network', mutate: f => { f.snapshot.container.NetworkSettings.Networks = { unexpected: { NetworkID: '' } }; } },
+    { label: 'another network mode', mutate: f => { f.snapshot.container.HostConfig.NetworkMode = 'unexpected'; } },
+    { label: 'another inspected physical network ID', mutate: f => { f.snapshot.network.Id = 'd'.repeat(64); } },
+    { label: 'another inspected network name', mutate: f => { f.snapshot.network.Name = 'unexpected'; } },
+    { label: 'another inspected network project', mutate: f => { f.snapshot.network.Labels['com.docker.compose.project'] = 'jarvis-core'; } },
+    { label: 'another inspected network label', mutate: f => { f.snapshot.network.Labels['com.docker.compose.network'] = 'unexpected'; } },
+    { label: 'another container project', mutate: f => { f.snapshot.container.Config.Labels['com.docker.compose.project'] = 'jarvis-core'; } },
+    { label: 'another service label', mutate: f => { f.snapshot.container.Config.Labels['com.docker.compose.service'] = 'unexpected'; } },
+    { label: 'another physical container ID', mutate: f => { f.snapshot.container.Id = 'd'.repeat(64); } },
+    { label: 'another image reference', mutate: f => { f.snapshot.container.Config.Image = 'postgres:latest'; } },
+    { label: 'another physical image ID', mutate: f => { f.snapshot.container.Image = `sha256:${'d'.repeat(64)}`; } },
+    { label: 'the principal port', mutate: f => { f.snapshot.container.HostConfig.PortBindings['5432/tcp'][0]!.HostPort = '5432'; } },
+    { label: 'a public interface', mutate: f => { f.snapshot.container.HostConfig.PortBindings['5432/tcp'][0]!.HostIp = '0.0.0.0'; } },
+    { label: 'another mounted volume', mutate: f => { Object.assign(f.snapshot.container.Mounts.find(m => m.Type === 'volume')!, { Name: 'jarvis-core_postgres_data' }); } },
+    { label: 'another inspected volume', mutate: f => { f.snapshot.volume.Name = 'jarvis-core_postgres_data'; } },
+    { label: 'another volume project', mutate: f => { f.snapshot.volume.Labels['com.docker.compose.project'] = 'jarvis-core'; } },
+    { label: 'another bind source', mutate: f => { Object.assign(f.snapshot.container.Mounts.find(m => m.Type === 'bind')!, { Source: join(f.root, 'unexpected') }); } },
+    { label: 'a writable bind', mutate: f => { Object.assign(f.snapshot.container.Mounts.find(m => m.Type === 'bind')!, { RW: true }); } },
+    { label: 'a missing mount', mutate: f => { f.snapshot.container.Mounts.pop(); } },
+    { label: 'an additional network', mutate: f => { f.snapshot.container.NetworkSettings.Networks.unexpected = { NetworkID: 'd'.repeat(64) }; } },
+    { label: 'another network endpoint', mutate: f => { f.snapshot.network.Containers['d'.repeat(64)] = {}; } },
+    { label: 'another volume user', mutate: f => { f.snapshot.volumeUsers.push('d'.repeat(64)); } },
+    { label: 'another project container', mutate: f => { f.snapshot.projectContainers.push('d'.repeat(64)); } },
+  ])('rejects created with empty NetworkID and $label', ({ mutate }) => {
+    const f = createdContainerFixture(); mutate(f);
+    expect(() => assertResourceIdentity(f.resource, f.snapshot, { running: false })).toThrow('IDENTITY_MISMATCH');
+  });
+
+  it.each([undefined, null, false, 0])('rejects a non-string empty NetworkID: %s', value => {
+    const f = createdContainerFixture();
+    Object.assign(f.snapshot.container.NetworkSettings.Networks[f.resource.network.name]!, { NetworkID: value });
+    expect(() => assertResourceIdentity(f.resource, f.snapshot, { running: false })).toThrow('IDENTITY_MISMATCH');
+  });
+
+  it.each(['another network name', 'another network mode'])('rejects created with matching NetworkID but %s', kind => {
+    const f = createdContainerFixture(), networks = f.snapshot.container.NetworkSettings.Networks;
+    networks[f.resource.network.name]!.NetworkID = f.resource.network.id;
+    if (kind === 'another network name') { networks.unexpected = networks[f.resource.network.name]!; delete networks[f.resource.network.name]; }
+    else f.snapshot.container.HostConfig.NetworkMode = 'unexpected';
+    expect(() => assertResourceIdentity(f.resource, f.snapshot, { running: false })).toThrow('IDENTITY_MISMATCH');
+  });
+
+  it.each(['empty', 'different', 'matching'])('keeps running container validation strict for %s NetworkID', kind => {
+    const f = createdContainerFixture();
+    f.snapshot.container.State = { Running: true, Status: 'running' };
+    f.snapshot.container.NetworkSettings.Ports = { '5432/tcp': [{ HostIp: f.run.host, HostPort: String(f.run.port) }] };
+    f.snapshot.container.NetworkSettings.Networks[f.resource.network.name]!.NetworkID = kind === 'empty' ? '' : kind === 'matching' ? f.resource.network.id : 'd'.repeat(64);
+    if (kind === 'matching') expect(assertResourceIdentity(f.resource, f.snapshot)).toBe(true);
+    else expect(() => assertResourceIdentity(f.resource, f.snapshot)).toThrow('IDENTITY_MISMATCH');
+  });
+
+  it.each(['exited', 'dead', 'removing', 'restarting', 'paused', 'running', ''])('rejects empty NetworkID in state %s', status => {
+    const f = createdContainerFixture(); f.snapshot.container.State.Status = status;
+    expect(() => assertResourceIdentity(f.resource, f.snapshot, { running: false })).toThrow('IDENTITY_MISMATCH');
+  });
+  it('rejects empty NetworkID when created is reported as running', () => {
+    const f = createdContainerFixture(); f.snapshot.container.State.Running = true;
+    f.snapshot.container.NetworkSettings.Ports = { '5432/tcp': [{ HostIp: f.run.host, HostPort: String(f.run.port) }] };
+    expect(() => assertResourceIdentity(f.resource, f.snapshot)).toThrow('IDENTITY_MISMATCH');
+  });
+  it('preserves strict physical network identity for a stopped container', () => {
+    const f = createdContainerFixture(); f.snapshot.container.State.Status = 'exited';
+    f.snapshot.container.NetworkSettings.Networks[f.resource.network.name]!.NetworkID = f.resource.network.id;
+    expect(assertResourceIdentity(f.resource, f.snapshot, { running: false })).toBe(true);
+  });
+  it('rejects created when the caller requires a running container', () => {
+    const f = createdContainerFixture();
+    expect(() => assertResourceIdentity(f.resource, f.snapshot)).toThrow('IDENTITY_MISMATCH');
+  });
+  it('keeps cleanup blocked by identityFailed even after created metadata validates', async () => {
+    const f = createdContainerFixture();
+    expect(assertResourceIdentity(f.resource, f.snapshot, { running: false })).toBe(true);
+    const cleanup = await import(new URL('../../scripts/e2e/cleanup.mjs', import.meta.url).href) as CleanupModule;
+    const effects: CleanupEffects = { verifyAll: vi.fn(), verifyPaths: vi.fn(), stop: vi.fn(), verifyRemaining: vi.fn(), remove: vi.fn(), persist: vi.fn() };
+    const manifest = manifestSchema.parse({ ...f.run, phase: 'succeeded', cleanupAuthorized: true, identityFailed: true, outcome: 'passed',
+      resources: { containerId: f.resource.containerId, networkId: f.resource.network.id, volume: f.resource.volume, uncertain: false },
+      remaining: ['container', 'volume', 'network', 'artifacts', 'lock', 'directory'], error: null });
+    await expect(cleanup.cleanupResources(manifest, f.resource, effects)).rejects.toThrow('CLEANUP_FAILED');
+    for (const action of Object.values(effects)) expect(action).not.toHaveBeenCalled();
+  });
+});
 
 // Relevant fields observed in Compose 5.6.1 config --format json; paths and IDs
 // remain synthetic, and this fixture never invokes Compose or reads secrets.
