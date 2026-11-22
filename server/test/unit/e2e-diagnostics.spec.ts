@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { vi } from 'vitest';
 import type { createVitest } from 'vitest/node';
-import type { RunnerModule } from '../../scripts/postgres/isolation.mjs';
+import type { BrokerModule, RunnerModule } from '../../scripts/postgres/isolation.mjs';
 import { newRun, IsolationFailure } from '../../scripts/postgres/isolation.mjs';
 import { workerContextSchema } from '../../scripts/postgres/contract.mjs';
 import { createVitestDiagnostic, persistVitestDiagnostic } from '../../scripts/e2e/diagnostics.mjs';
@@ -16,7 +16,7 @@ vi.mock('../../scripts/e2e/broker.mjs', () => ({ createWorkerLaunch: mocks.launc
 const runner = await import(new URL('../../scripts/e2e/vitest-runner.mjs', import.meta.url).href) as RunnerModule;
 const secret = 'synthetic-password-token-hmac-nonce-personal-sql-authorization';
 
-interface TestWorker { start(): Promise<void>; stop(): Promise<void>; }
+interface TestWorker { start(): Promise<void>; stop(): Promise<void>; send(message: unknown): void; }
 interface TestPool { createPoolWorker(): TestWorker; }
 function fixture() {
   const run = newRun(55433);
@@ -36,8 +36,12 @@ function fixture() {
   const onDiagnostic = vi.fn((report: VitestDiagnostic) => persistVitestDiagnostic(report, run, { io, verifyDirectory }));
   const controller = new AbortController();
   const binding = { handshake: 'started', close() { if (binding.handshake !== 'completed') binding.handshake = 'failed'; } };
-  const launch = { signal: controller.signal, assert: vi.fn(), bind: vi.fn(() => binding), close: vi.fn(() => controller.abort()) };
-  mocks.launch.mockReturnValue(launch);
+  let failure: string | undefined, onRevoke: ((origin: string, child?: object) => void) | undefined;
+  const launch = { signal: controller.signal, assert: vi.fn(() => { if (failure) throw new IsolationFailure(failure); }), bind: vi.fn(() => binding),
+    close: vi.fn((code = 'ATTESTATION_FAILED', origin = 'unknown', child?: object) => {
+      if (failure) return; failure = code; onRevoke?.(origin, child); controller.abort();
+    }) };
+  mocks.launch.mockImplementation((_authority, _context, options: { onRevoke?: typeof onRevoke }) => { onRevoke = options.onRevoke; return launch; });
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), connected: true,
     exitCode: null as number | null, signalCode: null as string | null, stdio: { 4: { destroy: vi.fn() } },
     send: vi.fn(), kill: vi.fn(() => { queueMicrotask(() => { child.exitCode = 0; child.signalCode = 'SIGTERM'; child.emit('exit', 0, 'SIGTERM'); }); return true; }) });
@@ -55,7 +59,7 @@ describe('safe protected Vitest diagnostics using mocks only', () => {
     const f = fixture(); f.factory.mockRejectedValue(new TypeError(secret));
     await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
     const r = f.report();
-    expect(r.firstFailure).toEqual({ stage: 'vitest-create', category: 'type-error', worker: null });
+    expect(r.firstFailure).toMatchObject({ stage: 'vitest-create', category: 'type-error', worker: null });
     expect(r.workers).toEqual([]); expect(r.files.health).toMatchObject({ execution: 'not-executed', counts: null, discovery: 'unknown' });
     expect(JSON.stringify(r)).not.toContain(secret); expect(mocks.fork).not.toHaveBeenCalled();
     expect(f.io.writeFile).toHaveBeenCalledWith(join(f.run.privateDirectory, 'vitest-diagnostic.json'), expect.any(String), { flag: 'wx', mode: 0o600 });
@@ -68,7 +72,7 @@ describe('safe protected Vitest diagnostics using mocks only', () => {
       options.pool.createPoolWorker(); return f.runtime;
     });
     await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
-    expect(f.report().firstFailure).toMatchObject({ stage: 'pool-init', category: 'runtime-error' });
+    expect(f.report().firstFailure).toMatchObject({ stage: 'pool-init', category: 'unknown' });
     expect(f.report().workers).toEqual([]);
   });
   it('records a created worker whose handshake never completes', async () => {
@@ -77,13 +81,13 @@ describe('safe protected Vitest diagnostics using mocks only', () => {
     await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
     expect(f.report().workers[0]).toMatchObject({ id: 1, created: true, handshake: 'failed', exit: { code: 0, signal: 'SIGTERM', expected: true } });
     expect(f.report().events.map(e => e.event)).toEqual(expect.arrayContaining(['created', 'handshake-started', 'handshake-failed', 'exited']));
-    expect(f.report().firstFailure?.category).toBe('runtime-error');
+    expect(f.report().firstFailure?.category).toBe('unknown');
   });
   it('records a classified bind/handshake failure and preserves its first cause', async () => {
     const f = fixture(); f.launch.bind.mockImplementation(() => { throw new IsolationFailure('ATTESTATION_FAILED'); });
     f.runtime.runTestSpecifications.mockImplementation(async () => { await f.pool().createPoolWorker().start(); return f.result; });
     await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('ATTESTATION_FAILED');
-    expect(f.report().firstFailure).toEqual({ stage: 'pool-start', category: 'ATTESTATION_FAILED', worker: 1 });
+    expect(f.report().firstFailure).toMatchObject({ stage: 'pool-start', category: 'ATTESTATION_FAILED', worker: 1 });
     expect(f.report().workers[0]?.handshake).toBe('failed');
   });
   it('records parent-confirmed bootstrap without logging private payloads', async () => {
@@ -106,7 +110,7 @@ describe('safe protected Vitest diagnostics using mocks only', () => {
       f.child.emit('exit', 23, null); throw new Error(secret);
     });
     await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
-    expect(f.report().firstFailure).toEqual({ stage: 'execute', category: 'worker-exit', worker: 1 });
+    expect(f.report().firstFailure).toMatchObject({ stage: 'execute', category: 'worker-exit', worker: 1 });
     expect(f.report().workers[0]?.exit).toEqual({ code: 23, signal: null, expected: false });
   });
   it('records failure before test discovery and keeps unknown counts null', async () => {
@@ -165,7 +169,7 @@ describe('safe protected Vitest diagnostics using mocks only', () => {
   it('does not persist arbitrary error messages, names, codes, causes or stacks', async () => {
     const f = fixture(); f.runtime.init.mockRejectedValue(Object.assign(new Error(secret), { name: secret, code: secret, cause: { sql: secret }, stack: secret }));
     await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
-    expect(f.report().firstFailure?.category).toBe('runtime-error'); expect(JSON.stringify(f.report())).not.toContain(secret);
+    expect(f.report().firstFailure?.category).toBe('unknown'); expect(JSON.stringify(f.report())).not.toContain(secret);
   });
   it('does not mask the original failure when diagnostic persistence fails', async () => {
     const f = fixture(); f.runtime.init.mockRejectedValue(new Error(secret)); f.io.writeFile.mockRejectedValue(new Error(secret));
@@ -192,4 +196,95 @@ describe('safe protected Vitest diagnostics using mocks only', () => {
     const report = d.seal(); expect(report.workers).toHaveLength(32); expect(report.events.length).toBeLessThanOrEqual(128);
     expect(report.truncated).toBe(true); expect(report.workers[0]?.exit?.signal).toBeNull(); expect(JSON.stringify(report)).not.toContain(secret);
   });
+  it.each([
+    ['callback', 'rpc-send-failed', 'rpc-send-callback'],
+    ['exception', 'rpc-send-exception', 'rpc-send-exception'],
+    ['process-error', 'child-process-error', 'child-error'],
+    ['disconnected', 'unknown', 'rpc-not-connected'],
+  ])('keeps the original %s source before revocation and expected SIGTERM', async (kind, category, origin) => {
+    const f = fixture();
+    f.runtime.runTestSpecifications.mockImplementation(async () => {
+      const worker = f.pool().createPoolWorker(); await worker.start();
+      if (kind === 'callback') f.child.send.mockImplementation((_message: unknown, callback: (error: Error) => void) => callback(new Error(secret)));
+      if (kind === 'exception') f.child.send.mockImplementation(() => { throw new Error(secret); });
+      if (kind === 'process-error') f.child.emit('error', new Error(secret));
+      else { if (kind === 'disconnected') f.child.connected = false; worker.send({ payload: secret, authorization: secret }); }
+      return f.result;
+    });
+    await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('ATTESTATION_FAILED');
+    const r = f.report();
+    expect(r.firstFailure).toMatchObject({ category, worker: 1, stage: 'execute' });
+    const first = r.events.find(e => e.sequence === r.firstFailure!.sequence)!;
+    expect(first).toMatchObject({ event: 'failure', origin, category });
+    const revoked = r.events.find(e => e.event === 'revoked')!;
+    const stopped = r.events.find(e => e.event === 'stopping')!;
+    const exit = r.events.find(e => e.event === 'exited')!;
+    expect(first.sequence).toBeLessThan(revoked.sequence);
+    expect(first.sequence).toBeLessThan(stopped.sequence); expect(stopped.sequence).toBeLessThan(exit.sequence);
+    expect(r.workers[0]?.exit?.expected).toBe(true); expect(JSON.stringify(r)).not.toContain(secret);
+    expect(r.events.every((e, i) => i === 0 || e.sequence > r.events[i - 1]!.sequence)).toBe(true);
+  });
+  it.each(['unknown', 'private-channel-disconnect', 'bind-rejected', 'broker-closed'])('does not turn %s revocation into an original attestation error', async origin => {
+    const f = fixture();
+    f.runtime.runTestSpecifications.mockImplementation(async () => {
+      await f.pool().createPoolWorker().start(); f.launch.close(undefined, origin, f.child); return f.result;
+    });
+    await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('ATTESTATION_FAILED');
+    const r = f.report(); expect(r.firstFailure?.category).toBe('unknown');
+    expect(r.events).toEqual(expect.arrayContaining([expect.objectContaining({ event: 'revoked', origin, category: 'security-revocation' })]));
+    expect(r.events.some(e => e.category === 'ATTESTATION_FAILED')).toBe(false);
+  });
+  it('does not report an expected shutdown and SIGTERM as an original failure', async () => {
+    const f = fixture();
+    f.runtime.runTestSpecifications.mockImplementation(async () => { await f.pool().createPoolWorker().start(); return f.result; });
+    expect((await runner.startProtectedVitest(f.context, f.options)).passed).toBe(15);
+    const r = f.report(); expect(r.firstFailure).toBeNull();
+    expect(r.events.find(e => e.event === 'stopping')!.sequence).toBeLessThan(r.events.find(e => e.event === 'exited')!.sequence);
+    expect(r.events).toEqual(expect.arrayContaining([expect.objectContaining({ event: 'revoked', origin: 'expected-stop' })]));
+  });
+  it('preserves proof of an actual attestation failure before revocation', () => {
+    const d = createVitestDiagnostic(); const id = d.worker();
+    d.failure(new IsolationFailure('ATTESTATION_FAILED'), 'pool-start', id);
+    const original = d.snapshot().firstFailure;
+    d.revocation('attestation-check-failed', id); d.stopping(id); d.exit(id, null, 'SIGTERM', true);
+    expect(d.seal().firstFailure).toEqual(original); expect(original?.category).toBe('ATTESTATION_FAILED');
+  });
+  it('keeps unknown input unknown and refuses unsafe or unordered diagnostic events', async () => {
+    const f = fixture(), d = createVitestDiagnostic();
+    d.revocation(secret); d.failure(Object.assign(new Error(secret), { code: 'ATTESTATION_FAILED', stack: secret }));
+    const r = d.seal(); expect(r.firstFailure?.category).toBe('unknown'); expect(JSON.stringify(r)).not.toContain(secret);
+    const unsafe = structuredClone(r); unsafe.events[0]!.origin = secret;
+    await expect(persistVitestDiagnostic(unsafe, f.run, { io: f.io, verifyDirectory: f.verifyDirectory })).rejects.toThrow();
+    const unordered = structuredClone(r); unordered.events[1]!.sequence = unordered.events[0]!.sequence;
+    await expect(persistVitestDiagnostic(unordered, f.run, { io: f.io, verifyDirectory: f.verifyDirectory })).rejects.toThrow();
+    expect(f.io.writeFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('revocation observation with the actual broker and synthetic adapters', () => {
+  it.each(['explicit', 'cancel', 'expired', 'broker-closed', 'throwing-observer', 'rejecting-observer'])(
+    'retains the existing revocation policy for %s', async mode => {
+      const actual = await vi.importActual<BrokerModule>('../../scripts/e2e/broker.mjs');
+      const f = fixture(); let wall = 10000;
+      const server = Object.assign(new EventEmitter(), { listening: true, listen: (_options: unknown, done: () => void) => done(),
+        address: () => ({ address: '127.0.0.1', port: 55434 }), close: (done: () => void) => { server.listening = false; done(); }, closeAllConnections() {} });
+      const service = await actual.startBroker({ context: f.context, capability: 'S'.repeat(64), admin: { query: vi.fn() },
+        verifyIdentity: vi.fn(), verifyPaths: vi.fn(), now: () => wall, deadline: 60000 }, { serverFactory: () => server });
+      const abort = new AbortController(), observed = vi.fn(() => {
+        if (mode === 'throwing-observer') throw new Error(secret);
+        if (mode === 'rejecting-observer') return Promise.reject(new Error(secret));
+      });
+      try {
+        const launch = actual.createWorkerLaunch(service.authority, f.context, { signal: abort.signal, onRevoke: observed });
+        if (mode === 'cancel') abort.abort();
+        else if (mode === 'expired') { wall = 70000; expect(() => launch.assert()).toThrow('ATTESTATION_FAILED'); }
+        else if (mode === 'broker-closed') await service.close();
+        else launch.close();
+        expect(launch.signal.aborted).toBe(true);
+        expect(() => launch.assert()).toThrow(mode === 'cancel' ? 'CANCELLED' : 'ATTESTATION_FAILED');
+        expect(observed).toHaveBeenCalledOnce();
+        expect(observed).toHaveBeenCalledWith(mode === 'cancel' ? 'signal-cancelled' : mode === 'expired' ? 'authority-not-live' : mode === 'broker-closed' ? 'broker-closed' : 'unknown', undefined);
+        launch.close('TIMEOUT', 'timeout'); expect(observed).toHaveBeenCalledOnce();
+      } finally { await service.close(); }
+    });
 });

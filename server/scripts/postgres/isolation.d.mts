@@ -117,7 +117,7 @@ export interface BootstrapLease {
   assertDataSource(source: unknown): void;
 }
 export interface BrokerModule {
-  createWorkerLaunch(authority: unknown, context: WorkerContext, options?: { signal?: AbortSignal }): WorkerLaunch;
+  createWorkerLaunch(authority: unknown, context: WorkerContext, options?: { signal?: AbortSignal; onRevoke?: (origin: string, child?: ChildProcess) => void }): WorkerLaunch;
   initializePrivateWorker(options?: { signal?: AbortSignal; timeout?: number }): Promise<PrivateWorker>;
   getPrivateWorker(): PrivateWorker;
   issueBootstrapLease(authority: unknown, context: WorkerContext, applicationName: string, signal?: AbortSignal): Promise<BootstrapLease>;
@@ -130,7 +130,7 @@ export interface BrokerModule {
   createAttestedPool(pool: { connect(): Promise<PoolClient>; on?(event: 'error', listener: () => void): unknown; end?(callback: (error?: Error) => void): void }, attest: (row: Record<string, unknown>) => Promise<void>, options?: { signal?: AbortSignal }): GuardedPool;
 }
 export interface WorkerLaunch {
-  assert(): void; close(code?: string): void; readonly signal: AbortSignal;
+  assert(): void; close(code?: string, origin?: string, child?: ChildProcess): void; readonly signal: AbortSignal;
   bind(child: ChildProcess): { close(): void; readonly handshake: 'started' | 'completed' | 'failed' };
 }
 export interface PrivateWorker {

@@ -4,43 +4,62 @@ import { join } from 'node:path';
 import { runIdentifiersSchema } from '../postgres/contract.mjs';
 
 const stages = ['authorization', 'pool-init', 'pool-start', 'vitest-import', 'vitest-create', 'vitest-init', 'selection', 'execute', 'results', 'close', 'complete'];
-const categories = ['runtime-error', 'type-error', 'syntax-error', 'range-error', 'validation-failed', 'worker-process', 'worker-exit', 'module-error', 'test-failed', 'result-incomplete', 'diagnostic-write-failed', 'ATTESTATION_FAILED', 'TIMEOUT', 'CANCELLED', 'PROCESS_FAILED', 'VITEST_FAILED', 'INTEGRATION_PENDING'];
+const categories = ['unknown', 'rpc-send-failed', 'rpc-send-exception', 'child-process-error', 'authority-not-live', 'security-revocation', 'runtime-error', 'type-error', 'syntax-error', 'range-error', 'validation-failed', 'worker-process', 'worker-exit', 'module-error', 'test-failed', 'result-incomplete', 'diagnostic-write-failed', 'ATTESTATION_FAILED', 'TIMEOUT', 'CANCELLED', 'PROCESS_FAILED', 'VITEST_FAILED', 'INTEGRATION_PENDING'];
+const origins = ['unknown', 'rpc-send-callback', 'rpc-send-exception', 'rpc-not-connected', 'child-error', 'worker-exit', 'authority-not-live', 'signal-cancelled', 'private-channel-disconnect', 'bind-rejected', 'attestation-check-failed', 'broker-closed', 'execution-failed', 'timeout', 'expected-stop'];
 const signals = ['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGABRT', 'SIGSEGV', 'SIGILL', 'SIGBUS', 'SIGHUP', 'SIGBREAK'];
 const count = z.number().int().min(0).max(100);
 const file = z.strictObject({ discovery: z.enum(['unknown', 'confirmed']), execution: z.enum(['not-executed', 'unknown', 'observed']),
   counts: z.strictObject({ passed: count, failed: count, skipped: count, pending: count }).nullable(), unknownResults: count.nullable() });
 const workerId = z.number().int().min(1).max(32);
+const sequence = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const vitestDiagnosticSchema = z.strictObject({
-  version: z.literal(1), stage: z.enum(stages), handshakeEvidence: z.literal('parent-bootstrap'),
-  firstFailure: z.strictObject({ stage: z.enum(stages), category: z.enum(categories), worker: workerId.nullable() }).nullable(),
+  version: z.literal(2), stage: z.enum(stages), handshakeEvidence: z.literal('parent-bootstrap'),
+  firstFailure: z.strictObject({ sequence, stage: z.enum(stages), category: z.enum(categories), worker: workerId.nullable() }).nullable(),
   files: z.strictObject({ health: file, knowledge: file }),
   workers: z.array(z.strictObject({ id: workerId, created: z.boolean(), handshake: z.enum(['not-started', 'started', 'completed', 'failed']),
     exit: z.strictObject({ code: z.number().int().min(-2147483648).max(4294967295).nullable(), signal: z.enum(signals).nullable(), expected: z.boolean() }).nullable() })).max(32),
-  events: z.array(z.strictObject({ worker: workerId, event: z.enum(['created', 'handshake-started', 'handshake-completed', 'handshake-failed', 'exited']) })).max(128),
+  events: z.array(z.strictObject({ sequence, worker: workerId.nullable(), event: z.enum(['created', 'handshake-started', 'handshake-completed', 'handshake-failed', 'exited', 'failure', 'revoked', 'stopping']), category: z.enum(categories).nullable(), origin: z.enum(origins).nullable() })).max(128),
   truncated: z.boolean(),
+}).superRefine((data, ctx) => {
+  if (data.events.some((event, i) => i > 0 && event.sequence <= data.events[i - 1].sequence)) ctx.addIssue({ code: 'custom', message: 'Invalid local event order' });
 });
 
 export function createVitestDiagnostic() {
   const empty = () => ({ discovery: 'unknown', execution: 'not-executed', counts: null, unknownResults: null });
-  const data = { version: 1, stage: 'authorization', handshakeEvidence: 'parent-bootstrap', firstFailure: null,
+  const data = { version: 2, stage: 'authorization', handshakeEvidence: 'parent-bootstrap', firstFailure: null,
     files: { health: empty(), knowledge: empty() }, workers: [], events: [], truncated: false };
-  let sealed = false;
-  const failure = (error, stage = data.stage, worker = null) => {
-    if (sealed || data.firstFailure) return;
-    const code = error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
-    const category = categories.includes(code) ? code : error instanceof TypeError ? 'type-error' :
-      error instanceof SyntaxError ? 'syntax-error' : error instanceof RangeError ? 'range-error' : error instanceof z.ZodError ? 'validation-failed' : 'runtime-error';
-    data.firstFailure = { stage: stages.includes(stage) ? stage : data.stage, category, worker };
-  };
-  const category = (value, stage, worker) => failure(Object.assign(new Error(), { code: value }), stage, worker);
-  const event = (worker, value) => {
-    if (sealed || !worker) return;
-    if (data.events.length < 128) data.events.push({ worker: worker.id, event: value });
+  let sealed = false, ordinal = 0, revoked = false;
+  const event = (worker, value, category = null, origin = null) => {
+    if (sealed) return null;
+    const sequence = ++ordinal;
+    if (data.events.length < 128) data.events.push({ sequence, worker: worker?.id ?? null, event: value, category, origin });
     else data.truncated = true;
+    return sequence;
+  };
+  const failure = (error, stage = data.stage, worker = null, origin = 'unknown') => {
+    if (sealed) return;
+    const code = error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+    const category = revoked && code === 'ATTESTATION_FAILED' ? 'security-revocation' : categories.includes(code) ? code : error instanceof TypeError ? 'type-error' :
+      error instanceof SyntaxError ? 'syntax-error' : error instanceof RangeError ? 'range-error' : error instanceof z.ZodError ? 'validation-failed' : 'unknown';
+    const sequence = event(worker === null ? null : { id: worker }, 'failure', category, origins.includes(origin) ? origin : 'unknown');
+    data.firstFailure ??= { sequence, stage: stages.includes(stage) ? stage : data.stage, category, worker };
+  };
+  const category = (value, stage, worker, origin) => failure(Object.assign(new Error(), { code: value }), stage, worker, origin);
+  const revocation = (origin, worker = null) => {
+    if (sealed) return;
+    const accepted = origins.includes(origin) ? origin : 'unknown';
+    if (accepted !== 'expected-stop' && !data.firstFailure) {
+      const cause = { 'rpc-send-callback': 'rpc-send-failed', 'rpc-send-exception': 'rpc-send-exception', 'child-error': 'child-process-error',
+        'attestation-check-failed': 'ATTESTATION_FAILED', 'authority-not-live': 'authority-not-live', timeout: 'TIMEOUT', 'signal-cancelled': 'CANCELLED' }[accepted] ?? 'unknown';
+      category(cause, data.stage, worker, accepted);
+    }
+    event(worker === null ? null : { id: worker }, 'revoked', 'security-revocation', accepted);
+    revoked = true;
   };
   return {
     stage(value) { if (!sealed && stages.includes(value)) data.stage = value; },
-    failure, category,
+    failure, category, revocation,
+    stopping(id) { const w = data.workers.find(w => w.id === id); if (!sealed && w) event(w, 'stopping', null, 'expected-stop'); },
     dispatch() { if (!sealed) for (const f of Object.values(data.files)) f.execution = 'unknown'; },
     worker() {
       if (sealed || data.workers.length === 32) { if (!sealed) data.truncated = true; return null; }
@@ -59,7 +78,7 @@ export function createVitestDiagnostic() {
       w.exit = { code: Number.isInteger(code) && code >= -2147483648 && code <= 4294967295 ? code : null,
         signal: signals.includes(signal) ? signal : null, expected: expected === true };
       event(w, 'exited');
-      if (!expected) category('worker-exit', 'execute', id);
+      if (!expected) category('worker-exit', 'execute', id, 'worker-exit');
     },
     modules(modules, paths) {
       if (sealed || !Array.isArray(modules)) return;

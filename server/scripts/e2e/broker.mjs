@@ -388,7 +388,7 @@ function privatePipe(stream) {
 }
 
 /** An explicit parent-only launch scope; context/runId alone cannot create it. */
-export function createWorkerLaunch(authority, input, { signal } = {}) {
+export function createWorkerLaunch(authority, input, { signal, onRevoke } = {}) {
   const context = frozen(workerContextSchema.parse(input)), parent = authorities.get(authority);
   ensure(parent && !parent.launched && parent.live() && !signal?.aborted &&
     contextDigest(context) === contextDigest(parent.context), 'ATTESTATION_FAILED');
@@ -397,18 +397,23 @@ export function createWorkerLaunch(authority, input, { signal } = {}) {
   const bindings = new Set(), cancellation = new AbortController();
   const assert = () => {
     if (failure) throw failure;
-    if (signal?.aborted) close('CANCELLED');
+    if (signal?.aborted) close('CANCELLED', 'signal-cancelled');
     try { ensure(!stopped && parent.live(), 'ATTESTATION_FAILED'); }
-    catch { close(); }
+    catch { close(undefined, 'authority-not-live'); }
     if (failure) throw failure;
   };
-  const cancelled = () => close('CANCELLED');
-  const close = (code = 'ATTESTATION_FAILED') => {
+  const cancelled = () => close('CANCELLED', 'signal-cancelled');
+  const close = (code = 'ATTESTATION_FAILED', origin = 'unknown', child) => {
     if (stopped) return;
-    failure = new IsolationFailure(code); stopped = true; cancellation.abort(); signal?.removeEventListener('abort', cancelled);
-    for (const binding of bindings) binding.close(); bindings.clear(); parent.channels.delete(close);
+    failure = new IsolationFailure(code); stopped = true;
+    // Diagnostic notification only: no return value participates in authority.
+    try { void Promise.resolve(onRevoke?.(origin, child)).catch(() => {}); }
+    catch { /* Observation cannot prevent revocation. */ }
+    cancellation.abort(); signal?.removeEventListener('abort', cancelled);
+    for (const binding of bindings) binding.close(); bindings.clear(); parent.channels.delete(brokerClosed);
   };
-  parent.channels.add(close); signal?.addEventListener('abort', cancelled, { once: true });
+  const brokerClosed = () => close(undefined, 'broker-closed');
+  parent.channels.add(brokerClosed); signal?.addEventListener('abort', cancelled, { once: true });
   return Object.freeze({ assert, close, signal: cancellation.signal,
     bind(child) {
       assert();
@@ -417,13 +422,13 @@ export function createWorkerLaunch(authority, input, { signal } = {}) {
       try {
         const native = bindChannel(child, channel, authority, { signal: cancellation.signal });
         ensure(channel.connected, 'ATTESTATION_FAILED');
-        const disconnected = () => { bindings.delete(binding); close(); };
+        const disconnected = () => { bindings.delete(binding); close(undefined, 'private-channel-disconnect', child); };
         const binding = Object.freeze({ get handshake() { return native.handshake; }, close() {
           channel.removeListener('disconnect', disconnected); bindings.delete(binding); native.close();
         } });
         bindings.add(binding); channel.once('disconnect', disconnected);
         return binding;
-      } catch { channel.disconnect(); close(); throw new IsolationFailure('ATTESTATION_FAILED'); }
+      } catch { channel.disconnect(); close(undefined, 'bind-rejected', child); throw new IsolationFailure('ATTESTATION_FAILED'); }
     },
   });
 }

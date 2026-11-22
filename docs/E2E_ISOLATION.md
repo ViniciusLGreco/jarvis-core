@@ -556,3 +556,29 @@ Validações executadas nesta implementação, em `server/`:
 | `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
 
 As novas regressões usam mocks e fixtures, incluindo rejeição de dados sensíveis sintéticos antes da persistência, primeira causa, estados desconhecidos, falhas de worker/pool e recusa de aprovação incompleta. O cenário preexistente com workers reais controlados também confere o relatório, bootstrap na visão do pai, encerramento e ausência de capacidades sintéticas no JSON. Esses casos continuam sendo simulações sem PostgreSQL, sem E2E operacionais e sem acesso aos resíduos existentes. Nenhuma infraestrutura ou ACL operacional foi alterada nesta rodada.
+
+### Primeira causa, revogação e encerramento esperado
+
+A correção seguinte parte de `658815957dce8ce87d69069b206422957b08aaa4`. O diagnóstico anterior `worker-process` não distinguia callback de erro no envio RPC, exceção no envio ou evento `error` do filho. A revogação subsequente por `createWorkerLaunch.close()` podia retornar `ATTESTATION_FAILED` sem comprovar uma falha original de autenticação. Nenhuma nova execução operacional foi realizada para presumir a origem da falha anterior.
+
+O relatório passa ao **formato 2**: `firstFailure.sequence` e cada `events[].sequence` usam o mesmo contador monotônico do processo pai. São ordinais locais de observação, sem relógios entre processos. O schema estrito exige categorias e origens fechadas e ordem estritamente crescente dos eventos retidos. O limite de 128 eventos e a indicação de truncamento permanecem; a primeira causa é preservada mesmo quando eventos posteriores são truncados. Relatórios antigos no formato 1 permanecem inalterados e exigem o schema histórico para leitura; não há conversão ou enriquecimento retroativo.
+
+| Caminho observado | Registro de diagnóstico |
+| --- | --- |
+| Callback de erro de `child.send` | `rpc-send-failed`, origem `rpc-send-callback` |
+| Exceção no caminho de envio | `rpc-send-exception` |
+| Falta de conexão antes de enviar | Causa `unknown`, origem `rpc-not-connected` |
+| Evento `error` do filho | `child-process-error`, sem mensagem bruta |
+| Saída inesperada | `worker-exit`, com código/sinal permitido quando conhecido |
+| Verificação que realmente lança erro de atestação antes da revogação | Conserva `ATTESTATION_FAILED` como classificação observada |
+| Autoridade deixa de estar viva ou há cancelamento/timeout explícito | Origem própria: `authority-not-live`, `signal-cancelled` ou `timeout` |
+| Desconexão privada, recusa de vínculo, broker fechado ou fechamento sem origem | Evento `revoked`, com origem específica quando conhecida e causa original `unknown` quando não comprovada |
+| Encerramento solicitado pelo pool | `stopping` antes de `exited`, com origem `expected-stop`; `SIGTERM` esperado não cria falha original |
+
+A observação opcional de revogação ocorre depois de fixar o erro e marcar o escopo como encerrado, mas antes de propagar o cancelamento. Seu retorno não participa das decisões de autorização. Exceção ou rejeição do observador não impede a revogação. Eventos posteriores de teardown e erros derivados da revogação não substituem a primeira causa; um `ATTESTATION_FAILED` derivado de escopo já revogado é identificado como `security-revocation`, sem criar prova de rejeição original de atestação.
+
+As condições, códigos e ações de revogação continuam os mesmos, assim como IPC v2, prazos, atestação, bloqueios públicos, aprovação de exatamente 2 Health e 13 Knowledge e critérios de cleanup. A associação entre o objeto do filho e seu número lógico permanece somente na memória do pai. Nenhum payload, mensagem, erro bruto, stack, stdout/stderr, credencial ou material criptográfico foi acrescentado ao relatório.
+
+Validações finais executadas em `server/`: **70 testes direcionados aprovados** (78 fora do filtro), **673 unitários aprovados em 15 arquivos**, sem falhas ou skips na suíte completa; TypeScript sem emissão, build e lint do backend/scripts aprovados. A referência anterior era 656 testes; foram acrescentados 17 casos. As regressões cobrem origens RPC/processo, primeira causa antes da revogação e do SIGTERM esperado, ordenação, origem desconhecida, classificação comprovada de atestação, rejeição de conteúdo sensível e manutenção dos critérios 2 + 13. O broker real foi exercitado somente com adaptadores sintéticos, inclusive observadores que lançam ou rejeitam erros.
+
+Limites: a origem `private-channel-disconnect` ainda não determina qual verificação interna, expiração ou evento de transporte fechou o canal; uma causa não comprovada permanece explicitamente desconhecida. A ordenação é da observação no pai e não reconstrói eventos perdidos de outros processos. Esta rodada não executou Docker, PostgreSQL, SQL, migrações ou E2E operacionais e não leu credenciais reais nem alterou evidências preservadas.

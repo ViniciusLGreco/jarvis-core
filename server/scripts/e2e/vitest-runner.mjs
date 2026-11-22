@@ -77,7 +77,7 @@ function freeze(value) {
 }
 
 /** Public PoolWorker API, with a separate inherited fd 4 for Jarvis. */
-function protectedPool(launch, diagnostic) {
+function protectedPool(launch, diagnostic, workerIds) {
   const workers = new Set();
   class ProtectedWorker {
     name = 'jarvis-forks';
@@ -92,16 +92,19 @@ function protectedPool(launch, diagnostic) {
     off(event, callback) { this.events.off(event, callback); }
     deserialize(value) { return value; }
     send(message) {
+      let origin = 'rpc-send-exception';
       try {
         if (!(message?.__vitest_worker_request__ && message.type === 'stop')) launch.assert();
+        origin = 'rpc-not-connected';
         ensure(this.child?.connected, 'VITEST_FAILED');
-        this.child.send(message, (error) => { if (error) this.failed(); });
-      } catch { this.failed(); }
+        origin = 'rpc-send-exception';
+        this.child.send(message, (error) => { if (error) this.failed('rpc-send-callback'); });
+      } catch { this.failed(origin); }
     }
-    failed() {
+    failed(origin = 'unknown') {
       if (this.stopping) return;
-      diagnostic.category('worker-process', 'execute', this.logicalId);
-      launch.close();
+      if (!this.expectedStop) diagnostic.category({ 'rpc-send-callback': 'rpc-send-failed', 'rpc-send-exception': 'rpc-send-exception', 'child-error': 'child-process-error' }[origin] ?? 'unknown', 'execute', this.logicalId, origin);
+      launch.close(undefined, this.expectedStop ? 'expected-stop' : origin, this.child);
     }
     async start() {
       try {
@@ -111,12 +114,13 @@ function protectedPool(launch, diagnostic) {
         this.child = fork(fileURLToPath(import.meta.url), ['--jarvis-worker'], { windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'overlapped'], serialization: 'advanced', execArgv: [],
           env: childEnvironment(process.env, { NODE_ENV: 'test' }) });
+        workerIds.set(this.child, this.logicalId);
         this.child.stdout.resume(); this.child.stderr.resume(); // No raw child logs.
         this.child.once('spawn', () => diagnostic.created(this.logicalId));
         this.child.on('message', message => { this.observeHandshake(); this.events.emit('message', message); });
-        this.child.on('error', () => this.failed());
+        this.child.on('error', () => this.failed('child-error'));
         this.child.once('exit', (code, signal) => {
-          this.observeHandshake(); diagnostic.exit(this.logicalId, code, signal, Boolean(this.stopping));
+          this.observeHandshake(); diagnostic.exit(this.logicalId, code, signal, Boolean(this.expectedStop));
           if (!this.stopping) this.events.emit('exit', code);
         });
         this.cancel = () => {
@@ -133,6 +137,7 @@ function protectedPool(launch, diagnostic) {
     }
     observeHandshake() { if (this.binding) diagnostic.handshake(this.logicalId, this.binding.handshake); }
     stop() {
+      if (!this.expectedStop) { this.expectedStop = true; diagnostic.stopping(this.logicalId); }
       this.stopping ??= (async () => {
         this.observeHandshake();
         if (this.cancel) launch.signal.removeEventListener('abort', this.cancel);
@@ -157,7 +162,7 @@ function protectedPool(launch, diagnostic) {
     catch (error) { diagnostic.failure(error, 'pool-init'); throw error; }
   },
     async close() {
-      const results = await Promise.allSettled([...workers].map(worker => worker.stop())); launch.close();
+      const results = await Promise.allSettled([...workers].map(worker => worker.stop())); launch.close(undefined, 'expected-stop');
       ensure(results.every(result => result.status === 'fulfilled'), 'PROCESS_FAILED');
     } });
 }
@@ -249,14 +254,17 @@ async function runProtectedVitest(input, { authority, signal, execute, createVit
   const context = freeze(workerContextSchema.parse(input)); // before first await
   if (!authority) throw new IsolationFailure('INTEGRATION_PENDING');
   ensure(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 180000, 'VITEST_FAILED');
-  const launch = createWorkerLaunch(authority, context, { signal });
+  const workerIds = new WeakMap();
+  const launch = createWorkerLaunch(authority, context, { signal,
+    onRevoke: (origin, child) => diagnostic.revocation(origin, workerIds.get(child) ?? null),
+  });
   diagnostic.stage('pool-init');
-  const pool = protectedPool(launch, diagnostic);
+  const pool = protectedPool(launch, diagnostic, workerIds);
   let failure, failed = false, result, timer, interrupted, execution;
   const cancelled = new Promise((_, fail) => {
     interrupted = () => { try { launch.assert(); } catch (error) { fail(error); } };
     launch.signal.addEventListener('abort', interrupted, { once: true });
-    timer = setTimeout(() => launch.close('TIMEOUT'), timeout);
+    timer = setTimeout(() => launch.close('TIMEOUT', 'timeout'), timeout);
   });
   // Legacy synthetic executors own their Vitest teardown. Let them settle it
   // before stopping the pool, even when the launch is revoked in the meantime.
@@ -275,7 +283,7 @@ async function runProtectedVitest(input, { authority, signal, execute, createVit
   } catch (error) {
     diagnostic.failure(error);
     failure = error; failed = true;
-    launch.close(error instanceof IsolationFailure ? error.code : 'VITEST_FAILED');
+    launch.close(error instanceof IsolationFailure ? error.code : 'VITEST_FAILED', 'execution-failed');
     // The built-in adapter has bounded shutdown. Observe it before reporting a
     // terminal result; arbitrary test adapters remain cooperatively cancellable.
     if (!execute && execution) await execution.catch((closingError) => {

@@ -1,16 +1,17 @@
 import type { z } from 'zod';
 import type { RunIdentifiers } from '../postgres/contract.mjs';
 export interface VitestDiagnostic {
-  version: 1; stage: string; handshakeEvidence: 'parent-bootstrap';
-  firstFailure: { stage: string; category: string; worker: number | null } | null;
+  version: 2; stage: string; handshakeEvidence: 'parent-bootstrap';
+  firstFailure: { sequence: number; stage: string; category: string; worker: number | null } | null;
   files: Record<'health' | 'knowledge', { discovery: 'unknown' | 'confirmed'; execution: 'not-executed' | 'unknown' | 'observed';
     counts: { passed: number; failed: number; skipped: number; pending: number } | null; unknownResults: number | null }>;
   workers: { id: number; created: boolean; handshake: 'not-started' | 'started' | 'completed' | 'failed'; exit: { code: number | null; signal: string | null; expected: boolean } | null }[];
-  events: { worker: number; event: string }[]; truncated: boolean;
+  events: { sequence: number; worker: number | null; event: string; category: string | null; origin: string | null }[]; truncated: boolean;
 }
 export const vitestDiagnosticSchema: z.ZodType<VitestDiagnostic>;
 export function createVitestDiagnostic(): {
-  stage(value: string): void; failure(error: unknown, stage?: string, worker?: number | null): void; category(value: string, stage?: string, worker?: number | null): void;
+  stage(value: string): void; failure(error: unknown, stage?: string, worker?: number | null): void; category(value: string, stage?: string, worker?: number | null, origin?: string): void;
+  revocation(origin: string, worker?: number | null): void; stopping(id: number | null): void;
   dispatch(): void; worker(): number | null; created(id: number | null): void; handshake(id: number | null, state: string): void;
   exit(id: number | null, code: unknown, signal: unknown, expected: boolean): void;
   modules(modules: unknown, paths: string[]): void; snapshot(): VitestDiagnostic; seal(): VitestDiagnostic;
