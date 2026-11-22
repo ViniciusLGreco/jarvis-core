@@ -434,3 +434,66 @@ A primeira rodada focada teve 72 aprovações e duas falhas: a validação adici
 Somente `isolation.mjs`, `isolation.d.mts`, `postgres-isolation.spec.ts` e este documento foram modificados. Branch e HEAD permanecem no checkpoint desta seção, com índice vazio e nenhum arquivo novo não rastreado. Não houve preparação de arquivos, commit ou push. Depois da suíte final houve apenas consolidação documental, sem mudança funcional. Os 510 testes da etapa anterior permanecem referência histórica.
 
 Cancelamento continua cooperativo: um processo nativo pode terminar depois da interrupção lógica, e uma falha na limpeza pode deixar somente o probe/diretório temporário para inspeção posterior. Nenhum segredo é gravado neles. As provas de GPO são simulações locais; não foram alteradas políticas de grupo reais. Não foram executados o script operacional de ACL, Docker, PostgreSQL, SQL/migrações ou E2E contra banco real. Não houve leitura de credenciais reais, instalação ou alteração de políticas persistentes. CLI/configuração públicas E2E e demais controles continuam bloqueados. Revisão final e qualquer execução operacional dependem de nova autorização.
+
+## Etapa 3.11.6D — correção dos targets normalizados de secrets
+
+Correção pontual autorizada em 21/11/2026, iniciada em `main`, HEAD `056a32daeb32afe61fe9d8447a1775201355d847`, com árvore limpa e índice vazio. Esta seção registra uma correção de compatibilidade do validador, sem repetir a execução operacional.
+
+### Causa demonstrada
+
+A tentativa operacional anterior parou em `configure`, com `COMPOSE_REJECTED`, antes de criar container, rede ou volume. O diagnóstico posterior reproduziu a primeira recusa em `validateCompose()`: a comparação de `services.postgres.secrets[].target`, inicialmente para `admin`. Docker Compose 5.6.1 transforma a sintaxe curta de secrets de [compose.provision.yaml](../compose.provision.yaml) em targets absolutos `/run/secrets/provision_<papel>`. O validador aceitava somente targets ausentes ou relativos, embora o wrapper e as verificações físicas já esperassem os destinos absolutos correspondentes.
+
+No diagnóstico, `config --format json` retornou saída zero e JSON válido; serviço, imagem, projeto, ambiente obrigatório, portas, rede, volume, tmpfs, binds e caminhos dos arquivos sintéticos passaram nas comparações anteriores. A falha era semântica no validador, após o parsing JSON e o schema de identificação da execução. Essa evidência descreve o Compose 5.6.1 observado; não estabelece em qual versão essa representação foi introduzida.
+
+### Comparação permitida e regressões
+
+Para cada papel `admin`, `migrator` ou `app`, o `source` precisa continuar sendo exatamente `provision_<papel>`. O target aceita exclusivamente:
+
+| Representação | Valor permitido para o mesmo papel |
+| --- | --- |
+| Campo ausente | Sem propriedade própria `target`, como na fixture original |
+| Relativo | `provision_<papel>` |
+| Absoluto | `/run/secrets/provision_<papel>` |
+
+As comparações são por igualdade exata, sem normalização de caminhos, prefixos, sufixos ou destinos alternativos. Propriedade própria `target` com valor `undefined`, vazio, `null`, `false` e zero não representam ausência. A ausência é verificada explicitamente com `Object.hasOwn()`. Outro papel, diretório, prefixo, sufixo, caminho filho, separadores diferentes/duplicados e segmentos `.`/`..` são recusados. Nenhuma outra condição de validação Compose foi alterada.
+
+Os 52 novos casos no [teste unitário](../server/test/unit/postgres-isolation.spec.ts) incluem uma fixture sintética representativa dos campos normalizados pelo Compose 5.6.1: targets absolutos, rede padrão explícita e metadados de porta. Exercitam `validateCompose()` real, sem mock de sucesso do validador. Cobrem as três representações permitidas, cada papel absoluto em combinação com os demais relativos, sources e destinos trocados, destinos malformados, quantidade incorreta, duplicação/ausência de papéis e preservação dos demais controles com targets normalizados.
+
+Permanecem as exigências de serviço único, imagem fixa, projeto exclusivo, porta loopback da execução diferente de 5432, rede/volume próprios sem `external`, mounts permitidos, tmpfs exato, arquivos de secrets vinculados ao diretório privado e `create_host_path: false`. A conferência física posterior continua exigindo os binds de secrets somente de leitura. Os testes adicionais também recusam interface pública, porta e identificadores principais, mounts graváveis, criação automática de diretórios, troca de arquivo de credencial, variáveis extras de banco e execução privilegiada.
+
+### Evidência de compatibilidade e validações executadas
+
+As únicas chamadas ao Compose nesta correção foram `docker-compose.exe version --short` e `config --format json` com parâmetros sintéticos, a partir do mesmo plano de configuração do executor. A única substituição de argumento foi o caminho do `--env-file`, apontando para arquivo temporário próprio e vazio. `DOCKER_CONFIG` foi isolado em diretório temporário vazio e `DOCKER_HOST` apontou para named pipe fictício; não foi usado um endpoint funcional do Engine. Os três caminhos de credenciais eram exclusivos e inexistentes, sem criar ou ler arquivos de senha. Não foram reutilizados identificadores ou arquivos da tentativa operacional anterior.
+
+O Compose confirmou versão **5.6.1**, retornou código zero, stderr vazio e JSON válido de 3.739 bytes. Os três targets eram `/run/secrets/provision_admin`, `/run/secrets/provision_migrator` e `/run/secrets/provision_app`. A função corrigida aceitou esse modelo e retornou os cinco bindings exatos esperados. O diretório de diagnóstico, seu env-file vazio e o diretório vazio de configuração Docker foram removidos após conferir identidade e caminhos, com ausência posterior confirmada.
+
+| Validação executada após a alteração funcional | Resultado |
+| --- | --- |
+| Teste focado do novo grupo de regressões | 52 aprovados; os 76 casos fora do filtro nesse arquivo não foram executados nessa rodada focada |
+| Em `server/`: `npm.cmd test -- --config vitest.config.ts` | **584 testes aprovados em 14 arquivos**, sem falhas ou skips; 52 novos sobre a referência de 532 |
+| Em `server/`: `npm.cmd run build` | Aprovado |
+| Em `server/`: `npm.cmd run lint` | Aprovado |
+| Em `server/`: `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
+| Em `server/`: `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
+| `node --check` em `server/scripts/**/*.mjs` | Oito módulos aprovados, sem executá-los |
+
+Depois desses resultados houve somente consolidação deste registro e revisão de diff, UTF-8, links locais e escopo. Foram modificados exclusivamente `isolation.mjs`, `postgres-isolation.spec.ts` e este documento; índice vazio, sem commit ou push.
+
+Não foram executados o orquestrador operacional, scripts operacionais de ACL, PostgreSQL, SQL/migrações ou os quinze E2E funcionais nesta correção. Nenhum container, rede ou volume foi criado, iniciado, removido ou modificado; não houve leitura de credenciais reais, instalação de dependências ou mudança de políticas persistentes. CLI/configuração públicas E2E e demais controles permanecem preservados. A compatibilidade demonstrada é de configuração; não aprova provisionamento, permissões reais, migrações, workers ou cleanup operacional. Revisão final e nova execução real exigem autorizações próprias.
+
+### Consolidação autorizada em 22/11/2026
+
+A retomada confirmou `main`, HEAD `056a32daeb32afe61fe9d8447a1775201355d847` e somente os três arquivos desta correção já preparados no índice, sem alterações fora dele ou arquivos novos. As alterações anteriores foram preservadas. Os resultados e estados Git registrados acima são históricos.
+
+O ajuste final substituiu a comparação com `undefined` pela verificação explícita de ausência com `Object.hasOwn()`. Foi acrescentada uma regressão que confirma a propriedade própria `target` com valor `undefined` e sua recusa por `COMPOSE_REJECTED`; os demais controles Compose não foram alterados.
+
+| Validação desta retomada, executada em `server/` | Resultado |
+| --- | --- |
+| `npm.cmd test -- --config vitest.config.ts test/unit/postgres-isolation.spec.ts -t "Compose 5.6.1 secret targets without native infrastructure"` | 53 aprovados; 76 fora do filtro |
+| `npm.cmd test -- --config vitest.config.ts` | **585 testes aprovados em 14 arquivos**, sem falhas ou skips |
+| `npm.cmd run build` | Aprovado |
+| `npm.cmd run lint` | Aprovado |
+| `node ./node_modules/oxlint/bin/oxlint scripts/` | Aprovado |
+| `node ./node_modules/typescript/bin/tsc --noEmit --incremental false` | Aprovado |
+
+Esta rodada não executou infraestrutura Docker, acesso a PostgreSQL, migrações, ACLs operacionais ou E2E reais, nem leu credenciais reais ou instalou dependências. O responsável autorizou a revisão objetiva e o commit condicionado às verificações; os bloqueios públicos E2E permanecem ativos e a próxima execução operacional depende de nova autorização.

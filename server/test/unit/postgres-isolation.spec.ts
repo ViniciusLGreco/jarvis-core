@@ -293,6 +293,124 @@ function fixture() {
   return { run, resource, root, credentials, snapshot, model };
 }
 
+// Relevant fields observed in Compose 5.6.1 config --format json; paths and IDs
+// remain synthetic, and this fixture never invokes Compose or reads secrets.
+function compose561Fixture() {
+  const f = fixture(), service = f.model.services.postgres;
+  return { ...f, model: { ...f.model, services: { postgres: {
+    ...service,
+    networks: { default: null },
+    ports: service.ports.map(port => ({ ...port, mode: 'ingress', protocol: 'tcp' })),
+    secrets: service.secrets.map(({ source }): { source: string; target?: unknown } =>
+      ({ source, target: `/run/secrets/${source}` })),
+  } } } };
+}
+
+describe('Compose 5.6.1 secret targets without native infrastructure', () => {
+  afterEach(() => { expect(forbidden.spawn).not.toHaveBeenCalled(); });
+
+  it('accepts the normalized model previously rejected, retaining exact runtime bindings', () => {
+    const f = compose561Fixture();
+    expect(validateCompose(f.model, f.run, f.root, f.credentials)).toEqual(f.snapshot.binds);
+  });
+  it('accepts absent targets from the original short syntax', () => {
+    const f = compose561Fixture();
+    for (const secret of f.model.services.postgres.secrets) delete secret.target;
+    expect(validateCompose(f.model, f.run, f.root, f.credentials)).toEqual(f.snapshot.binds);
+  });
+  it('rejects an own target property with value undefined', () => {
+    const f = compose561Fixture(), secret = f.model.services.postgres.secrets[0]!;
+    secret.target = undefined;
+    expect(Object.hasOwn(secret, 'target')).toBe(true);
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+  it('accepts exact relative targets for every role', () => {
+    const f = compose561Fixture();
+    for (const secret of f.model.services.postgres.secrets) secret.target = secret.source;
+    expect(validateCompose(f.model, f.run, f.root, f.credentials)).toEqual(f.snapshot.binds);
+  });
+  it.each(['admin', 'migrator', 'app'])('accepts the exact absolute target for %s with other roles relative', role => {
+    const f = compose561Fixture();
+    for (const secret of f.model.services.postgres.secrets) secret.target = secret.source;
+    f.model.services.postgres.secrets.find(secret => secret.source === `provision_${role}`)!.target = `/run/secrets/provision_${role}`;
+    expect(validateCompose(f.model, f.run, f.root, f.credentials)).toEqual(f.snapshot.binds);
+  });
+  it.each(['admin', 'migrator', 'app'])('rejects a source replaced with another role instead of %s', role => {
+    const f = compose561Fixture();
+    const other = role === 'app' ? 'admin' : 'app';
+    f.model.services.postgres.secrets.find(secret => secret.source === `provision_${role}`)!.source = `provision_${other}`;
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+  it.each(['admin', 'migrator', 'app'])('rejects another role absolute target for source %s', role => {
+    const f = compose561Fixture();
+    const other = role === 'app' ? 'admin' : 'app';
+    f.model.services.postgres.secrets.find(secret => secret.source === `provision_${role}`)!.target = `/run/secrets/provision_${other}`;
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+  it.each([
+    { label: 'another directory', target: '/unexpected/provision_admin' },
+    { label: 'an absolute suffix', target: '/run/secrets/provision_admin_extra' },
+    { label: 'a relative suffix', target: 'provision_admin_extra' },
+    { label: 'an unexpected prefix', target: '/unexpected/run/secrets/provision_admin' },
+    { label: 'a sibling directory', target: '/run/secrets-extra/provision_admin' },
+    { label: 'a child path', target: '/run/secrets/provision_admin/child' },
+    { label: 'parent traversal', target: '/run/secrets/../secrets/provision_admin' },
+    { label: 'nested traversal', target: '/run/secrets/nested/../provision_admin' },
+    { label: 'relative traversal', target: '../provision_admin' },
+    { label: 'a dot segment', target: '/run/secrets/./provision_admin' },
+    { label: 'duplicate separators', target: '/run/secrets//provision_admin' },
+    { label: 'a trailing separator', target: '/run/secrets/provision_admin/' },
+    { label: 'Windows separators', target: '\\run\\secrets\\provision_admin' },
+    { label: 'an empty string', target: '' },
+    { label: 'null', target: null },
+    { label: 'false', target: false },
+    { label: 'zero', target: 0 },
+  ])('rejects target with $label', ({ target }) => {
+    const f = compose561Fixture(); f.model.services.postgres.secrets[0]!.target = target;
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+  it.each(['missing service secret', 'extra service secret', 'missing definition', 'extra definition'])('rejects incorrect count: %s', kind => {
+    const f = compose561Fixture();
+    if (kind === 'missing service secret') f.model.services.postgres.secrets.pop();
+    if (kind === 'extra service secret') f.model.services.postgres.secrets.push({ source: 'provision_extra', target: '/run/secrets/provision_extra' });
+    if (kind === 'missing definition') delete f.model.secrets.provision_app;
+    if (kind === 'extra definition') f.model.secrets.provision_extra = { file: join(f.run.privateDirectory, 'extra.secret') };
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+  it('rejects a duplicate role even when the service secret count remains three', () => {
+    const f = compose561Fixture();
+    f.model.services.postgres.secrets[2] = { ...f.model.services.postgres.secrets[0]! };
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+  it('rejects an absent required role replaced by an unknown source', () => {
+    const f = compose561Fixture();
+    f.model.services.postgres.secrets[2] = { source: 'provision_unknown', target: '/run/secrets/provision_unknown' };
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+  it.each<{ label: string; mutate: (f: ReturnType<typeof compose561Fixture>) => void }>([
+    { label: 'a second service', mutate: f => { Object.assign(f.model.services, { unexpected: {} }); } },
+    { label: 'another image', mutate: f => { Object.assign(f.model.services.postgres, { image: 'postgres:latest' }); } },
+    { label: 'the principal project', mutate: f => { f.model.name = 'jarvis-core'; } },
+    { label: 'a public interface', mutate: f => { Object.assign(f.model.services.postgres.ports[0]!, { host_ip: '0.0.0.0' }); } },
+    { label: 'the principal host port', mutate: f => { f.model.services.postgres.ports[0]!.published = '5432'; } },
+    { label: 'the principal network', mutate: f => { f.model.networks.default.name = 'jarvis-core_default'; } },
+    { label: 'the principal volume', mutate: f => { f.model.volumes.provision_data.name = 'jarvis-core_postgres_data'; } },
+    { label: 'an external network', mutate: f => { Object.assign(f.model.networks.default, { external: true }); } },
+    { label: 'an external volume', mutate: f => { Object.assign(f.model.volumes.provision_data, { external: true }); } },
+    { label: 'a writable bind', mutate: f => { Object.assign(f.model.services.postgres.volumes.find(v => v.type === 'bind')!, { read_only: false }); } },
+    { label: 'automatic host path creation', mutate: f => { Object.assign(f.model.services.postgres.volumes.find(v => v.type === 'bind')!, { bind: { create_host_path: true } }); } },
+    { label: 'another tmpfs', mutate: f => { f.model.services.postgres.tmpfs[0] = '/unexpected:rw'; } },
+    { label: 'another app secret file', mutate: f => { f.model.secrets.provision_app!.file = f.credentials.admin!; } },
+    { label: 'an inherited database destination', mutate: f => { Object.assign(f.model.services.postgres.environment, { DATABASE_HOST: 'principal.invalid' }); } },
+    { label: 'privileged execution', mutate: f => { Object.assign(f.model.services.postgres, { privileged: true }); } },
+    { label: 'another entrypoint', mutate: f => { f.model.services.postgres.entrypoint[0] = '/unexpected'; } },
+    { label: 'another database command', mutate: f => { f.model.services.postgres.command[2] = 'password_encryption=md5'; } },
+  ])('preserves rejection of $label with normalized targets', ({ mutate }) => {
+    const f = compose561Fixture(); mutate(f);
+    expect(() => validateCompose(f.model, f.run, f.root, f.credentials)).toThrow('COMPOSE_REJECTED');
+  });
+});
+
 describe('PostgreSQL isolation primitives without native infrastructure', () => {
   afterEach(() => { expect(forbidden.spawn).not.toHaveBeenCalled(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); });
   it('excludes inherited destination, credentials and Node injection variables', () => {

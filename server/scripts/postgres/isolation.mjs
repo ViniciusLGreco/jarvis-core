@@ -294,7 +294,8 @@ export function validateCompose(model, run, root, credentials) {
   ensure(Object.keys(model.secrets ?? {}).length === 3 && s.secrets?.length === 3, 'COMPOSE_REJECTED');
   for (const role of ['admin', 'migrator', 'app']) {
     ensure(credentials[role] === join(run.privateDirectory, `${role}.secret`) && canonicalDockerPath(model.secrets[`provision_${role}`]?.file ?? '') === canonicalDockerPath(credentials[role]), 'COMPOSE_REJECTED');
-    ensure(s.secrets.some((v) => v.source === `provision_${role}` && (!v.target || v.target === `provision_${role}`)), 'COMPOSE_REJECTED');
+    ensure(s.secrets.some((v) => v.source === `provision_${role}` &&
+      (!Object.hasOwn(v, 'target') || v.target === `provision_${role}` || v.target === `/run/secrets/provision_${role}`)), 'COMPOSE_REJECTED');
     binds.push({ source: credentials[role], target: `/run/secrets/provision_${role}` });
   }
   return binds;
