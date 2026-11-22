@@ -582,3 +582,37 @@ As condições, códigos e ações de revogação continuam os mesmos, assim com
 Validações finais executadas em `server/`: **70 testes direcionados aprovados** (78 fora do filtro), **673 unitários aprovados em 15 arquivos**, sem falhas ou skips na suíte completa; TypeScript sem emissão, build e lint do backend/scripts aprovados. A referência anterior era 656 testes; foram acrescentados 17 casos. As regressões cobrem origens RPC/processo, primeira causa antes da revogação e do SIGTERM esperado, ordenação, origem desconhecida, classificação comprovada de atestação, rejeição de conteúdo sensível e manutenção dos critérios 2 + 13. O broker real foi exercitado somente com adaptadores sintéticos, inclusive observadores que lançam ou rejeitam erros.
 
 Limites: a origem `private-channel-disconnect` ainda não determina qual verificação interna, expiração ou evento de transporte fechou o canal; uma causa não comprovada permanece explicitamente desconhecida. A ordenação é da observação no pai e não reconstrói eventos perdidos de outros processos. Esta rodada não executou Docker, PostgreSQL, SQL, migrações ou E2E operacionais e não leu credenciais reais nem alterou evidências preservadas.
+
+### Identificação segura dos casos funcionais — formato 3
+
+A instrumentação parte de `47b656f557cdde8c5bdaa838d91d70fbb45acc1b`. O responsável informa que a última execução real teve 2 Health aprovados e 3 Knowledge aprovados/10 reprovados, sem skips ou pendências. O formato anterior conservava somente contagens por arquivo: não permite recuperar retroativamente quais dez casos falharam nem concluir que representam dez defeitos distintos. Nenhuma execução operacional foi repetida nesta correção.
+
+`files.health.cases` e `files.knowledge.cases` associam o arquivo lógico a um `ordinal` local, obtido percorrendo **todos** os casos de `TestCollection.allTests()` na ordem de declaração, incluindo os aprovados. O ordinal não depende da ordem de conclusão, do número de falhas ou da ordem dos módulos retornados. Não se consultam nem persistem títulos, nomes completos, IDs internos ou hashes desses textos. A correspondência é estável para a mesma declaração dos arquivos; adicionar, remover ou reordenar casos exige revisar este mapa. Os arquivos atuais não têm casos gerados dinamicamente.
+
+| Ordinal Knowledge | Operação coberta em `test/knowledge.e2e-spec.ts` |
+| --- | --- |
+| 1 | Criação e listagem paginada, sem conteúdo integral na listagem |
+| 2 | Consulta individual com conteúdo integral |
+| 3 | Consulta de registro inexistente: 404 |
+| 4 | Consulta com UUID inválido: 400 |
+| 5 | Criação com tipo de fonte não suportado: 400 |
+| 6 | Listagem com limite acima de 100: 400 |
+| 7 | Atualização parcial, preservação do conteúdo, URL nula e substituição de metadata |
+| 8 | Atualização vazia: 400 |
+| 9 | Atualização de registro inexistente: 404 |
+| 10 | Exclusão lógica e rejeição de consulta, atualização e exclusão subsequentes |
+| 11 | Exclusão de registro inexistente: 404 |
+| 12 | Exclusão com UUID inválido: 400 |
+| 13 | Atualização e exclusão concorrentes, com estado final excluído |
+
+Os casos compartilham a aplicação protegida, datasource/repositório e uma instância de `KnowledgeFixtures`, com limpeza após cada caso. Criações passam pela mesma fixture; os casos de inexistência confirmam antes um UUID novo por consulta. A fixture retém `invalid` após criação incerta, ID de criação desconhecido ou falha de limpeza; novos POSTs são então recusados com marcador fixo. Isso comprova um caminho possível de propagação de falhas, não sua ocorrência na execução real. Permissões, conexão/atestação, orçamento temporal ou uma falha inicial de criação/limpeza são hipóteses de causa compartilhada. Os três casos de validação direta (4, 6 e 12) dispensam operações da fixture, mas as contagens anteriores não comprovam que foram esses os aprovados.
+
+O cenário unitário dos 15 casos usa Nest/HTTP e serviços reais com repositório em memória, transações simuladas serializadas e inicialização física do datasource proibida. Outros cenários exercitam IPC e workers com PostgreSQL/identidade simulados. Esses testes não reproduzem permissões, transações/locks, atestação por conexão/consulta ou latência do PostgreSQL real. Não autorizam atribuir uma causa específica aos dez resultados reprovados.
+
+Cada caso observado contém somente `ordinal`, `state` (`passed`, `failed`, `skipped`, `pending` ou `unknown`), `failureCategory` (`assertion`, `infrastructure` ou `unknown`) e `firstErrorCategory` do vocabulário fechado. As categorias de erro são nulas para casos sem reprovação comprovada. Falhas são classificadas apenas por códigos exatos permitidos, nome exato `AssertionError` ou marcadores fixos de fixture. Marcadores de fixture identificam a operação do harness que recusou o resultado, mantendo `failureCategory: unknown`: não comprovam asserção, erro interno do banco ou defeito de infraestrutura. Mensagens HTTP/assertions sem marcador permanecem desconhecidas. Conserva-se o primeiro erro classificável na ordem fornecida pelo Vitest, sem reconstruir sua cronologia; a primeira causa global já observada continua preservada.
+
+O schema estrito do **formato 3** limita os registros a 2 Health e 13 Knowledge, exige ordinais consecutivos e rejeita campos adicionais. Estados/erros não reconhecidos não são copiados. Não se invocam accessors dos campos de erro nem se percorrem causas, payloads ou valores de assertion. A projeção segura ocorre antes da persistência, no relatório privado existente; não há novo canal de logs. Contagens agregadas continuam independentes do limite de casos retidos: excesso indica truncamento e continua recusado pelo gate. Casos descobertos sem resultado recebem `unknown`, com contagens indisponíveis em `null`; testes não descobertos não geram registros inventados. Relatórios antigos permanecem intactos e exigem o schema da respectiva versão.
+
+O contrato de aprovação continua exigindo exatamente 2 Health e 13 Knowledge aprovados, sem falhas, skips, pending, resultados ausentes ou erros de módulo. Autenticação, IPC v2, atestação, bloqueios públicos e cleanup não foram alterados. Nenhum serviço Knowledge, contrato HTTP, banco ou infraestrutura foi modificado.
+
+Validação desta correção em `server/`: **78 testes direcionados aprovados** em `test/unit/e2e-diagnostics.spec.ts` e **709 unitários aprovados em 15 arquivos**, sem falhas ou skips; são 36 casos novos sobre a referência de 673. TypeScript sem emissão, build e lint do backend/scripts aprovados. As regressões usam mocks e dados sintéticos para ordinais, contagens parciais, categorias comprovadas/desconhecidas, primeira causa, rejeição de skips/pending e descarte de campos sensíveis antes de qualquer escrita. Não foram executados Docker, PostgreSQL, migrações, E2E operacionais ou alterações de ACLs operacionais.

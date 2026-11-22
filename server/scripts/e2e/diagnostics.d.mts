@@ -1,10 +1,12 @@
 import type { z } from 'zod';
 import type { RunIdentifiers } from '../postgres/contract.mjs';
 export interface VitestDiagnostic {
-  version: 2; stage: string; handshakeEvidence: 'parent-bootstrap';
+  version: 3; stage: string; handshakeEvidence: 'parent-bootstrap';
   firstFailure: { sequence: number; stage: string; category: string; worker: number | null } | null;
   files: Record<'health' | 'knowledge', { discovery: 'unknown' | 'confirmed'; execution: 'not-executed' | 'unknown' | 'observed';
-    counts: { passed: number; failed: number; skipped: number; pending: number } | null; unknownResults: number | null }>;
+    counts: { passed: number; failed: number; skipped: number; pending: number } | null; unknownResults: number | null;
+    cases: { ordinal: number; state: 'passed' | 'failed' | 'skipped' | 'pending' | 'unknown'; failureCategory: 'assertion' | 'infrastructure' | 'unknown' | null;
+      firstErrorCategory: 'assertion' | 'fixture-create' | 'fixture-cleanup' | 'fixture-lookup' | 'fixture-response' | 'attestation' | 'identity' | 'authentication' | 'timeout' | 'cancelled' | 'connection' | 'filesystem' | 'module' | 'process' | 'database-permission' | 'unknown' | null }[] }>;
   workers: { id: number; created: boolean; handshake: 'not-started' | 'started' | 'completed' | 'failed'; exit: { code: number | null; signal: string | null; expected: boolean } | null }[];
   events: { sequence: number; worker: number | null; event: string; category: string | null; origin: string | null }[]; truncated: boolean;
 }

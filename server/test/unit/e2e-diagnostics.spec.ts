@@ -27,7 +27,7 @@ function fixture() {
     broker: { host: '127.0.0.1', port: 55434, capabilityFile: join(run.privateDirectory, 'broker.capability') } });
   const paths = ['app.e2e-spec.ts', 'knowledge.e2e-spec.ts'].map(name => fileURLToPath(new URL(`../${name}`, import.meta.url)).replaceAll('\\', '/'));
   const modules = paths.map((moduleId, i) => ({ moduleId, state: (): string => 'passed', errors: (): unknown[] => [],
-    children: { allTests: (): { result(): { state: string } | undefined }[] => Array.from({ length: i ? 13 : 2 }, () => ({ result: () => ({ state: 'passed' }) })) } }));
+    children: { allTests: (): { result(): { state: string; errors?: readonly unknown[] } | undefined }[] => Array.from({ length: i ? 13 : 2 }, () => ({ result: () => ({ state: 'passed' }) })) } }));
   const result = { testModules: modules, unhandledErrors: [] as unknown[] };
   const runtime = { init: vi.fn(), close: vi.fn(), cancelCurrentRun: vi.fn(), projects: [{ createSpecification: (path: string) => path }],
     runTestSpecifications: vi.fn().mockResolvedValue(result) };
@@ -133,7 +133,8 @@ describe('safe protected Vitest diagnostics using mocks only', () => {
   it('distinguishes discovered tests from unavailable results', async () => {
     const f = fixture(); f.modules[0]!.children.allTests = () => [{ result: () => undefined }];
     await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
-    expect(f.report().files.health).toEqual({ discovery: 'confirmed', execution: 'unknown', counts: null, unknownResults: 1 });
+    expect(f.report().files.health).toEqual({ discovery: 'confirmed', execution: 'unknown', counts: null, unknownResults: 1,
+      cases: [{ ordinal: 1, state: 'unknown', failureCategory: null, firstErrorCategory: null }] });
   });
   it('preserves observed partial failures even when the approval gate rejects a module', async () => {
     const f = fixture(); f.modules[0]!.state = () => 'failed';
@@ -148,6 +149,125 @@ describe('safe protected Vitest diagnostics using mocks only', () => {
     await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
     expect(f.report().files.health).toMatchObject({ counts: { failed: 1 }, unknownResults: 1 });
     expect(f.report().firstFailure?.category).toBe('test-failed'); expect(JSON.stringify(f.report())).not.toContain(secret);
+  });
+  it('identifies all declared cases independently of titles, module order and failing predecessors', async () => {
+    const f = fixture();
+    const failed = new Set([1, 2, 3, 5, 7, 8, 9, 10, 11, 13]);
+    f.modules[1]!.children.allTests = () => Array.from({ length: 13 }, (_, i) => ({
+      get name(): never { throw new Error(secret); }, get fullName(): never { throw new Error(secret); },
+      get id(): never { throw new Error(secret); },
+      result: () => ({ state: failed.has(i + 1) ? 'failed' : 'passed', errors: [{ message: secret }] }),
+    }));
+    f.result.testModules = [...f.modules].reverse();
+    await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
+    const r = f.report();
+    expect(r.files.health.counts).toEqual({ passed: 2, failed: 0, skipped: 0, pending: 0 });
+    expect(r.files.knowledge.counts).toEqual({ passed: 3, failed: 10, skipped: 0, pending: 0 });
+    expect(r.files.health.cases.map(c => c.ordinal)).toEqual([1, 2]);
+    expect(r.files.knowledge.cases).toEqual(Array.from({ length: 13 }, (_, i) => ({ ordinal: i + 1,
+      state: failed.has(i + 1) ? 'failed' : 'passed', failureCategory: failed.has(i + 1) ? 'unknown' : null,
+      firstErrorCategory: failed.has(i + 1) ? 'unknown' : null })));
+    expect(JSON.stringify(r)).not.toContain(secret);
+  });
+  it.each([
+    [{ name: 'AssertionError', message: secret, expected: secret, actual: secret }, 'assertion', 'assertion'],
+    [{ code: 'ERR_ASSERTION', message: secret }, 'assertion', 'assertion'],
+    [{ code: 'ECONNREFUSED', message: secret }, 'infrastructure', 'connection'],
+    [{ code: 'TIMEOUT', message: secret }, 'infrastructure', 'timeout'],
+    [{ code: 'ATTESTATION_FAILED', message: secret }, 'infrastructure', 'attestation'],
+    [{ code: 'IDENTITY_MISMATCH', message: secret }, 'infrastructure', 'identity'],
+    [{ code: '42501', message: secret }, 'infrastructure', 'database-permission'],
+    [{ message: 'E2E_FIXTURE_CREATE_FAILED' }, 'unknown', 'fixture-create'],
+    [{ message: 'E2E_FIXTURE_CLEANUP_PENDING' }, 'unknown', 'fixture-cleanup'],
+    [{ message: 'E2E_FIXTURE_ID_COLLISION' }, 'unknown', 'fixture-lookup'],
+    [{ message: 'E2E_FIXTURE_RESPONSE_INVALID' }, 'unknown', 'fixture-response'],
+    [{ name: 'TypeError', code: secret, message: secret }, 'unknown', 'unknown'],
+    [{ message: `E2E_FIXTURE_CREATE_FAILED ${secret}` }, 'unknown', 'unknown'],
+  ])('classifies only exact error markers without retaining raw data (%#)', async (error, failureCategory, firstErrorCategory) => {
+    const f = fixture();
+    f.modules[1]!.children.allTests = () => [{ result: () => ({ state: 'failed', errors: [
+      { ...error, stack: secret, cause: { sql: secret }, payload: secret, headers: { authorization: secret } },
+    ] }) }];
+    await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
+    const r = f.report();
+    expect(r.files.knowledge.cases).toEqual([{ ordinal: 1, state: 'failed', failureCategory, firstErrorCategory }]);
+    expect(JSON.stringify(r)).not.toContain(secret);
+    expect(JSON.stringify(r)).not.toMatch(/expected|actual|stack|payload|headers|fixtureDiagnostics|pendingFixtureIds/);
+  });
+  it('keeps the first classifiable error in Vitest order and the earlier worker cause', () => {
+    const f = fixture(), d = createVitestDiagnostic();
+    d.category('rpc-send-failed', 'execute', 2, 'rpc-send-callback'); const first = d.snapshot().firstFailure;
+    f.modules[1]!.children.allTests = () => [{ result: () => ({ state: 'failed', errors: [
+      { message: secret }, { name: 'AssertionError', message: secret }, { code: 'ECONNRESET', message: secret },
+    ] }) }];
+    d.modules(f.modules, f.paths); d.revocation('execution-failed');
+    expect(d.seal().firstFailure).toEqual(first);
+    expect(d.snapshot().files.knowledge.cases[0]).toMatchObject({ failureCategory: 'assertion', firstErrorCategory: 'assertion' });
+    expect(JSON.stringify(d.snapshot())).not.toContain(secret);
+  });
+  it('does not invoke error accessors or classify successful retry errors as failures', () => {
+    const f = fixture(), d = createVitestDiagnostic(), accessed = vi.fn(() => { throw new Error(secret); });
+    const error = Object.defineProperties({}, { name: { get: accessed }, code: { get: accessed }, message: { get: accessed } });
+    f.modules[0]!.children.allTests = () => [
+      { result: () => ({ state: 'failed', errors: [error] }) },
+      { result: () => ({ state: 'passed', errors: [{ name: 'AssertionError', message: secret }] }) },
+    ];
+    d.modules(f.modules, f.paths);
+    expect(d.seal().files.health.cases).toEqual([
+      { ordinal: 1, state: 'failed', failureCategory: 'unknown', firstErrorCategory: 'unknown' },
+      { ordinal: 2, state: 'passed', failureCategory: null, firstErrorCategory: null },
+    ]);
+    expect(accessed).not.toHaveBeenCalled();
+  });
+  it('keeps unavailable and future result states unknown without fabricating counts', () => {
+    const f = fixture(), d = createVitestDiagnostic();
+    f.modules[1]!.children.allTests = () => [
+      { result: () => undefined }, { result: () => ({ state: secret }) },
+      { result: () => { throw new Error(secret); } },
+    ];
+    d.dispatch(); d.modules(f.modules, f.paths);
+    const r = d.seal();
+    expect(r.files.knowledge).toEqual({ discovery: 'confirmed', execution: 'unknown', counts: null, unknownResults: 3,
+      cases: [1, 2, 3].map(ordinal => ({ ordinal, state: 'unknown', failureCategory: null, firstErrorCategory: null })) });
+    expect(JSON.stringify(r)).not.toContain(secret);
+  });
+  it.each(['skipped', 'pending'])('preserves per-case %s results while rejecting approval', async state => {
+    const f = fixture();
+    f.modules[1]!.children.allTests = () => Array.from({ length: 13 }, (_, i) => ({ result: () => ({ state: i === 6 ? state : 'passed' }) }));
+    await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
+    expect(f.report().files.knowledge.cases[6]).toEqual({ ordinal: 7, state, failureCategory: null, firstErrorCategory: null });
+    expect(f.report().files.knowledge.counts).toEqual({ passed: 12, failed: 0, skipped: state === 'skipped' ? 1 : 0, pending: state === 'pending' ? 1 : 0 });
+  });
+  it('preserves duplicate rejection and counts beyond the bounded ordinal registry', async () => {
+    const f = fixture();
+    const cases = f.modules[1]!.children.allTests(); cases.push({ result: () => ({ state: 'failed' }) });
+    f.modules[1]!.children.allTests = () => cases;
+    f.result.testModules.push(f.modules[1]!);
+    await expect(runner.startProtectedVitest(f.context, f.options)).rejects.toThrow('VITEST_FAILED');
+    const r = f.report();
+    expect(r.truncated).toBe(true); expect(r.files.knowledge.cases).toHaveLength(13);
+    expect(r.files.knowledge.counts).toEqual({ passed: 13, failed: 1, skipped: 0, pending: 0 });
+  });
+  it.each(['title', 'message', 'expected', 'actual', 'stack', 'sql', 'payload', 'token'])('rejects extra per-case %s before any write', async field => {
+    const f = fixture(), d = createVitestDiagnostic(); d.modules(f.modules, f.paths);
+    const report = d.snapshot();
+    Object.assign(report.files.knowledge.cases[0]!, { [field]: secret });
+    await expect(persistVitestDiagnostic(report, f.run, { io: f.io, verifyDirectory: f.verifyDirectory })).rejects.toThrow();
+    expect(f.verifyDirectory).not.toHaveBeenCalled(); expect(f.io.writeFile).not.toHaveBeenCalled();
+  });
+  it.each(['ordinal', 'category', 'state', 'failed-null', 'passed-error', 'duplicate', 'extra', 'file'])('rejects inconsistent or unsafe case metadata (%s)', async kind => {
+    const f = fixture(), d = createVitestDiagnostic(); d.modules(f.modules, f.paths);
+    const r = d.snapshot(), item = r.files.knowledge.cases[0]!;
+    if (kind === 'ordinal') item.ordinal = 14;
+    if (kind === 'category') Object.assign(item, { failureCategory: secret, firstErrorCategory: secret });
+    if (kind === 'state') Object.assign(item, { state: secret });
+    if (kind === 'failed-null') item.state = 'failed';
+    if (kind === 'passed-error') item.failureCategory = 'unknown';
+    if (kind === 'duplicate') r.files.knowledge.cases[1]!.ordinal = 1;
+    if (kind === 'extra') r.files.knowledge.cases.push({ ...item, ordinal: 14 });
+    if (kind === 'file') Object.assign(r.files, { [secret]: r.files.knowledge });
+    await expect(persistVitestDiagnostic(r, f.run, { io: f.io, verifyDirectory: f.verifyDirectory })).rejects.toThrow();
+    expect(f.io.writeFile).not.toHaveBeenCalled();
   });
   it('bounds module observation without trusting or persisting foreign paths', () => {
     const d = createVitestDiagnostic();
