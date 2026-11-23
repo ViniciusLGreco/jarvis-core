@@ -9,46 +9,91 @@ import {
   closeProtectedTestApplication,
 } from './support/application.js';
 import { KnowledgeFixtures } from './support/fixtures.js';
+import {
+  createKnowledgeEvidence,
+  type KnowledgeEvidence,
+} from './support/functional-evidence.js';
 
 describe('Knowledge API (e2e)', () => {
   let app: INestApplication<App>;
   let worker:
     Awaited<ReturnType<typeof createProtectedTestApplication>> | undefined;
   let fixtures: KnowledgeFixtures<request.Response> | undefined;
+  let evidence: KnowledgeEvidence | undefined;
 
   beforeAll(async () => {
     worker = await createProtectedTestApplication();
     app = worker.application;
+    evidence = await createKnowledgeEvidence(worker.config);
     const repository = app.get(DataSource).getRepository(KnowledgeSource);
-    fixtures = new KnowledgeFixtures(worker.config.runId, {
-      post: async (payload) =>
-        request(app.getHttpServer())
-          .post('/api/v1/knowledge')
-          .send(payload)
-          .ok(() => true)
-          .timeout({ response: 5000, deadline: 5000 }),
-      get: async (id) =>
-        request(app.getHttpServer())
-          .get(`/api/v1/knowledge/${id}`)
-          .timeout({ response: 5000, deadline: 5000 })
-          .ok(() => true)
-          .timeout({ response: 5000, deadline: 5000 }),
-      list: async (page, limit) =>
-        request(app.getHttpServer())
-          .get(`/api/v1/knowledge?page=${page}&limit=${limit}`)
-          .timeout({ response: 5000, deadline: 5000 })
-          .ok(() => true)
-          .timeout({ response: 5000, deadline: 5000 }),
-      softDelete: async (id) => repository.softDelete(id),
-    });
+    fixtures = evidence.wrap(
+      new KnowledgeFixtures(worker.config.runId, {
+        post: async (payload) =>
+          evidence!.perform(
+            'post',
+            'create',
+            evidence!.ordinal === 5 ? 400 : 201,
+            async () =>
+              request(app.getHttpServer())
+                .post('/api/v1/knowledge')
+                .send(payload)
+                .ok(() => true)
+                .timeout({ response: 5000, deadline: 5000 }),
+          ),
+        get: async (id) =>
+          evidence!.perform('get', 'request', 404, async () =>
+            request(app.getHttpServer())
+              .get(`/api/v1/knowledge/${id}`)
+              .timeout({ response: 5000, deadline: 5000 })
+              .ok(() => true)
+              .timeout({ response: 5000, deadline: 5000 }),
+          ),
+        list: async (page, limit) =>
+          evidence!.perform('list', 'request', 200, async () =>
+            request(app.getHttpServer())
+              .get(`/api/v1/knowledge?page=${page}&limit=${limit}`)
+              .timeout({ response: 5000, deadline: 5000 })
+              .ok(() => true)
+              .timeout({ response: 5000, deadline: 5000 }),
+          ),
+        softDelete: async (id) =>
+          evidence!.perform('cleanup', 'cleanup', null, async () =>
+            repository.softDelete(id),
+          ),
+      }),
+    );
   }, 55000);
 
-  afterEach(async () => {
+  beforeEach(({ task }) => {
+    const cases =
+      task.suite?.tasks.filter((item) => item.type === 'test') ?? [];
+    evidence?.start(cases.indexOf(task) + 1);
+  });
+
+  afterEach(async ({ task }) => {
+    evidence?.caseFailure(task.result?.errors);
     await fixtures?.cleanup();
   });
 
   afterAll(async () => {
-    await closeProtectedTestApplication(worker, fixtures);
+    let failed = false,
+      primary: unknown;
+    try {
+      await closeProtectedTestApplication(worker, fixtures);
+    } catch (error) {
+      failed = true;
+      primary = error;
+    } finally {
+      try {
+        evidence?.close();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          primary = error;
+        }
+      }
+    }
+    if (failed) throw primary;
   }, 30000);
 
   it('POST and GET should persist and retrieve a knowledge source', async () => {
@@ -64,20 +109,24 @@ describe('Knowledge API (e2e)', () => {
 
     const created = await fixtures!.create(payload);
 
-    expect(created.body.id).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-    );
+    await evidence!.perform('assertion', 'assertion', null, async () => {
+      expect(created.body.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
 
-    expect(created.body.title).toBe(payload.title);
+      expect(created.body.title).toBe(payload.title);
+    });
 
     const { response: listed, item: found } = await fixtures!.listed(
       created.body.id,
     );
 
-    expect(found).toBeDefined();
-    expect(found.title).toBe(payload.title);
-    expect(found).not.toHaveProperty('content');
-    expect(listed.body.pagination.limit).toBe(100);
+    await evidence!.perform('assertion', 'assertion', null, async () => {
+      expect(found).toBeDefined();
+      expect(found.title).toBe(payload.title);
+      expect(found).not.toHaveProperty('content');
+      expect(listed.body.pagination.limit).toBe(100);
+    });
   });
 
   it('GET /:id should return an individual knowledge source', async () => {

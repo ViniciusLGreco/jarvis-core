@@ -200,6 +200,10 @@ import {HealthController} from '../../src/health/health.controller.js';
 import {HealthService} from '../../src/health/health.service.js';
 import {configureHttpApp} from '../../src/http-setup.js';
 const metrics=vi.hoisted(()=>({created:0,closed:0,pages:[],physical:0}));
+vi.mock('../support/functional-evidence.js',async original=>{
+ const actual=await original();
+ return {...actual,createKnowledgeEvidence:async()=>new actual.KnowledgeEvidence(line=>{JSON.parse(line);})};
+});
 vi.mock('../support/application.js',async original=>{
  const actual=await original();
  return {...actual,createProtectedTestApplication:async()=>{
