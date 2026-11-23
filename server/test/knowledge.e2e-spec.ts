@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import type { Server } from 'node:http';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { DataSource } from 'typeorm';
@@ -25,7 +26,9 @@ describe('Knowledge API (e2e)', () => {
     worker = await createProtectedTestApplication();
     app = worker.application;
     evidence = await createKnowledgeEvidence(worker.config);
-    const repository = app.get(DataSource).getRepository(KnowledgeSource);
+    const source = app.get(DataSource);
+    evidence.attach(app.getHttpServer() as Server, source);
+    const repository = source.getRepository(KnowledgeSource);
     fixtures = evidence.wrap(
       new KnowledgeFixtures(worker.config.runId, {
         post: async (payload) =>
@@ -148,10 +151,12 @@ describe('Knowledge API (e2e)', () => {
 
   it('should return 404 when the knowledge source does not exist', async () => {
     const id = await fixtures!.missingId();
-    await request(app.getHttpServer())
-      .get(`/api/v1/knowledge/${id}`)
-      .timeout({ response: 5000, deadline: 5000 })
-      .expect(404);
+    await evidence!.perform('get', 'request', 404, async () =>
+      request(app.getHttpServer())
+        .get(`/api/v1/knowledge/${id}`)
+        .timeout({ response: 5000, deadline: 5000 })
+        .expect(404),
+    );
   });
 
   it('should reject invalid UUID parameters', async () => {
@@ -224,13 +229,15 @@ describe('Knowledge API (e2e)', () => {
 
   it('PATCH should return 404 for a nonexistent knowledge source', async () => {
     const id = await fixtures!.missingId();
-    await request(app.getHttpServer())
-      .patch(`/api/v1/knowledge/${id}`)
-      .timeout({ response: 5000, deadline: 5000 })
-      .send({
-        title: 'Novo título',
-      })
-      .expect(404);
+    await evidence!.perform('patch', 'request', 404, async () =>
+      request(app.getHttpServer())
+        .patch(`/api/v1/knowledge/${id}`)
+        .timeout({ response: 5000, deadline: 5000 })
+        .send({
+          title: 'Novo título',
+        })
+        .expect(404),
+    );
   });
 
   it('DELETE should logically delete a knowledge source', async () => {
@@ -266,10 +273,12 @@ describe('Knowledge API (e2e)', () => {
 
   it('DELETE should return 404 for a nonexistent knowledge source', async () => {
     const id = await fixtures!.missingId();
-    await request(app.getHttpServer())
-      .delete(`/api/v1/knowledge/${id}`)
-      .timeout({ response: 5000, deadline: 5000 })
-      .expect(404);
+    await evidence!.perform('delete', 'request', 404, async () =>
+      request(app.getHttpServer())
+        .delete(`/api/v1/knowledge/${id}`)
+        .timeout({ response: 5000, deadline: 5000 })
+        .expect(404),
+    );
   });
 
   it('DELETE should reject invalid UUID parameters', async () => {

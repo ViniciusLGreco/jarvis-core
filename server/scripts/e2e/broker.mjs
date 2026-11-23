@@ -652,7 +652,30 @@ export async function startBroker(options, { serverFactory = createServer } = {}
  * is re-attested on that physical client. No proof cache covers later clients.
  * Streams are refused. It is NOT installed in DatabaseModule in 3.11.4A.
  */
+const poolObservers = new WeakMap();
+
+// Local, opt-in E2E measurements. No client, SQL, row or capability is exposed.
+export function observeAttestedPool(pool, observer) {
+  const slot = poolObservers.get(pool);
+  ensure(slot && !slot.observer && typeof observer === 'function', 'SESSION_MISMATCH');
+  slot.observer = observer;
+  return () => { if (slot.observer === observer) slot.observer = undefined; };
+}
+
 export function createAttestedPool(pool, attest, { signal } = {}) {
+  const slot = { observer: undefined };
+  const notify = (callback, value) => {
+    try { const result = callback?.(value); if (result?.then) Promise.resolve(result).catch(() => {}); return result; }
+    catch { /* Measurement cannot change authorization or query results. */ }
+  };
+  const measured = (stage, action) => {
+    if (!slot.observer) return action();
+    const done = notify(slot.observer, stage);
+    return (async () => {
+      try { const result = await action(); if (typeof done === 'function') notify(done); return result; }
+      catch (error) { if (typeof done === 'function') notify(done, error); throw error; }
+    })();
+  };
   const connect = pool.connect.bind(pool);
   let poisoned = false;
   let ending;
@@ -667,7 +690,7 @@ export function createAttestedPool(pool, attest, { signal } = {}) {
   async function acquire() {
     ensure(!poisoned && !signal?.aborted, 'SESSION_MISMATCH');
     let client;
-    try { client = await connect(); }
+    try { client = await measured('pool', connect); }
     catch { poisoned = true; throw new IsolationFailure('AUTHENTICATION_FAILED'); }
     let released = false, releaseRequested = false, destroy = false, pending = 0, session;
     const clientEvents = new EventEmitter();
@@ -688,13 +711,13 @@ export function createAttestedPool(pool, attest, { signal } = {}) {
     const check = async () => {
       try {
         ensure(!releaseRequested && !poisoned && !signal?.aborted, 'SESSION_MISMATCH');
-        const result = await client.query(SESSION_SQL);
+        const result = await measured('session-check', () => client.query(SESSION_SQL));
         ensure(!releaseRequested && !poisoned && !signal?.aborted, 'SESSION_MISMATCH');
         const row = result.rows?.[0];
         ensure(result.rows?.length === 1 && row?.username === 'jarvis_app' && row.database === 'jarvis_core' &&
           Number.isSafeInteger(row.pid) && row.pid > 0 && typeof row.application_name === 'string', 'SESSION_MISMATCH');
         if (session) ensure(row.pid === session.pid && row.application_name === session.application_name, 'SESSION_MISMATCH');
-        await attest(row); // Client protocol must verify the fresh signed response.
+        await measured('attestation', () => attest(row)); // Verify the fresh signed response.
         ensure(!releaseRequested && !poisoned && !signal?.aborted, 'SESSION_MISMATCH');
         session = { pid: row.pid, application_name: row.application_name };
       } catch { poisoned = true; release(new IsolationFailure('SESSION_MISMATCH')); throw new IsolationFailure('SESSION_MISMATCH'); }
@@ -710,7 +733,10 @@ export function createAttestedPool(pool, attest, { signal } = {}) {
         // Query objects/streams can execute code on the original connection.
         await check();
         ensure(!poisoned && !signal?.aborted && !releaseRequested, 'SESSION_MISMATCH');
-        try { return await client.query(...args); }
+        const stage = /^(?:START TRANSACTION|BEGIN)\b/i.test(args[0].trim()) ? 'transaction-begin'
+          : /^COMMIT\b/i.test(args[0].trim()) ? 'commit'
+            : /^ROLLBACK\b/i.test(args[0].trim()) ? 'rollback' : 'query';
+        try { return await measured(stage, () => client.query(...args)); }
         catch { throw new IsolationFailure('PROCESS_FAILED'); }
       }).finally(() => { pending--; flushRelease(); });
       queue = operation.then(() => undefined, () => undefined);
@@ -748,6 +774,7 @@ export function createAttestedPool(pool, attest, { signal } = {}) {
       return callbackResult(operation, callback);
     },
   });
+  poolObservers.set(poolFacade, slot);
   return poolFacade;
 }
 

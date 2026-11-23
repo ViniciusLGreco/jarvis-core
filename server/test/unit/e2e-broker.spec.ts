@@ -705,6 +705,29 @@ describe('simulated attestation broker and physical pool connections', () => {
   function client(pid: number) {
     return { query: vi.fn(async (sql: string) => ({ rows: sql === SESSION_SQL ? [{ pid, username: 'jarvis_app', database: 'jarvis_core', application_name: 'fixed-session-identity' }] : [{ value: 1 }] })), release: vi.fn() };
   }
+  it('keeps pool timing passive, opt-in and detached without exposing SQL or physical sessions', async () => {
+    const raw = client(100), attest = vi.fn(), pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, attest);
+    const stages: string[] = [], completed: unknown[] = [];
+    expect(() => broker.observeAttestedPool({}, () => {})).toThrow('SESSION_MISMATCH');
+    const detach = broker.observeAttestedPool(pool, stage => { stages.push(stage); return error => { completed.push(error); }; });
+    expect(() => broker.observeAttestedPool(pool, () => {})).toThrow('SESSION_MISMATCH');
+    const c = await pool.connect();
+    await c.query('START TRANSACTION'); await c.query('INSERT INTO synthetic VALUES ($1)', ['synthetic-sensitive']); await c.query('COMMIT'); c.release();
+    expect(stages).toEqual(['pool', 'session-check', 'attestation', 'session-check', 'attestation', 'transaction-begin', 'session-check', 'attestation', 'query', 'session-check', 'attestation', 'commit']);
+    expect(completed).toEqual(stages.map(() => undefined)); expect(attest).toHaveBeenCalledTimes(4);
+    detach(); detach(); const count = stages.length;
+    const next = await pool.connect(); next.release(); expect(stages).toHaveLength(count);
+    expect(raw.release).toHaveBeenCalledTimes(2);
+  });
+  it('does not let faulty measurements bypass identity rejection or change query results', async () => {
+    const raw = client(100), attest = vi.fn(), pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValue(raw) }, attest);
+    const detach = broker.observeAttestedPool(pool, () => { throw Error('synthetic-sensitive'); });
+    const c = await pool.connect(); expect(await c.query('SELECT 1')).toEqual({ rows: [{ value: 1 }] });
+    detach(); broker.observeAttestedPool(pool, () => () => { throw Error('synthetic-sensitive'); });
+    attest.mockRejectedValueOnce(Error('synthetic-sensitive'));
+    await expect(c.query('SELECT 2')).rejects.toThrow('SESSION_MISMATCH');
+    expect(raw.query).not.toHaveBeenCalledWith('SELECT 2'); expect(raw.release).toHaveBeenCalledOnce();
+  });
   it('attests each acquired physical connection and each query without sharing proof', async () => {
     const first = client(100), second = client(200), attest = vi.fn();
     const pool = broker.createAttestedPool({ connect: vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second) }, attest);

@@ -1,6 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import type {
+  BrokerModule,
+  PoolTimingStage,
+} from '../../scripts/postgres/isolation.mjs';
 import { mkdir, readFile, unlink, rmdir } from 'node:fs/promises';
 import { vi } from 'vitest';
 import { KnowledgeFixtures } from '../support/fixtures.js';
@@ -284,5 +296,281 @@ describe('bounded safe Knowledge harness evidence', () => {
       await unlink(path).catch(() => {});
       await rmdir(directory);
     }
+  });
+});
+
+describe('monotonic local Knowledge stage measurements', () => {
+  function timingFixture() {
+    let clock = 0,
+      observer!: Parameters<BrokerModule['observeAttestedPool']>[1];
+    const lines: string[] = [],
+      detach = vi.fn();
+    const evidence = new KnowledgeEvidence(
+      (line) => {
+        lines.push(line);
+      },
+      () => {},
+      {
+        now: () => clock,
+        observePool: (_pool, callback) => {
+          observer = callback;
+          return detach;
+        },
+      },
+    );
+    const server = createServer(),
+      original: unknown = Reflect.get(server, 'emit');
+    evidence.attach(server, {});
+    evidence.start(1);
+    const response = Object.assign(new EventEmitter(), {
+      statusCode: 201,
+      headersSent: false,
+    });
+    const emit = () =>
+      server.emit(
+        'request',
+        { method: 'POST' } as IncomingMessage,
+        response as unknown as ServerResponse,
+      );
+    return {
+      evidence,
+      lines,
+      server,
+      original,
+      response,
+      emit,
+      detach,
+      advance: (ms: number) => {
+        clock += ms;
+      },
+      span: (stage: PoolTimingStage) =>
+        observer(stage) as (error?: unknown) => void,
+      events: () =>
+        lines.map((line) => functionalEvidenceSchema.parse(JSON.parse(line))),
+    };
+  }
+  it('orders pool, fresh identity, attestation, BEGIN, query, COMMIT and HTTP response using a monotonic clock', () => {
+    const f = timingFixture();
+    f.server.on('request', () => {
+      const measure = (stage: PoolTimingStage, elapsed: number) => {
+        const done = f.span(stage);
+        f.advance(elapsed);
+        done();
+      };
+      measure('pool', 2);
+      measure('session-check', 3);
+      measure('attestation', 4);
+      measure('transaction-begin', 5);
+      measure('query', 6);
+      measure('commit', 7);
+      f.response.emit('finish');
+    });
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(-999999);
+    try {
+      f.emit();
+    } finally {
+      wall.mockRestore();
+    }
+    expect(
+      f
+        .events()
+        .slice(1)
+        .map((e) => [e.operation, e.durationMs]),
+    ).toEqual([
+      ['pool', 2],
+      ['session-check', 3],
+      ['attestation', 4],
+      ['transaction-begin', 5],
+      ['query', 6],
+      ['commit', 7],
+      ['transaction', 18],
+      ['http-response', 27],
+    ]);
+    expect(f.events().at(-1)).toMatchObject({
+      file: 'knowledge',
+      ordinal: 1,
+      httpStatus: 201,
+      pending: false,
+      transactionActive: false,
+    });
+    f.evidence.close();
+    expect(Reflect.get(f.server, 'emit')).toBe(f.original);
+    expect(f.detach).toHaveBeenCalledOnce();
+    expect(f.response.listenerCount('finish')).toBe(0);
+    expect(f.response.listenerCount('close')).toBe(0);
+  });
+  it.each(['pool', 'attestation', 'query'] as const)(
+    'keeps timeout and pending %s before its late completion under the original ordinal',
+    async (stage) => {
+      const f = timingFixture();
+      let finish!: () => void;
+      f.server.on('request', () => {
+        finish = f.span(stage);
+      });
+      const timeout = Object.assign(new Error(secret), {
+        code: 'ECONNABORTED',
+        timeout: 5000,
+      });
+      await expect(
+        f.evidence.perform('post', 'create', 201, async () => {
+          f.emit();
+          f.advance(5000);
+          throw timeout;
+        }),
+      ).rejects.toBe(timeout);
+      f.evidence.start(2);
+      f.advance(600);
+      finish();
+      f.response.statusCode = 201;
+      f.response.emit('finish');
+      const failures = f.events().filter((e) => e.outcome === 'failed');
+      expect(failures[0]).toMatchObject({
+        operation: 'post',
+        category: 'timeout',
+        ordinal: 1,
+        durationMs: 5000,
+      });
+      expect(
+        failures.find((e) => e.operation === 'client-timeout'),
+      ).toMatchObject({
+        pending: true,
+        pendingStages: [stage],
+        durationMs: 5000,
+      });
+      expect(
+        f
+          .events()
+          .find((e) => e.operation === stage && e.outcome === 'completed'),
+      ).toMatchObject({
+        ordinal: 1,
+        durationMs: 5600,
+        clientExpired: true,
+        pending: false,
+      });
+      expect(f.events().at(-1)).toMatchObject({
+        ordinal: 1,
+        httpStatus: 201,
+        durationMs: 5600,
+        clientExpired: true,
+      });
+      expect(f.evidence.ordinal).toBe(2);
+      expect(f.lines.join('')).not.toContain(secret);
+      f.evidence.close();
+    },
+  );
+  it('does not report a framework failure or a closed socket as a completed HTTP response', () => {
+    const f = timingFixture();
+    f.server.on('request', () => {
+      f.span('query');
+    });
+    f.emit();
+    f.advance(5000);
+    f.evidence.caseFailure([new Error(secret)]);
+    f.response.emit('close');
+    expect(f.events().at(-1)).toMatchObject({
+      operation: 'http-response',
+      outcome: 'failed',
+      httpStatus: null,
+      pending: true,
+    });
+    expect(f.events().some((e) => e.operation === 'client-timeout')).toBe(
+      false,
+    );
+    f.evidence.close();
+  });
+  it('retains a confirmed open transaction and pending commit at client timeout, then records its late completion', async () => {
+    const f = timingFixture();
+    let commit!: (error?: unknown) => void;
+    f.server.on('request', () => {
+      const begin = f.span('transaction-begin');
+      f.advance(2);
+      begin();
+      commit = f.span('commit');
+    });
+    await expect(
+      f.evidence.perform('post', 'create', 201, async () => {
+        f.emit();
+        f.advance(5000);
+        throw { code: 'TIMEOUT' };
+      }),
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(
+      f.events().find((e) => e.operation === 'client-timeout'),
+    ).toMatchObject({
+      pendingStages: ['commit'],
+      pending: true,
+      transactionActive: true,
+    });
+    f.advance(10);
+    commit();
+    expect(f.events().at(-1)).toMatchObject({
+      operation: 'transaction',
+      durationMs: 5012,
+      transactionActive: false,
+      clientExpired: true,
+    });
+    f.evidence.close();
+  });
+  it('refuses attachment to an ordinary pool and leaves its HTTP server unchanged', () => {
+    const server = createServer(),
+      original: unknown = Reflect.get(server, 'emit');
+    const evidence = new KnowledgeEvidence(() => {});
+    expect(() => evidence.attach(server, { driver: { master: {} } })).toThrow(
+      'SESSION_MISMATCH',
+    );
+    expect(Reflect.get(server, 'emit')).toBe(original);
+    evidence.close();
+  });
+  it('shares the native protected pool registry rather than a Vite copy and preserves opt-in isolation', async () => {
+    const broker = createRequire(import.meta.url)(
+      fileURLToPath(new URL('../../scripts/e2e/broker.mjs', import.meta.url)),
+    ) as BrokerModule;
+    const raw = {
+      query: vi.fn(async () => ({
+        rows: [
+          {
+            username: 'jarvis_app',
+            database: 'jarvis_core',
+            pid: 123,
+            application_name: 'synthetic',
+          },
+        ],
+      })),
+      release: vi.fn(),
+    };
+    const attest = vi.fn(),
+      pool = broker.createAttestedPool({ connect: async () => raw }, attest);
+    const server = createServer();
+    const events: FunctionalEvidence[] = [];
+    const evidence = new KnowledgeEvidence((line) => {
+      events.push(functionalEvidenceSchema.parse(JSON.parse(line)));
+    });
+    evidence.attach(server, { driver: { master: pool } });
+    evidence.start(1);
+    let work!: Promise<void>;
+    server.on('request', () => {
+      work = (async () => {
+        const c = await pool.connect();
+        await c.query('SELECT synthetic');
+        c.release();
+      })();
+    });
+    server.emit(
+      'request',
+      { method: 'GET' } as IncomingMessage,
+      new EventEmitter() as ServerResponse,
+    );
+    await work;
+    expect(events.filter((e) => e.operation === 'attestation')).toHaveLength(2);
+    expect(attest).toHaveBeenCalledTimes(2);
+    expect(raw.release).toHaveBeenCalledOnce();
+    const count = events.length;
+    evidence.close();
+    const c = await pool.connect();
+    c.release();
+    expect(events).toHaveLength(count);
+    expect(events.map((e) => JSON.stringify(e)).join('')).not.toContain(
+      'synthetic',
+    );
   });
 });

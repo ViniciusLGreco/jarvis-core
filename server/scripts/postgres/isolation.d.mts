@@ -116,7 +116,9 @@ export interface BootstrapLease {
   driver(pg: unknown): unknown;
   assertDataSource(source: unknown): void;
 }
+export type PoolTimingStage = 'pool' | 'session-check' | 'attestation' | 'query' | 'transaction-begin' | 'commit' | 'rollback';
 export interface BrokerModule {
+  observeAttestedPool(pool: unknown, observer: (stage: PoolTimingStage) => void | ((error?: unknown) => void)): () => void;
   createWorkerLaunch(authority: unknown, context: WorkerContext, options?: { signal?: AbortSignal; timeout?: number; onRevoke?: (origin: string, child?: ChildProcess) => void }): WorkerLaunch;
   initializePrivateWorker(options?: { signal?: AbortSignal; timeout?: number }): Promise<PrivateWorker>;
   getPrivateWorker(): PrivateWorker;
