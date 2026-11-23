@@ -2,7 +2,7 @@ import type { z } from 'zod';
 import type { ChildProcess } from 'node:child_process';
 
 export interface WorkerBootstrapProtocol {
-  bindWorkerChannel(child: ChildProcess, authority: unknown, options?: { signal?: AbortSignal; timeout?: number; clock?: ProtocolClockSource }): { close(): void };
+  bindWorkerChannel(child: ChildProcess, authority: unknown, options?: { signal?: AbortSignal; timeout?: number; sessionTimeout?: number; clock?: ProtocolClockSource }): { close(): void };
   receiveWorkerAuthority(context: WorkerContext, applicationName: string, options?: { signal?: AbortSignal; timeout?: number; clock?: ProtocolClockSource }): Promise<object>;
 }
 
@@ -17,7 +17,9 @@ export interface WorkerExchange {
   contextDigest: string; nonce: string; scope: 'bootstrap' | 'check' | 'session'; applicationName: string;
   budgetMs: number; sessionPid?: number; mac: string;
 }
-export interface WorkerChallenge extends WorkerExchange { challenge: string; validForMs: number; grantRemainingMs: number; }
+export interface WorkerChallenge extends WorkerExchange {
+  challenge: string; validForMs: number; authorizationRemainingMs: number; sessionRemainingMs: number;
+}
 export const workerGrantSchema: z.ZodType<WorkerGrant>;
 export const workerRequestSchema: z.ZodType<WorkerExchange & { type: 'jarvis-worker-request' }>;
 export const workerChallengeSchema: z.ZodType<WorkerChallenge & { type: 'jarvis-worker-challenge' }>;

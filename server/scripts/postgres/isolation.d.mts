@@ -117,7 +117,7 @@ export interface BootstrapLease {
   assertDataSource(source: unknown): void;
 }
 export interface BrokerModule {
-  createWorkerLaunch(authority: unknown, context: WorkerContext, options?: { signal?: AbortSignal; onRevoke?: (origin: string, child?: ChildProcess) => void }): WorkerLaunch;
+  createWorkerLaunch(authority: unknown, context: WorkerContext, options?: { signal?: AbortSignal; timeout?: number; onRevoke?: (origin: string, child?: ChildProcess) => void }): WorkerLaunch;
   initializePrivateWorker(options?: { signal?: AbortSignal; timeout?: number }): Promise<PrivateWorker>;
   getPrivateWorker(): PrivateWorker;
   issueBootstrapLease(authority: unknown, context: WorkerContext, applicationName: string, signal?: AbortSignal): Promise<BootstrapLease>;

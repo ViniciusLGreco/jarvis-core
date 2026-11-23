@@ -307,6 +307,36 @@ describe('protected default Vitest adapter with synthetic runtime', () => {
     const options = { authority: service.authority, createVitest: factory as unknown as typeof createVitest };
     return { ...f, runOptions: f.options, service, paths, result, modules, runtime, factory, options };
   }
+  it.each([1234, 180000])('bounds the launch by execution and broker deadlines for a %i ms budget', async timeout => {
+    vi.useFakeTimers();
+    const f = await adapterFixture();
+    try {
+      const launch = brokerModule.createWorkerLaunch(f.service.authority, f.context, { timeout });
+      launch.assert();
+      const duration = Math.min(timeout, 60000);
+      await vi.advanceTimersByTimeAsync(duration - 1);
+      launch.assert();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(launch.signal.aborted).toBe(true);
+      expect(() => launch.assert()).toThrow('TIMEOUT');
+    } finally { await f.service.close(); }
+  });
+  it('checks the absolute execution deadline even when its timer callback is delayed', async () => {
+    vi.useFakeTimers();
+    const f = await adapterFixture();
+    try {
+      const launch = brokerModule.createWorkerLaunch(f.service.authority, f.context, { timeout: 1000 });
+      vi.setSystemTime(Date.now() + 1000);
+      expect(() => launch.assert()).toThrow('TIMEOUT');
+      expect(launch.signal.aborted).toBe(true);
+    } finally { await f.service.close(); }
+  });
+  it.each([0, -1, Infinity, NaN, 180001])('refuses a non-finite or unauthorized execution budget %s', async timeout => {
+    const f = await adapterFixture();
+    try {
+      expect(() => brokerModule.createWorkerLaunch(f.service.authority, f.context, { timeout })).toThrow('ATTESTATION_FAILED');
+    } finally { await f.service.close(); }
+  });
   it('composes the orchestrator and default adapter, selects exactly 2 + 13 results and closes before logs', async () => {
     const f = await adapterFixture();
     vi.mocked(f.effects.vitest).mockImplementation((context, control) => runner.startProtectedVitest(context,
@@ -480,6 +510,12 @@ test('protected application in actual Vitest worker',async({task})=>{
   await request(worker.application.getHttpServer()).get('/health').expect(404);
   await Promise.all([worker.application.get(DataSource).query('SELECT synthetic one'),worker.application.get(DataSource).query('SELECT synthetic two')]);
   expect(metrics.queries).toBe(2);expect(metrics.reads).toBe(1);
+  if(mode==='session-long'){
+   const originalNow=Date.now.bind(Date);
+   vi.spyOn(Date,'now').mockImplementation(()=>originalNow()+31000);
+   await worker.application.get(DataSource).query('SELECT synthetic after bootstrap expiry');
+   expect(metrics.queries).toBe(3);
+  }
   if(mode==='reuse'){
    let refused=false;try{await createProtectedTestApplication();}catch{refused=true;}expect(refused).toBe(true);
   }
@@ -508,9 +544,10 @@ process.once('message',async({context,mode})=>{
  if(defaultAdapter)mode=mode.slice('adapter-'.length);
  const trace={pids:[],privatePids:[],requests:0,answers:0,responses:0,sessions:0,appImports:0,premature:false,
   afterRpcStop:0,stdoutBytes:0,stderrBytes:0,businessQueries:0,unexpectedStdout:false,
-  rpcSecretLeak:false,outputSecretLeak:false,argvSecretLeak:false};
+  rpcSecretLeak:false,outputSecretLeak:false,argvSecretLeak:false,privateClosed:0};
  const secrets=new Set(['S'.repeat(64),'P'.repeat(64)]),argvRecords=[];
  const metas=[],nativeOperations=[],outputClosed=[],nonceSet=new Set(),cancel=new AbortController();let identityCalls=0,wall=10000;
+ let activeChild,rpcFailure=false,knowledgeCompleted=0,injected=false;
  const sleep=ms=>{const promise=new Promise(ok=>setTimeout(ok,ms));nativeOperations.push(promise);return promise;};
  const server=Object.assign(new EventEmitter(),{listening:true,listen:(_,done)=>done(),address:()=>({address:'127.0.0.1',port:55434}),close:done=>{server.listening=false;done();},closeAllConnections(){}});
  const service=await broker.startBroker({context,capability:'S'.repeat(64),admin:{query:async(sql,args)=>{
@@ -518,18 +555,20 @@ process.once('message',async({context,mode})=>{
   trace.sessions++;return {rows:[{pid:args[0],usename:mode==='session-mismatch'?'jarvis_admin':'jarvis_app',datname:'jarvis_core',application_name:args[3],backend_start:new Date(1)}]};
  }},verifyIdentity:async()=>{
   identityCalls++;
+  if(identityCalls===2&&mode==='identity-after-bootstrap')throw Error('SYNTHETIC_IDENTITY_FAILED');
   if(identityCalls===1&&mode==='timeout')await sleep(5200);
   if(identityCalls===1&&mode==='cancel'){setTimeout(()=>cancel.abort(),20);await sleep(100);}
   if(identityCalls===1&&mode==='closed')await service.close();
- },verifyPaths:async()=>{},...(mode==='expiry'?{now:()=>wall,deadline:70000}:{deadline:Date.now()+60000})},{serverFactory:()=>server});
+ },verifyPaths:async()=>{},...(['expiry','session-parent-limit'].includes(mode)?{now:()=>wall,deadline:70000}:{deadline:Date.now()+60000})},{serverFactory:()=>server});
  const nativeSpawn=ChildProcess.prototype.spawn;
  ChildProcess.prototype.spawn=function(...args){
   argvRecords.push(JSON.stringify(args[0]?.args??[]));
   const result=nativeSpawn.apply(this,args);trace.pids.push(this.pid);
   const stream=this.stdio?.[4];if(!stream)return result;
+  activeChild=this;
   trace.privatePids.push(this.pid);let input='',rpcStopped=false;
   const nativeSend=this.send.bind(this);
-  this.send=(message,...rest)=>{const payload=JSON.stringify(message);if([...secrets].some(secret=>payload.includes(secret)))trace.rpcSecretLeak=true;return nativeSend(message,...rest);};
+  this.send=(message,...rest)=>{if(rpcFailure){rpcFailure=false;throw Error('SYNTHETIC_RPC_SEND_FAILED');}const payload=JSON.stringify(message);if([...secrets].some(secret=>payload.includes(secret)))trace.rpcSecretLeak=true;return nativeSend(message,...rest);};
   this.on('message',m=>{if(m.type==='stopped'&&m.__vitest_worker_response__)rpcStopped=true;});
   let stdout='';
   this.stdout.on('data',b=>{trace.stdoutBytes+=b.length;stdout+=b;});this.stderr.on('data',b=>{trace.stderrBytes+=b.length;});
@@ -537,7 +576,7 @@ process.once('message',async({context,mode})=>{
    const marker='JARVIS_SYNTHETIC_QUERY\n';trace.businessQueries+=stdout.split(marker).length-1;
    if(stdout.replaceAll(marker,'')!=='')trace.unexpectedStdout=true;ok();
   })));
-  stream.once('close',()=>{if(rpcStopped)trace.afterRpcStop++;});
+  stream.once('close',()=>{trace.privateClosed++;if(rpcStopped)trace.afterRpcStop++;});
   stream.on('data',chunk=>{input+=chunk;let end;while((end=input.indexOf('\n'))>=0){
    const message=JSON.parse(input.slice(0,end));input=input.slice(end+1);
    if(message.type==='jarvis-worker-request'){trace.requests++;nonceSet.add(message.nonce);}
@@ -585,7 +624,16 @@ process.once('message',async({context,mode})=>{
  const syntheticFactory=async(kind,options,overrides,streams)=>{
   const paths=options.include.map(file=>resolve(root,file).replaceAll('\\','/'));
   return createVitest(kind,{...options,provide:{run:context.runId,parent:process.pid,mode},
-    reporters:[{onTestCaseResult(test){metas.push(test.meta());}}]},
+    reporters:[{
+     onTestCaseReady(test){
+      if(!test.module.moduleId.endsWith('/knowledge.e2e-spec.ts')||knowledgeCompleted<1||injected)return;
+      injected=true;
+      if(mode==='session-parent-limit')wall=70000;
+      if(mode==='physical-channel')activeChild.stdio[4].destroy();
+      if(mode==='rpc-error')rpcFailure=true;
+     },
+     onTestCaseResult(test){metas.push(test.meta());if(test.module.moduleId.endsWith('/knowledge.e2e-spec.ts'))knowledgeCompleted++;}
+    }]},
     {...overrides,plugins:[{name:'jarvis-default-adapter-synthetic',enforce:'pre',
       load:id=>{
        if(!paths.includes(id))return;
@@ -635,7 +683,7 @@ process.send({ready:true});
     trace: {pids:number[];privatePids:number[];requests:number;answers:number;responses:number;sessions:number;
       appImports:number;premature:boolean;afterRpcStop:number;stdoutBytes:number;stderrBytes:number;
       businessQueries:number;unexpectedStdout:boolean;
-      rpcSecretLeak:boolean;outputSecretLeak:boolean;argvSecretLeak:boolean};
+      rpcSecretLeak:boolean;outputSecretLeak:boolean;argvSecretLeak:boolean;privateClosed:number};
     metas: {workerPid:number;rpcAvailable:boolean;reads?:number;queries?:number;releases?:number;partialClosed?:number;refused?:boolean}[];
     distinctNonces:boolean; outputBytes:number;
   }
@@ -657,6 +705,7 @@ process.send({ready:true});
     expect(report.trace.unexpectedStdout).toBe(false);expect(report.trace.stderrBytes).toBe(0);
     expect(report.trace.rpcSecretLeak).toBe(false);expect(report.trace.outputSecretLeak).toBe(false);expect(report.trace.argvSecretLeak).toBe(false);
     expect(report.diagnosticSecretLeak).toBe(false);
+    expect(report.trace.privateClosed).toBe(report.trace.privatePids.length);
     return report;
   }
   it.each(['valid','premature','reuse'])('initializes protected Nest and two parallel queries with %s',async mode=>{
@@ -683,6 +732,23 @@ process.send({ready:true});
     expect(report.diagnostic?.files.health.counts).toEqual({passed:2,failed:0,skipped:0,pending:0});
     expect(report.diagnostic?.files.knowledge.counts).toEqual({passed:13,failed:0,skipped:0,pending:0});
   },20000);
+  it('runs all 2 + 13 cases with attested queries beyond the bootstrap budget using controlled worker clocks',async()=>{
+    const report=await executePool('adapter-session-long');
+    expect(report).toMatchObject({ok:true,counts:{passed:15,failed:0,skipped:0,errors:0}});
+    expect(report.trace.businessQueries).toBe(6);
+    expect(report.metas.filter(meta=>meta.queries===3)).toHaveLength(2);
+    expect(report.diagnostic?.workers.every(w=>w.handshake==='completed'&&w.exit!==null)).toBe(true);
+    expect(report.trace.afterRpcStop).toBe(2);
+  },20000);
+  it.each(['session-parent-limit','physical-channel','rpc-error','identity-after-bootstrap'])(
+    'revokes an authenticated worker safely on %s and closes every private channel',async mode=>{
+      const report=await executePool('adapter-'+mode);
+      expect(report.ok).toBe(false);
+      expect(report.diagnostic?.workers.some(w=>w.handshake==='completed')).toBe(true);
+      expect(report.diagnostic?.workers.every(w=>w.exit!==null)).toBe(true);
+      if(mode==='session-parent-limit')expect(report.diagnostic?.firstFailure?.category).toBe('TIMEOUT');
+      if(mode==='rpc-error')expect(report.diagnostic?.firstFailure?.category).toBe('rpc-send-exception');
+    },20000);
   it.each(['context','tampered','replay','grant-replay','expiry','timeout','cancel','closed','session-mismatch','worker-failure','partial-failure'])(
     'refuses default adapter execution on %s before a business query',async mode=>{
       const report=await executePool(`adapter-${mode}`);

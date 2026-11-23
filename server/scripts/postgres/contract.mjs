@@ -183,11 +183,15 @@ function exchangeBinding(value, context) {
 export const workerRequestSchema = z.strictObject({ type: z.literal('jarvis-worker-request'), ...exchangeShape }).superRefine(exchangeBinding);
 const challengeShape = {
   ...exchangeShape, challenge: hash, validForMs: z.number().int().min(1).max(5000),
-  grantRemainingMs: z.number().int().min(1).max(30000),
+  authorizationRemainingMs: z.number().int().min(1).max(180000),
+  sessionRemainingMs: z.number().int().min(1).max(180000),
 };
 function challengeBinding(value, context) {
   exchangeBinding(value, context);
-  if (value.validForMs > value.budgetMs || value.validForMs > value.grantRemainingMs) {
+  if (value.validForMs > value.budgetMs || value.validForMs > value.authorizationRemainingMs ||
+      value.authorizationRemainingMs > value.sessionRemainingMs ||
+      (value.scope === 'bootstrap' && value.authorizationRemainingMs > 30000) ||
+      (value.scope !== 'bootstrap' && value.authorizationRemainingMs !== value.sessionRemainingMs)) {
     context.addIssue({ code: 'custom', message: 'Invalid challenge budget.' });
   }
 }

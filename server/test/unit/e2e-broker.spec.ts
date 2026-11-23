@@ -393,7 +393,7 @@ describe('broker challenges and local temporal budgets across Node processes', (
       const controller = new AbortController(), send = process.send.bind(process), nonces = new Set();
       // The synthetic clock stays before expiry while real IPC is delivered.
       // Hold its 1ms timers as well; the parent retains a real watchdog.
-      if (mode === 'queue-near') {
+      if (mode === 'queue-near' || mode === 'session-before') {
         const nativeTimeout = globalThis.setTimeout;
         globalThis.setTimeout = (callback, delay, ...args) => delay <= 1
           ? {unref(){return this;}} : nativeTimeout(callback, delay, ...args);
@@ -405,6 +405,7 @@ describe('broker challenges and local temporal budgets across Node processes', (
         if (message.type === 'jarvis-worker-grant') grant = message;
         if (message.type === 'jarvis-worker-challenge') {
           if (mode === 'challenge-tampered') message.mac = '0'.repeat(64);
+          if (mode === 'challenge-session-budget') message.sessionRemainingMs++;
           if (mode === 'challenge-version') message.protocolVersion = 1;
           if (mode === 'challenge-legacy') message.expiresAt = 15000;
           if (mode === 'challenge-context' || mode === 'challenge-scope') {
@@ -461,7 +462,17 @@ describe('broker challenges and local temporal budgets across Node processes', (
         let reused = false; try {cfg.consumeE2eDatasourceAuthorization(issued.authorization,issued.config);} catch {reused = true;}
         phase = 'exercise';
         let results = [];
-        if (mode === 'grant-limit') {
+        if (mode.startsWith('session-')) {
+          const delta = mode === 'session-exact' ? 60000 : mode === 'session-before' ? 59999 : 31000;
+          mono += delta; wall += delta;
+          await lease.check();
+          let localExpired = false;
+          if (mode === 'session-no-renewal') {
+            mono += 29000; wall += 29000;
+            try { lease.assert(); } catch { localExpired = true; }
+          }
+          report = {ok:true,localExpired,reused,grantMs:grant.validForMs};
+        } else if (mode === 'grant-limit') {
           mono += 30000; wall += 30000;
           let localExpired = false; try {cfg.assertE2eBootstrapAuthorization(issued.authorization);} catch {localExpired = true;}
           report = {ok:true,localExpired,reused,grantMs:grant.validForMs};
@@ -494,7 +505,7 @@ describe('broker challenges and local temporal budgets across Node processes', (
   async function execute(mode: string, offset = 0, count = 0) {
     const f = fixture(); let mono = 1000, wall = 10000, identityCalls = 0, pathCalls = 0, queryCalls = 0, advanced = false;
     const nativeTimeout = globalThis.setTimeout;
-    const timeoutSpy = mode === 'queue-near' ? vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...args: Parameters<typeof setTimeout>) => {
+    const timeoutSpy = mode === 'queue-near' || mode === 'session-before' ? vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...args: Parameters<typeof setTimeout>) => {
       if (Number(args[1]) <= 1) {
         const held = { unref: () => held };
         return held as unknown as ReturnType<typeof setTimeout>;
@@ -507,17 +518,25 @@ describe('broker challenges and local temporal budgets across Node processes', (
       admin:{query:async()=>{queryCalls++;return {rows:[{count:1}]};}},
       verifyIdentity:async()=>{identityCalls++;if(mode==='expiry-during-verification'){mono+=1000;wall+=1000;}},
       verifyPaths:async()=>{pathCalls++;},
-      deadline:Date.now()+60000}, {serverFactory:()=>server});
+      deadline:Date.now()+(mode.startsWith('session-')?120000:60000)}, {serverFactory:()=>server});
     const child = spawn(process.execPath,['--input-type=module','-e',source], {windowsHide:true,stdio:['ignore','pipe','pipe','ipc'],
       env:{SystemRoot:process.env.SystemRoot,PATH:'',NODE_ENV:'test'}});
     let stdout = '', stderr = '', binding: {close():void}|undefined;
     child.stdout!.on('data',value=>{stdout+=String(value);}); child.stderr!.on('data',value=>{stderr+=String(value);});
     const budgets: number[] = [];
+    let requests = 0;
     child.on('message',(message:{test?:string;type?:string;budgetMs?:number;validForMs?:number})=>{
       if (message.test === 'init') child.send({context:f.context,mode,configModule,offset,count});
       if (message.test === 'ready') binding = broker.bindWorkerChannel(child,service.authority,{
-        timeout:30000,clock:mode==='natural'||mode==='event-loop'?undefined:{monotonicNow:()=>mono,wallNow:()=>wall}});
-      if (message.type === 'jarvis-worker-request') budgets.push(message.budgetMs!);
+        timeout:30000,...(mode.startsWith('session-') || mode==='grant-broker-exact' ? {sessionTimeout:60000} : {}),
+        clock:mode==='natural'||mode==='event-loop'?undefined:{monotonicNow:()=>mono,wallNow:()=>wall}});
+      if (message.type === 'jarvis-worker-request') {
+        budgets.push(message.budgetMs!); requests++;
+        if (requests === 3 && mode.startsWith('session-')) {
+          const delta = mode === 'session-exact' ? 60000 : mode === 'session-before' ? 59999 : 31000;
+          mono += delta; wall += delta;
+        }
+      }
       if (message.type === 'jarvis-worker-answer' && !advanced && ['challenge-exact','challenge-expired','challenge-before','grant-broker-exact'].includes(mode)) {
         advanced = true;
         const delta = mode==='grant-broker-exact'?30000:message.validForMs! + (mode==='challenge-expired'?1:mode==='challenge-before'?-1:0);
@@ -544,6 +563,18 @@ describe('broker challenges and local temporal budgets across Node processes', (
     const {report}=await execute('grant-limit');
     expect(report).toMatchObject({ok:true,grantMs:30000,localExpired:true,reused:true});
   });
+  it.each(['session-long', 'session-before'])('keeps authenticated authorization within its operational budget: %s',async mode=>{
+    const {report}=await execute(mode);
+    expect(report).toMatchObject({ok:true,grantMs:30000,reused:true});
+  });
+  it('expires the authenticated session at its exclusive operational limit',async()=>{
+    const {report}=await execute('session-exact');
+    expect(report).toMatchObject({ok:false,phase:'exercise',code:'TIMEOUT'});
+  });
+  it('does not renew the session deadline after a successful operation',async()=>{
+    const {report}=await execute('session-no-renewal');
+    expect(report).toMatchObject({ok:true,localExpired:true});
+  });
   it('accepts an answer one millisecond before the broker challenge deadline',async()=>{
     const {report}=await execute('challenge-before');
     expect(report).toMatchObject({ok:true,statuses:['fulfilled','fulfilled']});
@@ -553,7 +584,7 @@ describe('broker challenges and local temporal budgets across Node processes', (
     expect(report).toMatchObject({ok:false,phase:'handshake',code:'ATTESTATION_FAILED'});
     expect(identityCalls).toBe(0);
   });
-  it.each(['challenge-replay','challenge-tampered','challenge-context','challenge-scope','challenge-version','challenge-legacy',
+  it.each(['challenge-replay','challenge-tampered','challenge-session-budget','challenge-context','challenge-scope','challenge-version','challenge-legacy',
     'answer-tampered','answer-context','answer-scope','answer-session','answer-operation'])(
     'refuses %s without publishing local authorization',async mode=>{
       const {report}=await execute(mode);

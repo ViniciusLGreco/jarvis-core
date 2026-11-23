@@ -255,7 +255,7 @@ async function runProtectedVitest(input, { authority, signal, execute, createVit
   if (!authority) throw new IsolationFailure('INTEGRATION_PENDING');
   ensure(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 180000, 'VITEST_FAILED');
   const workerIds = new WeakMap();
-  const launch = createWorkerLaunch(authority, context, { signal,
+  const launch = createWorkerLaunch(authority, context, { signal, timeout,
     onRevoke: (origin, child) => diagnostic.revocation(origin, workerIds.get(child) ?? null),
   });
   diagnostic.stage('pool-init');

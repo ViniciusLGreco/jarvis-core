@@ -397,13 +397,13 @@ describe('revocation observation with the actual broker and synthetic adapters',
       try {
         const launch = actual.createWorkerLaunch(service.authority, f.context, { signal: abort.signal, onRevoke: observed });
         if (mode === 'cancel') abort.abort();
-        else if (mode === 'expired') { wall = 70000; expect(() => launch.assert()).toThrow('ATTESTATION_FAILED'); }
+        else if (mode === 'expired') { wall = 70000; expect(() => launch.assert()).toThrow('TIMEOUT'); }
         else if (mode === 'broker-closed') await service.close();
         else launch.close();
         expect(launch.signal.aborted).toBe(true);
-        expect(() => launch.assert()).toThrow(mode === 'cancel' ? 'CANCELLED' : 'ATTESTATION_FAILED');
+        expect(() => launch.assert()).toThrow(mode === 'cancel' ? 'CANCELLED' : mode === 'expired' ? 'TIMEOUT' : 'ATTESTATION_FAILED');
         expect(observed).toHaveBeenCalledOnce();
-        expect(observed).toHaveBeenCalledWith(mode === 'cancel' ? 'signal-cancelled' : mode === 'expired' ? 'authority-not-live' : mode === 'broker-closed' ? 'broker-closed' : 'unknown', undefined);
+        expect(observed).toHaveBeenCalledWith(mode === 'cancel' ? 'signal-cancelled' : mode === 'expired' ? 'timeout' : mode === 'broker-closed' ? 'broker-closed' : 'unknown', undefined);
         launch.close('TIMEOUT', 'timeout'); expect(observed).toHaveBeenCalledOnce();
       } finally { await service.close(); }
     });

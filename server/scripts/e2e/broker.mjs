@@ -137,17 +137,21 @@ function sendPrivate(channel, message, failed) {
 export function bindWorkerChannel(child, authority, options = {}) {
   return bindChannel(child, child, authority, options);
 }
-function bindChannel(child, channel, authority, { signal, timeout = 30000, clock } = {}) {
+function bindChannel(child, channel, authority, { signal, timeout = 30000, sessionTimeout = timeout, clock } = {}) {
   const parent = authorities.get(authority);
   ensure(parent?.live() && child instanceof ChildProcess && child.connected && child.pid && !enrolledChildren.has(child) &&
-    Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 30000 && !signal?.aborted, 'ATTESTATION_FAILED');
+    Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 30000 &&
+    Number.isSafeInteger(sessionTimeout) && sessionTimeout > 0 && sessionTimeout <= 180000 && !signal?.aborted, 'ATTESTATION_FAILED');
   enrolledChildren.add(child);
   const context = frozen(workerContextSchema.parse(parent.context));
   const sample = clock ? localClock(clock) : parent.sample;
   const start = sample();
-  const validForMs = Math.floor(Math.min(timeout, remaining(parent.expiration, parent.sample())));
+  const sessionBudget = Math.floor(Math.min(sessionTimeout, remaining(parent.expiration, parent.sample())));
+  const validForMs = Math.min(timeout, sessionBudget);
   ensure(validForMs > 0, 'ATTESTATION_FAILED');
   const expiration = after(start, validForMs);
+  // Neither handshake nor subsequent operations can move this absolute bound.
+  const sessionExpiration = after(start, sessionBudget);
   const grant = frozen(workerGrantSchema.parse({ type: 'jarvis-worker-grant', protocolVersion: 2, context, pid: child.pid,
     workerId: randomBytes(32).toString('hex'), capability: randomBytes(48).toString('base64url'), validForMs }));
   let stopped = false, bootstrapped = false, pending, applicationName;
@@ -161,7 +165,7 @@ function bindChannel(child, channel, authority, { signal, timeout = 30000, clock
     if (channel.connected) { try { channel.disconnect(); } catch { /* already closed */ } }
   };
   const active = (point = sample()) => {
-    ensure(!stopped && parent.live(clock ? undefined : point) && remaining(expiration, point) > 0 &&
+    ensure(!stopped && parent.live(clock ? undefined : point) && remaining(bootstrapped ? sessionExpiration : expiration, point) > 0 &&
       !cancellation.signal.aborted, 'ATTESTATION_FAILED');
     return point;
   };
@@ -177,11 +181,12 @@ function bindChannel(child, channel, authority, { signal, timeout = 30000, clock
           applicationName = m.applicationName; parent.workerApplications.add(applicationName);
         } else ensure(bootstrapped && m.applicationName === applicationName, 'ATTESTATION_FAILED');
         used.add(m.nonce); // Reserve before any asynchronous work or challenge.
-        const grantRemainingMs = Math.floor(remaining(expiration, point));
-        const validForMs = Math.min(m.budgetMs, grantRemainingMs);
+        const sessionRemainingMs = Math.floor(remaining(sessionExpiration, point));
+        const authorizationRemainingMs = Math.floor(remaining(bootstrapped ? sessionExpiration : expiration, point));
+        const validForMs = Math.min(m.budgetMs, authorizationRemainingMs);
         ensure(validForMs > 0, 'ATTESTATION_FAILED');
         const challenge = workerChallengeSchema.parse({ ...m, type: 'jarvis-worker-challenge',
-          challenge: randomBytes(32).toString('hex'), validForMs, grantRemainingMs });
+          challenge: randomBytes(32).toString('hex'), validForMs, authorizationRemainingMs, sessionRemainingMs });
         challenge.mac = wireMac(challenge, grant.capability);
         pending = { challenge, consumed: false, deadline: after(point, validForMs),
           timer: setTimeout(close, validForMs) };
@@ -203,15 +208,19 @@ function bindChannel(child, channel, authority, { signal, timeout = 30000, clock
           { pid: m.sessionPid, application_name: applicationName }, parent.sample().wall)), cancellation.signal, assert);
       }
       assert();
-      if (m.scope === 'bootstrap') bootstrapped = true;
       const response = workerResponseSchema.parse({ ...m, type: 'jarvis-worker-response' });
       response.mac = wireMac(response, grant.capability);
       assert();
+      if (m.scope === 'bootstrap') {
+        bootstrapped = true;
+        clearTimeout(timer);
+        timer = setTimeout(close, Math.max(1, Math.ceil(remaining(sessionExpiration, sample()))));
+      }
       clearTimeout(operation.timer); pending = undefined;
       sendPrivate(channel, response, close);
     } catch { close(); }
   };
-  const timer = setTimeout(close, Math.max(1, remaining(expiration, sample())));
+  let timer = setTimeout(close, Math.max(1, remaining(expiration, sample())));
   parent.channels.add(close); channel.on('message', receive); channel.once('disconnect', close);
   if (channel !== child) child.once('disconnect', close);
   child.once('exit', close);
@@ -231,7 +240,8 @@ async function receiveAuthority(input, applicationName, { signal, timeout = 5000
   ensure(channel.connected && typeof channel.send === 'function' && !signal?.aborted &&
     Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 5000, 'ATTESTATION_FAILED');
   const sample = localClock(clock), start = sample(), handshakeDeadline = after(start, timeout);
-  let grant, grantDeadline, pending, expiry, failure, stopped = false, bootstrapped = false;
+  let grant, grantDeadline, sessionDeadline, pending, expiry, failure, stopped = false, bootstrapped = false;
+  const authorizationDeadline = () => bootstrapped ? sessionDeadline : grantDeadline;
   const queue = [], signals = new Set(signal ? [signal] : []);
   const queueLimit = 32, digestValue = contextDigest(context);
   const close = (code = 'ATTESTATION_FAILED', reason) => {
@@ -259,7 +269,7 @@ async function receiveAuthority(input, applicationName, { signal, timeout = 5000
         if (signal?.aborted) cancelled();
         else if (!channel.connected) disconnected();
         else if ((!bootstrapped && remaining(handshakeDeadline, point) <= 0) ||
-          (grantDeadline && remaining(grantDeadline, point) <= 0) ||
+          (authorizationDeadline() && remaining(authorizationDeadline(), point) <= 0) ||
           (pending && remaining(pending.deadline, point) <= 0)) close('TIMEOUT');
       } catch { close(); }
     }
@@ -271,7 +281,7 @@ async function receiveAuthority(input, applicationName, { signal, timeout = 5000
   const lifetime = setTimeout(() => close('TIMEOUT'), timeout);
   const scheduleExpiry = (point) => {
     clearTimeout(expiry);
-    expiry = setTimeout(() => close('TIMEOUT'), Math.max(1, remaining(grantDeadline, point))); expiry.unref();
+    expiry = setTimeout(() => close('TIMEOUT'), Math.max(1, remaining(authorizationDeadline(), point))); expiry.unref();
   };
   const receive = (inputMessage) => {
     try {
@@ -286,10 +296,14 @@ async function receiveAuthority(input, applicationName, { signal, timeout = 5000
       }
       if (inputMessage?.type === 'jarvis-worker-challenge') {
         const challenge = workerChallengeSchema.parse(inputMessage);
-        const { challenge: _nonce, validForMs: _validity, grantRemainingMs: _remaining, ...request } = challenge;
+        const { challenge: _nonce, validForMs: _validity, authorizationRemainingMs: _remaining, sessionRemainingMs: _session, ...request } = challenge;
         ensure(pending && !pending.challenge && sameEnvelope(request, pending.message) &&
-          challenge.grantRemainingMs <= grant.validForMs && equal(challenge.mac, wireMac(challenge, grant.capability)), 'ATTESTATION_FAILED');
-        grantDeadline = earlier(grantDeadline, after(pending.sentAt, challenge.grantRemainingMs));
+          (bootstrapped || challenge.authorizationRemainingMs <= grant.validForMs) &&
+          equal(challenge.mac, wireMac(challenge, grant.capability)), 'ATTESTATION_FAILED');
+        if (!bootstrapped) grantDeadline = earlier(grantDeadline, after(pending.sentAt, challenge.authorizationRemainingMs));
+        // MAC-bound budgets start before dispatch; later exchanges only shorten them.
+        const sessionBound = after(pending.sentAt, challenge.sessionRemainingMs);
+        sessionDeadline = sessionDeadline ? earlier(sessionDeadline, sessionBound) : sessionBound;
         pending.deadline = earlier(pending.deadline, after(pending.sentAt, challenge.validForMs));
         pending.challenge = challenge;
         const point = assert();
@@ -330,7 +344,7 @@ async function receiveAuthority(input, applicationName, { signal, timeout = 5000
       const point = assert();
       ensure(grant && (scope === 'bootstrap' ? !bootstrapped : bootstrapped), 'ATTESTATION_FAILED');
       if (queue.length >= queueLimit) { close('ATTESTATION_FAILED', 'E2E_ATTESTATION_QUEUE_FULL'); throw failure; }
-      const deadline = earlier(earlier(after(point, timeout), grantDeadline), bootstrapped ? grantDeadline : handshakeDeadline);
+      const deadline = earlier(earlier(after(point, timeout), authorizationDeadline()), bootstrapped ? sessionDeadline : handshakeDeadline);
       const entry = { scope, sessionPid, deadline, resolve, reject,
         timer: setTimeout(() => close('TIMEOUT'), Math.max(1, remaining(deadline, point))) };
       queue.push(entry); drain();
@@ -388,24 +402,28 @@ function privatePipe(stream) {
 }
 
 /** An explicit parent-only launch scope; context/runId alone cannot create it. */
-export function createWorkerLaunch(authority, input, { signal, onRevoke } = {}) {
+export function createWorkerLaunch(authority, input, { signal, onRevoke, timeout = 180000 } = {}) {
   const context = frozen(workerContextSchema.parse(input)), parent = authorities.get(authority);
   ensure(parent && !parent.launched && parent.live() && !signal?.aborted &&
-    contextDigest(context) === contextDigest(parent.context), 'ATTESTATION_FAILED');
+    contextDigest(context) === contextDigest(parent.context) &&
+    Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 180000, 'ATTESTATION_FAILED');
   parent.launched = true;
-  let stopped = false, failure;
+  const expiration = earlier(parent.expiration, after(parent.sample(), timeout));
+  let stopped = false, failure, timer;
   const bindings = new Set(), cancellation = new AbortController();
   const assert = () => {
     if (failure) throw failure;
     if (signal?.aborted) close('CANCELLED', 'signal-cancelled');
-    try { ensure(!stopped && parent.live(), 'ATTESTATION_FAILED'); }
-    catch { close(undefined, 'authority-not-live'); }
+    try {
+      if (remaining(expiration, parent.sample()) <= 0) close('TIMEOUT', 'timeout');
+      ensure(!stopped && parent.live(), 'ATTESTATION_FAILED');
+    } catch { close(undefined, 'authority-not-live'); }
     if (failure) throw failure;
   };
   const cancelled = () => close('CANCELLED', 'signal-cancelled');
   const close = (code = 'ATTESTATION_FAILED', origin = 'unknown', child) => {
     if (stopped) return;
-    failure = new IsolationFailure(code); stopped = true;
+    failure = new IsolationFailure(code); stopped = true; clearTimeout(timer);
     // Diagnostic notification only: no return value participates in authority.
     try { void Promise.resolve(onRevoke?.(origin, child)).catch(() => {}); }
     catch { /* Observation cannot prevent revocation. */ }
@@ -413,6 +431,7 @@ export function createWorkerLaunch(authority, input, { signal, onRevoke } = {}) 
     for (const binding of bindings) binding.close(); bindings.clear(); parent.channels.delete(brokerClosed);
   };
   const brokerClosed = () => close(undefined, 'broker-closed');
+  timer = setTimeout(() => close('TIMEOUT', 'timeout'), Math.max(1, Math.ceil(remaining(expiration, parent.sample()))));
   parent.channels.add(brokerClosed); signal?.addEventListener('abort', cancelled, { once: true });
   return Object.freeze({ assert, close, signal: cancellation.signal,
     bind(child) {
@@ -420,7 +439,8 @@ export function createWorkerLaunch(authority, input, { signal, onRevoke } = {}) 
       ensure(child instanceof ChildProcess && child.connected && child.stdio[4] && !enrolledChildren.has(child), 'ATTESTATION_FAILED');
       const channel = privatePipe(child.stdio[4]);
       try {
-        const native = bindChannel(child, channel, authority, { signal: cancellation.signal });
+        const native = bindChannel(child, channel, authority, { signal: cancellation.signal,
+          sessionTimeout: Math.floor(remaining(expiration, parent.sample())) });
         ensure(channel.connected, 'ATTESTATION_FAILED');
         const disconnected = () => { bindings.delete(binding); close(undefined, 'private-channel-disconnect', child); };
         const binding = Object.freeze({ get handshake() { return native.handshake; }, close() {
