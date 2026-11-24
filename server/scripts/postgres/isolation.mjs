@@ -451,12 +451,27 @@ export function createNativeEffects(run, tools, root, { io = fs, runAction = exe
   };
   const snapshot = async (resource, control = {}) => {
     const commands = resourcePlan(resource, tools, root);
+    // Independent read-only observations share one transport wait. Settle every
+    // command promise before validation or failure; cancellation stays cooperative.
+    const results = await Promise.allSettled([
+      command('inspect', control, commands),
+      command('inspect-volume', control, commands),
+      command('inspect-network', control, commands),
+      command('volume-users', control, commands),
+      command('existing', control),
+    ]);
+    const output = results.map((result) => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value.out;
+    });
+    ensure(!control.signal?.aborted, 'CANCELLED');
+    ensure(control.deadline === undefined || Date.now() < control.deadline, 'TIMEOUT');
     return {
-      container: json((await command('inspect', control, commands)).out)[0],
-      volume: json((await command('inspect-volume', control, commands)).out)[0],
-      network: json((await command('inspect-network', control, commands)).out)[0],
-      volumeUsers: (await command('volume-users', control, commands)).out.trim().split(/\r?\n/).filter(Boolean), binds,
-      projectContainers: (await command('existing', control)).out.trim().split(/\r?\n/).filter(Boolean),
+      container: json(output[0])[0],
+      volume: json(output[1])[0],
+      network: json(output[2])[0],
+      volumeUsers: output[3].trim().split(/\r?\n/).filter(Boolean), binds,
+      projectContainers: output[4].trim().split(/\r?\n/).filter(Boolean),
     };
   };
   const native = {

@@ -13,6 +13,7 @@ import { createNativeEffects, newRun, childEnvironment, commandPlan, resourcePla
   preflightPowerShell, IsolationFailure } from '../../scripts/postgres/isolation.mjs';
 import type { CleanupEffects, CleanupModule, Command, NativeResult, RunModule } from '../../scripts/postgres/isolation.mjs';
 import { manifestSchema, resourceIdentitySchema, workerContextSchema } from '../../scripts/postgres/contract.mjs';
+import type { BrokerModule, QueryClient } from '../../scripts/postgres/isolation.mjs';
 
 const forbidden = vi.hoisted(() => ({ spawn: vi.fn(() => { throw new Error('REAL_PROCESS_FORBIDDEN'); }), clients: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn: forbidden.spawn }));
@@ -608,6 +609,330 @@ describe('PostgreSQL isolation primitives without native infrastructure', () => 
   function privateIo() {
     return { lstat: vi.fn().mockResolvedValue({ isSymbolicLink: () => false, isDirectory: () => true }), realpath: vi.fn(async (path: string) => path), mkdir: vi.fn(), writeFile: vi.fn() };
   }
+  async function latencyHarness() {
+    const f = fixture();
+    const io = {
+      ...privateIo(),
+      readFile: vi.fn().mockResolvedValue('synthetic-source'),
+    };
+    let created = false,
+      measuring = false;
+    const inspections = [
+      'inspect',
+      'inspect-volume',
+      'inspect-network',
+      'volume-users',
+      'existing',
+    ];
+    const action = vi.fn(async (_plan: Map<string, Command>, name: string) => {
+      if (measuring && [...inspections, 'cluster'].includes(name)) {
+        await new Promise<void>((ok) => setTimeout(ok, 100));
+      }
+      let out = '';
+      if (name === 'acl') out = 'ACL_VERIFIED';
+      else if (name === 'engine') out = 'linux';
+      else if (name === 'image') out = '[{}]';
+      else if (name === 'configure') out = JSON.stringify(f.model);
+      else if (name === 'create') created = true;
+      else if (name === 'existing' || name === 'container')
+        out = created ? f.resource.containerId : '';
+      else if (name === 'volume' || name === 'inspect-volume')
+        out = JSON.stringify([f.snapshot.volume]);
+      else if (name === 'network' || name === 'inspect-network')
+        out = JSON.stringify([f.snapshot.network]);
+      else if (name === 'inspect') out = JSON.stringify([f.snapshot.container]);
+      else if (name === 'volume-users') out = f.resource.containerId;
+      else if (name === 'cluster') out = '123';
+      return { code: 0, out, err: '' };
+    });
+    const control = {
+      signal: new AbortController().signal,
+      deadline: Date.now() + 60000,
+      recordResource: vi.fn(),
+    };
+    const native = createNativeEffects(
+      f.run,
+      {
+        docker: resolve('tools/docker.exe'),
+        compose: resolve('tools/compose.exe'),
+        powershell: resolve('tools/powershell.exe'),
+        node: process.execPath,
+      },
+      f.root,
+      { io, runAction: action },
+    );
+    await native.private(f.run, control);
+    await native.configure(f.run, control);
+    await native.create(f.run, control);
+    await native.authenticate(f.resource, control);
+    action.mockClear();
+    io.readFile.mockClear();
+    measuring = true;
+    return { ...f, io, action, control, native, inspections };
+  }
+  it('reduces the simulated POST critical path while preserving all four fresh attestations and their checks', async () => {
+    vi.useFakeTimers();
+    const pg = await vi.importMock<{
+      default: { Client: { prototype: QueryClient } };
+    }>('pg');
+    const tcp = vi.spyOn(pg.default.Client.prototype, 'query');
+    try {
+      const f = await latencyHarness();
+      tcp.mockClear();
+      const broker = (await import(
+        new URL('../../scripts/e2e/broker.mjs', import.meta.url).href
+      )) as BrokerModule;
+      const applicationName = `je2e-${f.run.runId.slice(0, 8)}-${'e'.repeat(32)}`;
+      const context = workerContextSchema.parse({
+        ...f.resource,
+        state: 'ready',
+        systemIdentifier: '123',
+        credentials: { app: f.credentials.app },
+        sourceHashes: Object.fromEntries(
+          [
+            'compose.provision.yaml',
+            'infra/postgres/init/10-provision.sh',
+            'infra/postgres/sql/provision.sql',
+            'infra/postgres/sql/verify.sql',
+          ].map((name) => [name, 'd'.repeat(64)]),
+        ),
+        broker: {
+          host: '127.0.0.1',
+          port: 55434,
+          capabilityFile: join(f.run.privateDirectory, 'broker.capability'),
+        },
+      });
+      const admin = {
+        query: vi.fn(async (sql: string) => ({
+          rows:
+            sql === broker.MIGRATION_SQL
+              ? [{ count: 1 }]
+              : [
+                  {
+                    pid: 100,
+                    usename: 'jarvis_app',
+                    datname: 'jarvis_core',
+                    application_name: applicationName,
+                    backend_start: new Date(1000),
+                  },
+                ],
+        })),
+      };
+      // The native broker callback and private parent reconfirmation are kept
+      // in their current order, including both socket/TCP comparisons per call.
+      const verifyIdentity = vi.fn(async () => {
+        await f.native.identity(f.resource, true, f.control);
+        const ids = await f.native.cluster(f.resource, f.control);
+        assertCluster('123', ids.socketId, ids.tcpId);
+      });
+      const capability = 'S'.repeat(64);
+      const controller = broker.createBrokerController({
+        context,
+        capability,
+        admin,
+        verifyIdentity,
+        deadline: f.control.deadline,
+      });
+      const requests: ReturnType<BrokerModule['newSessionRequest']>[] = [];
+      // Simulated private transport: reconfirmation precedes controller.attest.
+      // No real IPC, Docker, PostgreSQL, filesystem or HTTP is used here.
+      const attest = vi.fn(async (row: Record<string, unknown>) => {
+        await verifyIdentity();
+        await f.io.lstat(f.run.privateDirectory);
+        await admin.query(broker.MIGRATION_SQL);
+        const request = broker.newSessionRequest(context, {
+          pid: row.pid as number,
+          application_name: row.application_name as string,
+        });
+        requests.push(request);
+        const proof = await controller.attest(
+          capability,
+          JSON.stringify(request),
+        );
+        broker.verifyAttestationProof(proof, { context, capability, request });
+      });
+      const raw = {
+        release: vi.fn(),
+        query: vi.fn(async (sql: string) => ({
+          rows:
+            sql === SESSION_SQL
+              ? [
+                  {
+                    pid: 100,
+                    username: 'jarvis_app',
+                    database: 'jarvis_core',
+                    application_name: applicationName,
+                  },
+                ]
+              : [],
+        })),
+      };
+      const pool = broker.createAttestedPool(
+        { connect: async () => raw },
+        attest,
+      );
+      const start = Date.now();
+      const post = (async () => {
+        const client = await pool.connect();
+        try {
+          await client.query('START TRANSACTION');
+          await client.query('INSERT INTO synthetic VALUES ($1)', ['synthetic']);
+          await client.query('COMMIT');
+        } finally {
+          client.release();
+        }
+      })();
+      await vi.runAllTimersAsync();
+      await post;
+      const duration = Date.now() - start;
+      expect(attest).toHaveBeenCalledTimes(4);
+      expect(new Set(requests.map((request) => request.challenge)).size).toBe(4);
+      expect(verifyIdentity).toHaveBeenCalledTimes(8);
+      for (const name of f.inspections)
+        expect(
+          f.action.mock.calls.filter(([, action]) => action === name),
+        ).toHaveLength(8);
+      expect(
+        f.action.mock.calls.filter(([, action]) => action === 'cluster'),
+      ).toHaveLength(16);
+      expect(tcp).toHaveBeenCalledTimes(16);
+      expect(f.io.readFile).toHaveBeenCalledTimes(32);
+      expect(
+        admin.query.mock.calls.filter(([sql]) => sql === broker.MIGRATION_SQL),
+      ).toHaveLength(4);
+      expect(
+        admin.query.mock.calls.filter(([sql]) => sql !== broker.MIGRATION_SQL),
+      ).toHaveLength(4);
+      expect(
+        raw.query.mock.calls.filter(([sql]) => sql === SESSION_SQL),
+      ).toHaveLength(4);
+      expect(
+        raw.query.mock.calls
+          .filter(([sql]) => sql !== SESSION_SQL)
+          .map(([sql]) => sql),
+      ).toEqual([
+        'START TRANSACTION',
+        'INSERT INTO synthetic VALUES ($1)',
+        'COMMIT',
+      ]);
+      expect(raw.release).toHaveBeenCalledOnce();
+      expect(duration).toBe(2400); // Previously 5600 ms: 8 * (5 + 2) * 100 ms.
+    } finally {
+      tcp.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+  it.each([
+    'inspect',
+    'inspect-volume',
+    'inspect-network',
+    'volume-users',
+    'existing',
+  ])(
+    'settles all observations before rejecting a failed %s without advancing to hashes or cluster',
+    async (failed) => {
+      vi.useFakeTimers();
+      try {
+        const f = await latencyHarness(),
+          implementation = f.action.getMockImplementation()!;
+        let settled = 0;
+        f.action.mockImplementation(async (plan, name) => {
+          const result = await implementation(plan, name);
+          if (name !== failed)
+            await new Promise<void>((ok) => setTimeout(ok, 200));
+          settled++;
+          return name === failed
+            ? { code: 1, out: '', err: 'synthetic-private-error' }
+            : result;
+        });
+        let completed = false;
+        const operation = f.native.identity(f.resource, true, f.control);
+        const rejected = expect(operation).rejects.toThrow('PROCESS_FAILED');
+        void operation.then(
+          () => {
+            completed = true;
+          },
+          () => {
+            completed = true;
+          },
+        );
+        await vi.advanceTimersByTimeAsync(100);
+        expect(settled).toBe(1);
+        expect(completed).toBe(false);
+        expect(f.action.mock.calls.map(([, name]) => name)).toEqual(
+          f.inspections,
+        );
+        expect(f.io.readFile).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(200);
+        await rejected;
+        expect(settled).toBe(5);
+        expect(completed).toBe(true);
+        expect(f.io.readFile).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it.each([
+    'inspect',
+    'inspect-volume',
+    'inspect-network',
+    'volume-users',
+    'existing',
+  ])(
+    'still rejects divergent %s metadata after concurrent collection',
+    async (divergent) => {
+      vi.useFakeTimers();
+      try {
+        const f = await latencyHarness(),
+          implementation = f.action.getMockImplementation()!;
+        f.action.mockImplementation(async (plan, name) => {
+          const result = await implementation(plan, name);
+          return name === divergent
+            ? {
+                ...result,
+                out: name.startsWith('inspect') ? '[{}]' : 'unexpected-container',
+              }
+            : result;
+        });
+        const rejected = expect(
+          f.native.identity(f.resource, true, f.control),
+        ).rejects.toThrow('IDENTITY_MISMATCH');
+        await vi.runAllTimersAsync();
+        await rejected;
+        expect(f.action).toHaveBeenCalledTimes(5);
+        expect(f.io.readFile).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it.each(['cancel', 'deadline'])(
+    'does not advance to hashes or cluster after %s during concurrent reads',
+    async (mode) => {
+      vi.useFakeTimers();
+      try {
+        const f = await latencyHarness(),
+          abort = new AbortController();
+        const control = {
+          ...f.control,
+          signal: abort.signal,
+          deadline: Date.now() + (mode === 'deadline' ? 100 : 60000),
+        };
+        const rejected = expect(
+          f.native.identity(f.resource, true, control),
+        ).rejects.toThrow(mode === 'cancel' ? 'CANCELLED' : 'TIMEOUT');
+        await vi.advanceTimersByTimeAsync(50);
+        if (mode === 'cancel') abort.abort();
+        await vi.runAllTimersAsync();
+        await rejected;
+        expect(f.action).toHaveBeenCalledTimes(5);
+        expect(f.io.readFile).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
   it('does not generate or write credentials after ACL failure', async () => {
     const io = privateIo(), random = vi.fn();
     await expect(createPrivateFiles(fixture().run, { io, verifyAcl: vi.fn().mockRejectedValue(new Error('ACL_FAILED')), random })).rejects.toThrow('ACL_FAILED');
