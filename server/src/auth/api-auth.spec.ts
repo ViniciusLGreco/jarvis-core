@@ -12,6 +12,7 @@ import { inspect } from 'node:util';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { vi } from 'vitest';
+import { QueryFailedError, TypeORMError } from 'typeorm';
 import {
   ApiAuthModule,
   ApiTokenVerifier,
@@ -259,7 +260,50 @@ describe('single-owner API authentication (local HTTP, no database)', () => {
     });
     expect(inspect(logs, { depth: 10 })).not.toContain(token);
     expect(response.text).not.toContain(token);
+    expect(inspect(logs, { depth: 10 })).toContain(
+      'SYNTHETIC_REPOSITORY_FAILURE',
+    );
   });
+
+  it.each(['query', 'typeorm'])(
+    'preserves HTTP 500 and safe diagnostics for %s failures without logging private data',
+    async (kind) => {
+      const server = (await start()).getHttpServer();
+      const privateValue = 'SYNTHETIC_PRIVATE_DATABASE_VALUE';
+      const driver = Object.assign(new Error(privateValue), {
+        code: '23514',
+        detail: privateValue,
+        hint: privateValue,
+        connection: { password: privateValue },
+        cause: new Error(privateValue),
+      });
+      const failure =
+        kind === 'query'
+          ? new QueryFailedError(
+              `SELECT '${privateValue}'`,
+              [privateValue],
+              driver,
+            )
+          : new TypeORMError(privateValue);
+      repository.findAndCount.mockRejectedValue(failure);
+      const response = await request(server)
+        .get('/api/v1/knowledge')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(500);
+      expect(response.body).toEqual({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      const output = inspect(logs, { depth: 10 });
+      expect(output).toContain(
+        kind === 'query' ? 'code=23514' : 'code=UNKNOWN',
+      );
+      expect(output).not.toContain(privateValue);
+      expect(output).not.toContain(token);
+      expect(response.text).not.toContain(privateValue);
+      expect(failure.message).toBe(privateValue); // Original error is not mutated.
+    },
+  );
 
   it('denies future endpoints by default and rejects duplicate Authorization headers', async () => {
     const server = (await start()).getHttpServer();

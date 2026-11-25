@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { vi } from 'vitest';
 
 import { createE2eDatabaseOptions, createRuntimeDatabaseOptions } from './database-options.js';
+import { SafeTypeOrmLogger } from './database-diagnostics.js';
 
 const runtime = Object.freeze({
   host: 'runtime.invalid', port: 5432, database: 'jarvis_core',
@@ -20,6 +21,7 @@ describe('database option factories', () => {
       synchronize: false, migrationsRun: false, retryAttempts: 5, retryDelay: 3000,
       poolSize: 10, extra: { connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 },
       logging: ['error', 'warn'],
+      logger: expect.any(SafeTypeOrmLogger),
     });
   });
 
@@ -43,6 +45,7 @@ describe('database option factories', () => {
     expect(createE2eDatabaseOptions(input, 'synthetic-unit-password')).toEqual({
       ...createRuntimeDatabaseOptions({ ...runtime, host: '127.0.0.1', port: 55433, nodeEnv: 'test' }, 'synthetic-unit-password'),
       logging: false,
+      logger: expect.any(SafeTypeOrmLogger),
       extra: {
         connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000,
         application_name: input.applicationName,

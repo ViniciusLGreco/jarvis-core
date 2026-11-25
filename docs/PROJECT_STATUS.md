@@ -1,5 +1,15 @@
 # Estado do projeto
 
+## Atualização em 25/11/2026 — correção de logs da Etapa 3.12
+
+Partida confirmada em `main`, HEAD `c075223`, com árvore limpa. A análise local e testes com dados sintéticos reproduziram exposição de SQL, parâmetros e mensagens pelo logger padrão TypeORM instalado, além do objeto bruto `QueryFailedError` no handler padrão Nest. Não foram consultados segredos, banco ou telemetria de produção; isso demonstra o caminho de exposição, sem comprovar incidente com dados reais.
+
+A correção limita logs do runtime a mensagens fixas e códigos SQLSTATE/rede permitidos, sanitiza falhas de inicialização antes das tentativas de conexão registradas pelo Nest e trata exceções TypeORM no HTTP preservando o 500 genérico. Erros de outras origens mantêm seu tratamento e diagnóstico. O frontend, a autenticação, os contratos HTTP, as migrações e o executor E2E foram preservados. A Etapa 3.12 permanece em andamento; escuta explícita, limites de dados e política de recuperação/retenção continuam pendentes.
+
+Validações executadas nesta rodada, em `server/`: 78 testes direcionados nos quatro arquivos de diagnóstico, opções, configuração e autenticação; suíte completa com `npm.cmd test -- --maxWorkers=2`, **835 testes aprovados em 19 arquivos**, incluindo 26 testes novos; `tsc --noEmit --incremental false`, `npm.cmd run build`, `npm.cmd run lint` e `oxlint scripts/` aprovados. A primeira execução completa no sandbox teve 834 aprovados e uma falha `EPERM` em `realpath` do caminho ancestral `C:\Users\Pichau`; a repetição fora do sandbox passou integralmente sem alterar o teste. Uma incompatibilidade de tipos na nova regressão foi corrigida antes da validação final do TypeScript.
+
+O build do frontend na raiz (`npm.cmd run build`, com `vue-tsc` e Vite), a formatação dos arquivos novos e dos trechos formatados, a revisão dos arquivos novos não rastreados, os destinos dos links locais da documentação e `git diff --check` também foram verificados. Foi preservada a formatação preexistente nos demais arquivos para limitar o diff. Não foram executados Docker, PostgreSQL, migrações ou E2E operacionais, nem instalada qualquer dependência.
+
 ## Atualização em 24/11/2026 — primeira entrega da Etapa 3.12
 
 A Etapa 3.11 foi concluída na validação operacional anterior, em `main` no HEAD `0124ce7`: 2/2 Health e 13/13 Knowledge aprovados, sem skips, pending ou resultados desconhecidos, com cleanup integral e recursos principais preservados. Os 787 unitários são a referência anterior; os registros da 3.11.4A abaixo permanecem históricos e não descrevem mais o estado atual da integração E2E.

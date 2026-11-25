@@ -11,6 +11,7 @@
 - `.gitignore` contempla ambiente, segredos e chaves. Isso não substitui controle de acesso nem comprova ausência de exposição histórica.
 - PostgreSQL do Compose existente publicado somente em `127.0.0.1:5432`. O Compose de provisionamento exige outra porta local explícita e rejeita 5432.
 - Zod valida entradas e rejeita campos desconhecidos; repositórios TypeORM usam parâmetros nas operações de negócio.
+- Logs TypeORM do runtime usam mensagens fixas e uma lista permitida de códigos SQLSTATE/rede; não encaminham SQL, parâmetros, mensagens, detalhes ou objetos de conexão. Erros de inicialização são sanitizados antes do retry do Nest, e exceções TypeORM no HTTP preservam o 500 genérico e um diagnóstico seguro.
 
 Na validação real da Etapa 3.10, permissões efetivas foram testadas apenas no cluster descartável. O banco principal não foi reprovisionado ou reconciliado, e não recebeu automaticamente as novas políticas. Suas credenciais não foram lidas. A configuração de runtime aceita usuário configurável e não impede por si só o uso indevido de administrador.
 
@@ -55,13 +56,15 @@ O token concede acesso a todos os conhecimentos do único proprietário. Não h�
 | Token único, sem sessões individuais ou rotação automática | Proteger o arquivo; troca exige reinício; revisar acesso antes de integrar consumidores remotos |
 | API sem host explícito em `app.listen(port)` | Loopback do PostgreSQL não restringe a API; definir escuta e proteção de rede |
 | E2E operacional ainda não repetido após autenticação HTTP | Validação anterior de 15/15 em `0124ce7`; nova execução real exige autorização e destino isolado |
-| Logs TypeORM de erros ativos | Logger padrão instalado pode registrar parâmetros SQL e conteúdo pessoal; definir redação e retenção |
+| Redação local de logs TypeORM implementada; retenção pendente | Definir acesso, destino e prazo de retenção; a proteção não atesta todos os logs da infraestrutura ou erros de outras bibliotecas |
 | Limites de domínio incompletos | Definir tamanho de conteúdo, etiquetas e metadados, além de controles de corpo HTTP e frequência |
 | Sem TLS de banco explicitamente configurado | Revisar conforme implantação e conexões fora da máquina local |
 | Saúde estática | Não detecta indisponibilidade atual do banco após inicialização |
 | Sem auditoria de ações de negócio | Definir rastreabilidade preservando confidencialidade |
 
-Não foi constatado vazamento ocorrido; o risco de logs decorre da configuração e do logger. Não há CORS configurado para origens distintas, e CORS não substitui autenticação. O frontend carrega fontes externas e ainda não chama a API.
+Em 25/11/2026, testes sem banco reproduziram exposição de parâmetros e mensagens no logger padrão TypeORM instalado e do objeto `QueryFailedError` no handler padrão Nest, usando somente dados sintéticos. A correção cobre o logger TypeORM do runtime, falhas de inicialização antes do retry e exceções TypeORM no HTTP; mantém níveis de erro/aviso e códigos permitidos, com `UNKNOWN` para códigos não reconhecidos. Erros fora dessa fronteira preservam seu tratamento anterior. Não há evidência de incidente com dados reais ou análise de telemetria de produção. O migrador CLI e o executor E2E não foram alterados; os logs SQL/erros E2E continuam desabilitados.
+
+Não há CORS configurado para origens distintas, e CORS não substitui autenticação. O frontend carrega fontes externas e ainda não chama a API.
 
 ## Segredos, retenção e recuperação
 

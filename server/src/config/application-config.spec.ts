@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { vi } from 'vitest';
+import { initializeRuntimeDataSource } from '../database/database-diagnostics.js';
 
 import {
   assertE2eBootstrapAuthorization,
@@ -89,6 +90,7 @@ describe('explicit application composition', () => {
     expect(module.imports?.slice(3)).toEqual([HealthModule, KnowledgeModule]);
     expect(configRoot).toHaveBeenCalledWith(expect.objectContaining({ isGlobal: true, envFilePath: '.env' }));
     expect(databaseRoot).toHaveBeenCalledOnce();
+    expect(databaseRoot.mock.calls[0]?.[0].dataSourceFactory).toBe(initializeRuntimeDataSource);
     expect(files.read).not.toHaveBeenCalled();
     expect(initialize).not.toHaveBeenCalled();
   });

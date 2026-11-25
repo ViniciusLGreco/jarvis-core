@@ -1,5 +1,6 @@
 import type { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { parseE2eApplicationConfig } from '../config/application-config.js';
+import { SafeTypeOrmLogger } from './database-diagnostics.js';
 
 export interface RuntimeDatabaseConfig {
   host: string;
@@ -14,6 +15,7 @@ export function createRuntimeDatabaseOptions(
   config: RuntimeDatabaseConfig,
   password: string,
 ): TypeOrmModuleOptions {
+  const logging: ('error' | 'warn')[] = config.nodeEnv === 'development' ? ['error', 'warn'] : ['error'];
   return {
     type: 'postgres',
     host: config.host,
@@ -34,7 +36,8 @@ export function createRuntimeDatabaseOptions(
       connectionTimeoutMillis: 5000,
       idleTimeoutMillis: 30000,
     },
-    logging: config.nodeEnv === 'development' ? ['error', 'warn'] : ['error'],
+    logging,
+    logger: new SafeTypeOrmLogger(logging),
   };
 }
 
@@ -54,6 +57,7 @@ export function createE2eDatabaseOptions(
   return {
     ...options,
     logging: false,
+    logger: new SafeTypeOrmLogger(false),
     extra: { ...options.extra, application_name: config.applicationName,
       options: '-c search_path=app,public', replication: 'false', ssl: false, sslnegotiation: 'postgres', client_encoding: 'UTF8',
       statement_timeout: 15000, query_timeout: 15000 },

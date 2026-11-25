@@ -13,6 +13,7 @@ import {
   createE2eDatabaseOptions,
   createRuntimeDatabaseOptions,
 } from './database-options.js';
+import { initializeRuntimeDataSource } from './database-diagnostics.js';
 
 @Module({})
 export class DatabaseModule {
@@ -21,6 +22,7 @@ export class DatabaseModule {
       module: DatabaseModule,
       imports: [TypeOrmModule.forRootAsync({
         inject: [ConfigService],
+        dataSourceFactory: initializeRuntimeDataSource,
         useFactory: async (configService: ConfigService) => {
           const passwordFile = configService.getOrThrow<string>('DATABASE_PASSWORD_FILE');
           const passwordPath = isAbsolute(passwordFile)
