@@ -4,7 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node dev/start.ts",
+    "test": "node --test tests/*.test.ts",
+    "lint": "node server/node_modules/oxlint/bin/oxlint --vue-plugin --deny-warnings dev/ src/ tests/ vite.config.ts",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview"
   },

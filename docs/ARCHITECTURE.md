@@ -7,6 +7,8 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | Componente | Responsabilidade |
 | --- | --- |
 | `src/main.ts` e `src/App.vue` | Inicialização Vue, interface própria, navegação e conversa demonstrativa em memória |
+| `src/components/LibraryView.vue` e `src/lib/` | Biblioteca: lista paginada, cadastro, detalhes, contratos e estado em memória |
+| `dev/start.ts`, `dev/vite-local-bridge.ts` e `dev/local-bridge.ts` | Launcher Vite e ponte local autenticada com aprovação no terminal; apenas em desenvolvimento |
 | `server/src/main.ts` | Bootstrap NestJS, configuração HTTP e encerramento controlado |
 | `AppModule` | Compõe configuração, banco, saúde e conhecimento |
 | `ConfigModule` e schema de ambiente | Carregam configuração e validam entradas com Zod |
@@ -23,7 +25,7 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | `server/scripts/e2e/` e `server/scripts/postgres/` | Núcleo/adaptadores de isolamento, broker e limpeza, validados por simulações na 3.11.4A; CLI e integração real bloqueadas |
 | `scripts/Set-PostgresValidationDirectoryAcl.ps1` | Adaptador de ACL Windows para os diretórios exclusivos do E2E; sintaxe verificada, execução real pendente |
 
-Fluxo atual: HTTP → validação Zod → controller → serviço → repositório TypeORM → PostgreSQL. O frontend ainda não chama a API; não tem persistência de mensagens nem IA. Componente e estilos do template permanecem no repositório.
+Fluxo da API: HTTP → validação Zod → controller → serviço → repositório TypeORM → PostgreSQL. A Biblioteca chama uma ponte no Vite, autenticada por sessão temporária aprovada no terminal; a ponte acrescenta o Bearer somente na chamada servidor → API. Navegador e bundle não recebem essa credencial. Lista, cadastro textual e detalhes estão integrados; conversa, memórias e IA permanecem demonstrativos ou planejados. Procedimentos e limites em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md). Componente e estilos do template permanecem no repositório.
 
 ## API
 

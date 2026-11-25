@@ -21,20 +21,21 @@ Existem exemplos de ambiente versionados, não lidos nesta etapa. A configuraç�
 Para o ambiente existente, com banco e segredos previamente preparados, use terminais separados. Esses comandos não adotam o novo provisionamento:
 
 ```powershell
-# Na raiz: banco definido no Compose
-docker compose up -d postgres
-docker compose ps
-# Na raiz: frontend
+# Na raiz, em terminal interativo: frontend; banco já preparado
+$env:API_AUTH_TOKEN_FILE = Read-Host 'Caminho absoluto do arquivo externo autorizado'
 npm.cmd run dev
 ```
 
 ```powershell
 # Em outro terminal, a partir da raiz: API
 Set-Location server
+$env:NODE_ENV = 'development'
+$env:PORT = '3000'
+$env:API_AUTH_TOKEN_FILE = Read-Host 'Caminho absoluto do mesmo arquivo externo autorizado'
 npm.cmd run start:dev
 ```
 
-Esses comandos não aplicam migrações automaticamente. Banco novo requer provisionamento e migração autorizados. A API usa `/api/v1`; a porta depende da configuração. O Vite informa sua URL no terminal e não possui proxy da API configurado.
+Esses comandos não aplicam migrações automaticamente. Banco novo requer provisionamento e migração autorizados. A API usa `/api/v1`; em desenvolvimento, escuta somente em `127.0.0.1`. A ponte da Biblioteca usa a API fixa em `127.0.0.1:3000` e frontend em `http://127.0.0.1:5173`. Exige credencial fora da árvore do repositório e aprovação da sessão no terminal. Não inicia Docker ou banco. Procedimento completo em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md).
 
 Encerre processos interativos com `Ctrl+C`. Na raiz, `docker compose stop postgres` para somente o banco e preserva o volume; `docker compose start postgres` retoma o contêiner existente. Parar o banco afeta a API. Nunca execute `docker compose down -v`.
 
@@ -49,6 +50,8 @@ Os procedimentos operacionais deste documento não autorizam sua execução por 
 | Raiz | `npm.cmd run dev` | Desenvolvimento Vite |
 | Raiz | `npm.cmd run build` | Verificação Vue/TypeScript e build; escreve artefatos |
 | Raiz | `npm.cmd run preview` | Prévia do build, não implantação de produção |
+| Raiz | `npm.cmd test` | Regressões Node da ponte e frontend, sem banco |
+| Raiz | `npm.cmd run lint` | Oxlint instalado em `server/`, incluindo arquivos Vue |
 | `server/` | `npm.cmd run build` | Build NestJS, recriando saída compilada |
 | `server/` | `npm.cmd run start` | Inicia pelo Nest CLI |
 | `server/` | `npm.cmd run start:dev` | Desenvolvimento com observação |
@@ -63,7 +66,7 @@ Os procedimentos operacionais deste documento não autorizam sua execução por 
 | `server/` | `npm.cmd run test:e2e` | CLI bloqueada; ainda não inicia infraestrutura ou E2E reais |
 | Ambos, separadamente | `npm.cmd audit` | Consulta vulnerabilidades no registro; requer rede |
 
-Não existem scripts de teste ou lint no frontend. Não execute correções automáticas de dependências sem autorização. Auditoria não substitui revisão de segurança.
+Os testes e lint do frontend foram adicionados na entrega da Biblioteca local, reutilizando ferramentas instaladas. Não execute correções automáticas de dependências sem autorização. Auditoria não substitui revisão de segurança.
 
 ## E2E e migrações
 

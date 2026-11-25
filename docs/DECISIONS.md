@@ -43,6 +43,10 @@ O ajuste do limite de senha manteve 32..256 caracteres: comprimento por `char_le
 
 A primeira entrega da Etapa 3.12 implementa token Bearer opaco de proprietário único, carregado por arquivo, com recusa por padrão e exceção explícita de Health. Foi escolhida uma credencial aleatória comparada por digest, sem usuários, JWT ou infraestrutura externa, para proteger o CRUD já consumido pelos testes e ainda não integrado ao frontend. Consumidores autorizados preservam rotas, validações e respostas; chamadas sem credencial passam a receber 401. Rotação exige reinício e exposição remota exige proteção de transporte. Contrato e limites em [SECURITY.md](SECURITY.md#primeira-entrega-da-etapa-312--acesso-à-api).
 
+## Integração local da Biblioteca — 25/11/2026
+
+A integração inicial da Biblioteca foi autorizada e implementada com ponte no próprio Vite, sessão única efêmera em memória aprovada pelo terminal e Bearer exclusivamente no servidor. Não adiciona usuários, JWT, dependências ou serviço externo. O arquivo da credencial deve ficar fora da árvore servida; produção e contratos Knowledge não foram alterados. A restrição de listener da API se aplica apenas ao desenvolvimento. A decisão prioriza acesso local limitado, com limites e fronteiras documentados em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md). A integração com banco real não foi executada nesta rodada.
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).

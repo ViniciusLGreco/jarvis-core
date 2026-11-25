@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import LibraryView from './components/LibraryView.vue'
 
 type SectionName = 'Conversa' | 'Memória' | 'Biblioteca' | 'Decisões' | 'Aprendizados'
 type ChatMessage = {
@@ -29,18 +30,12 @@ const suggestions = [
 ]
 
 const sectionInfo = computed(() => {
-  const info: Record<Exclude<SectionName, 'Conversa'>, { eyebrow: string; title: string; description: string; steps: string[] }> = {
+  const info: Record<Exclude<SectionName, 'Conversa' | 'Biblioteca'>, { eyebrow: string; title: string; description: string; steps: string[] }> = {
     Memória: {
       eyebrow: 'BASE COGNITIVA',
       title: 'Sua memória começa aqui.',
       description: 'Esta área reunirá seus valores, preferências, objetivos e experiências importantes. As memórias serão consultadas durante as conversas, em vez de depender apenas do histórico do chat.',
       steps: ['Perfil pessoal e profissional', 'Princípios e preferências de decisão', 'Memórias com origem, data e nível de confiança'],
-    },
-    Biblioteca: {
-      eyebrow: 'BASE DE CONHECIMENTO',
-      title: 'Conhecimento organizado, não perdido em arquivos.',
-      description: 'Aqui ficará sua biblioteca de documentos e fontes. Na próxima etapa, vamos preparar a estrutura para importar arquivos e recuperar trechos relevantes por assunto.',
-      steps: ['Importação de PDFs, Markdown e textos', 'Organização por categorias e projetos', 'Busca semântica com indicação da fonte'],
     },
     Decisões: {
       eyebrow: 'MOTOR DE DECISÃO',
@@ -55,7 +50,7 @@ const sectionInfo = computed(() => {
       steps: ['Registrar acertos, erros e correções', 'Propor uma lição e indicar evidências', 'Validar, revisar ou arquivar a regra'],
     },
   }
-  return activeSection.value === 'Conversa' ? null : info[activeSection.value]
+  return activeSection.value === 'Conversa' || activeSection.value === 'Biblioteca' ? null : info[activeSection.value]
 })
 
 function currentTime() {
@@ -183,6 +178,8 @@ function newConversation() {
           <p class="disclaimer">Protótipo local · Suas mensagens ainda não são salvas em um banco de dados.</p>
         </div>
       </section>
+
+      <LibraryView v-else-if="activeSection === 'Biblioteca'" />
 
       <section v-else-if="sectionInfo" class="workspace section-workspace">
         <div class="section-content">

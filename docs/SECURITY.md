@@ -12,6 +12,7 @@
 - PostgreSQL do Compose existente publicado somente em `127.0.0.1:5432`. O Compose de provisionamento exige outra porta local explícita e rejeita 5432.
 - Zod valida entradas e rejeita campos desconhecidos; repositórios TypeORM usam parâmetros nas operações de negócio.
 - Logs TypeORM do runtime usam mensagens fixas e uma lista permitida de códigos SQLSTATE/rede; não encaminham SQL, parâmetros, mensagens, detalhes ou objetos de conexão. Erros de inicialização são sanitizados antes do retry do Nest, e exceções TypeORM no HTTP preservam o 500 genérico e um diagnóstico seguro.
+- Biblioteca local com ponte Vite autenticada, aprovação explícita no terminal, sessão única em memória por até 15 minutos, revogação e controles de origem/CSRF. Bearer fica no servidor, em arquivo externo à árvore servida; métodos e rotas são restritos. Detalhes e fronteiras em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md).
 
 Na validação real da Etapa 3.10, permissões efetivas foram testadas apenas no cluster descartável. O banco principal não foi reprovisionado ou reconciliado, e não recebeu automaticamente as novas políticas. Suas credenciais não foram lidas. A configuração de runtime aceita usuário configurável e não impede por si só o uso indevido de administrador.
 
@@ -39,7 +40,7 @@ As claims HMAC usam capacidade compartilhada e não autorizam bootstrap: o deten
 
 ## Primeira entrega da Etapa 3.12 — acesso à API
 
-O frontend continua demonstrativo e não consome a API. Os consumidores HTTP versionados são os testes. A primeira proteção adiciona `Authorization: Bearer <token>` às chamadas Knowledge; sem credencial, com credencial inválida ou com cabeçalhos Authorization duplicados, a resposta é 401 genérica, com `WWW-Authenticate: Bearer`. Query string e cookies não substituem esse cabeçalho. Novos endpoints ficam privados por padrão; a exceção de Health é explícita.
+Na primeira entrega da 3.12, o frontend ainda era demonstrativo. A Biblioteca agora consome a API por uma ponte local autenticada; a API continua exigindo `Authorization: Bearer <token>` em Knowledge. Sem credencial, com credencial inválida ou com cabeçalhos Authorization duplicados, a resposta é 401 genérica, com `WWW-Authenticate: Bearer`. Query string e cookies não substituem esse cabeçalho na API. O cookie temporário autentica somente a ponte de desenvolvimento. Novos endpoints ficam privados por padrão; a exceção de Health é explícita.
 
 O runtime exige `API_AUTH_TOKEN_FILE`, relativo ao diretório `server/` ou absoluto, apontando para um arquivo fora do versionamento. Gere uma credencial exclusiva com pelo menos 32 bytes de aleatoriedade criptográfica, codificada em base64url. O formato aceito é de 43 a 128 caracteres ASCII (`A-Z`, `a-z`, `0-9`, `_`, `-`); espaços e quebra de linha nas extremidades do arquivo são removidos. Não reutilize senhas do banco. Restrinja a ACL do arquivo ao responsável e ao processo da API; não copie valores para `.env`, exemplos, URLs, logs ou configurações `VITE_*`.
 
@@ -47,14 +48,14 @@ A credencial é carregada uma vez na inicialização; o verificador mantém some
 
 Na composição E2E já atestada, cada aplicação recebe uma credencial aleatória apenas em memória e usa o mesmo guard. O cliente Knowledge envia esse cabeçalho. O executor, o IPC v2, as atestações PostgreSQL, as fixtures e os prazos permanecem inalterados. Essa credencial não é registrada na composição de runtime e não substitui a autorização do bootstrap E2E.
 
-O token concede acesso a todos os conhecimentos do único proprietário. Não há usuários, perfis, OAuth ou autorização por registro. Bearer não cifra o transporte: mantenha acesso local controlado; exposição remota exige HTTPS e decisão de implantação. O host de escuta atual continua sem restrição explícita, e esta entrega não constitui autorização para expor a API à rede. Os testes locais cobrem autorização, recusa, contratos HTTP, configuração inválida e ausência de credenciais nas respostas e nos logs capturados; isso não atesta todos os logs de infraestrutura.
+O token concede acesso a todos os conhecimentos do único proprietário. Não há usuários, perfis, OAuth ou autorização por registro. Bearer não cifra o transporte: mantenha acesso local controlado; exposição remota exige HTTPS e decisão de implantação. Em desenvolvimento, API e Vite agora usam `127.0.0.1` explicitamente; o listener fora de `NODE_ENV=development` preserva o comportamento anterior. Esta entrega não autoriza exposição à rede. Os testes locais cobrem autorização, recusa, contratos HTTP, configuração inválida e ausência de credenciais nas respostas e nos logs capturados; isso não atesta todos os logs de infraestrutura.
 
 ## Lacunas
 
 | Situação atual | Impacto e tratamento planejado |
 | --- | --- |
 | Token único, sem sessões individuais ou rotação automática | Proteger o arquivo; troca exige reinício; revisar acesso antes de integrar consumidores remotos |
-| API sem host explícito em `app.listen(port)` | Loopback do PostgreSQL não restringe a API; definir escuta e proteção de rede |
+| API com loopback explícito somente em desenvolvimento | Produção preservada; definir escuta e proteção de rede antes de implantar |
 | E2E operacional ainda não repetido após autenticação HTTP | Validação anterior de 15/15 em `0124ce7`; nova execução real exige autorização e destino isolado |
 | Redação local de logs TypeORM implementada; retenção pendente | Definir acesso, destino e prazo de retenção; a proteção não atesta todos os logs da infraestrutura ou erros de outras bibliotecas |
 | Limites de domínio incompletos | Definir tamanho de conteúdo, etiquetas e metadados, além de controles de corpo HTTP e frequência |
@@ -64,7 +65,7 @@ O token concede acesso a todos os conhecimentos do único proprietário. Não h�
 
 Em 25/11/2026, testes sem banco reproduziram exposição de parâmetros e mensagens no logger padrão TypeORM instalado e do objeto `QueryFailedError` no handler padrão Nest, usando somente dados sintéticos. A correção cobre o logger TypeORM do runtime, falhas de inicialização antes do retry e exceções TypeORM no HTTP; mantém níveis de erro/aviso e códigos permitidos, com `UNKNOWN` para códigos não reconhecidos. Erros fora dessa fronteira preservam seu tratamento anterior. Não há evidência de incidente com dados reais ou análise de telemetria de produção. O migrador CLI e o executor E2E não foram alterados; os logs SQL/erros E2E continuam desabilitados.
 
-Não há CORS configurado para origens distintas, e CORS não substitui autenticação. O frontend carrega fontes externas e ainda não chama a API.
+Não há CORS configurado na API para origens distintas, e CORS não substitui autenticação. A Biblioteca usa a ponte na mesma origem; CORS do Vite está desabilitado. O frontend mantém o carregamento de fontes externas já existente. A ponte é exclusiva para desenvolvimento local, com HTTP por padrão, sem equivalência a HTTPS e sem proteção contra processos locais maliciosos; consulte [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#validação-e-fronteiras).
 
 ## Segredos, retenção e recuperação
 

@@ -13,3 +13,12 @@ export function configureHttpApp(app: INestApplication): void {
     new DatabaseExceptionFilter(app.get(HttpAdapterHost).httpAdapter),
   );
 }
+
+export async function listenHttpApp(
+  app: INestApplication,
+  port: number,
+  nodeEnv: string | undefined,
+): Promise<void> {
+  if (nodeEnv === 'development') await app.listen(port, '127.0.0.1');
+  else await app.listen(port);
+}

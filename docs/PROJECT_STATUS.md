@@ -1,5 +1,17 @@
 # Estado do projeto
 
+## Atualização em 25/11/2026 — Biblioteca local autenticada
+
+Partida confirmada em `main`, HEAD `4f0125c`, com Git limpo. Implementadas listagem paginada, cadastro textual com campos opcionais e detalhes na Biblioteca Vue, preservando a identidade visual e os contratos Knowledge. Estados de carregamento, vazio, falhas seguras e sessão não autorizada estão presentes. Não foram implementados edição, exclusão, upload, busca ou IA.
+
+A ponte funciona no processo Vite em loopback, com destino fixo e allowlist estrita. Bearer é lido uma vez de arquivo externo à árvore servida e não vai ao navegador. A sessão exige aprovação explícita no terminal, tem identificadores aleatórios, cookie HttpOnly/SameSite, nonce CSRF, expiração absoluta de 15 minutos e revogação. Não há persistência de conhecimentos no navegador. API em desenvolvimento passa a escutar em loopback; produção, guard Bearer, logs TypeORM, migrações e executor E2E foram preservados. Procedimentos e fronteiras em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md).
+
+Validação do backend: **839 testes aprovados em 20 arquivos** com `npm.cmd test -- --maxWorkers=2`, incluindo quatro regressões do listener. A suíte foi executada fora do sandbox devido ao impedimento `EPERM` de caminhos ancestrais já conhecido, sem alterar testes ou isolamento. Também passaram 47 testes direcionados de listener, autenticação e logs. Build, `tsc --noEmit --incremental false` e lint do backend aprovados. A referência de 835 testes da correção anterior é histórica.
+
+Validação da raiz: **64 testes Node aprovados** da ponte/cliente/estado/contratos/bundle, TypeScript estrito, build Vue/Vite e lint incluindo Vue. A verificação HTTP com o Vite real e credencial sintética confirmou página e módulo Vue servidos, acesso pessoal negado sem sessão, autorização digitada no terminal, cookie, revogação e encerramento com Ctrl+C. A revisão também adicionou regressões para upload interrompido e para revogação/expiração durante a chegada do corpo, sem encaminhamento ao backend. O ajuste de encerramento e incompatibilidades de tipos nas novas regressões foram corrigidos antes da validação final. Não houve teste visual automatizado no navegador, inicialização da API real ou acesso ao banco.
+
+Nenhuma dependência foi instalada; os testes usam Node nativo e o lint reutiliza Oxlint do servidor. Não foram executados Docker, PostgreSQL, migrações ou E2E operacionais; não foram lidos arquivos de credenciais reais. Somente arquivos sintéticos temporários foram criados para os testes e removidos ao final. A Etapa 3.12 geral permanece aberta quanto a limites do backend, retenção, recuperação e implantação.
+
 ## Atualização em 25/11/2026 — correção de logs da Etapa 3.12
 
 Partida confirmada em `main`, HEAD `c075223`, com árvore limpa. A análise local e testes com dados sintéticos reproduziram exposição de SQL, parâmetros e mensagens pelo logger padrão TypeORM instalado, além do objeto bruto `QueryFailedError` no handler padrão Nest. Não foram consultados segredos, banco ou telemetria de produção; isso demonstra o caminho de exposição, sem comprovar incidente com dados reais.
