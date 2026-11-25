@@ -2,6 +2,7 @@
 
 ## Proteções atuais
 
+- Autenticação Bearer de proprietário único: guard global nega acesso por padrão; somente `GET /api/v1/health` é público. Knowledge exige credencial em todos os métodos, antes da validação e do acesso ao repositório. O contrato dos consumidores autorizados é preservado.
 - Papéis separados: `jarvis_admin`, `jarvis_migrator` e `jarvis_app`, confirmados pelo responsável no ambiente principal e testados na instância nova descartável.
 - A migração concede SELECT, INSERT e UPDATE à aplicação, sem DELETE físico; o responsável confirmou essa restrição no banco existente.
 - Exclusão lógica e filtragem de registros excluídos nas consultas comuns do ORM.
@@ -27,19 +28,33 @@ O orquestrador usa projeto, volume, rede e credenciais exclusivos; seu diretóri
 
 O SQL limita logging na sessão sensível, e os validadores suprimem erros brutos e configurações dos drivers. A execução observada não encontrou correspondências das credenciais descartáveis, Base64 ou hexadecimal nos logs disponíveis, antes e depois do reinício. Isso não garante confidencialidade absoluta, não cobre todas as transformações possíveis e não resolve os riscos de logs da API.
 
-## Isolamento E2E em implementação
+## Isolamento E2E
+
+A Etapa 3.11 foi concluída na execução operacional anterior em `0124ce7`, com 15/15 E2E aprovados e cleanup integral. A descrição da 3.11.4A abaixo é histórica. Nesta primeira entrega da 3.12, os testes locais usam autenticação HTTP; a execução operacional após essa alteração continua pendente de autorização própria.
 
 Na Etapa 3.11.4A, os componentes de ciclo de vida, broker, pool protegido e limpeza foram revisados e testados com efeitos simulados. A CLI e a autorização de bootstrap continuam bloqueadas. Atestações são refeitas por conexão e consulta; fachadas não expõem o cliente original. Timeout/falha invalida novas ações; limpeza reconfirma cluster e recursos restantes. A documentação de escopo e evidências está em [E2E_ISOLATION.md](E2E_ISOLATION.md).
 
 As claims HMAC usam capacidade compartilhada e não autorizam bootstrap: o detentor da capacidade pode assiná-las. A integração precisa preservar a autorização interna confiável. Cancelamento cooperativo não garante interrupção de operações nativas já iniciadas; recursos incertos são preservados para inspeção. ACLs, Docker Desktop e o caminho real dos 15 E2E ainda não foram validados nesta etapa.
 
+## Primeira entrega da Etapa 3.12 — acesso à API
+
+O frontend continua demonstrativo e não consome a API. Os consumidores HTTP versionados são os testes. A primeira proteção adiciona `Authorization: Bearer <token>` às chamadas Knowledge; sem credencial, com credencial inválida ou com cabeçalhos Authorization duplicados, a resposta é 401 genérica, com `WWW-Authenticate: Bearer`. Query string e cookies não substituem esse cabeçalho. Novos endpoints ficam privados por padrão; a exceção de Health é explícita.
+
+O runtime exige `API_AUTH_TOKEN_FILE`, relativo ao diretório `server/` ou absoluto, apontando para um arquivo fora do versionamento. Gere uma credencial exclusiva com pelo menos 32 bytes de aleatoriedade criptográfica, codificada em base64url. O formato aceito é de 43 a 128 caracteres ASCII (`A-Z`, `a-z`, `0-9`, `_`, `-`); espaços e quebra de linha nas extremidades do arquivo são removidos. Não reutilize senhas do banco. Restrinja a ACL do arquivo ao responsável e ao processo da API; não copie valores para `.env`, exemplos, URLs, logs ou configurações `VITE_*`.
+
+A credencial é carregada uma vez na inicialização; o verificador mantém somente seu digest SHA-256 privado e compara digests de tamanho fixo com `timingSafeEqual`. Arquivo ausente, ilegível, vazio ou inválido impede inicialização, inclusive com `NODE_ENV=test`; não existe chave de ambiente para desabilitar a proteção. Erros de carregamento não expõem caminho, conteúdo ou causa nativa. Para revogar a credencial, substitua o arquivo e reinicie a API; rotação automática e sessões individuais não foram implementadas.
+
+Na composição E2E já atestada, cada aplicação recebe uma credencial aleatória apenas em memória e usa o mesmo guard. O cliente Knowledge envia esse cabeçalho. O executor, o IPC v2, as atestações PostgreSQL, as fixtures e os prazos permanecem inalterados. Essa credencial não é registrada na composição de runtime e não substitui a autorização do bootstrap E2E.
+
+O token concede acesso a todos os conhecimentos do único proprietário. Não há usuários, perfis, OAuth ou autorização por registro. Bearer não cifra o transporte: mantenha acesso local controlado; exposição remota exige HTTPS e decisão de implantação. O host de escuta atual continua sem restrição explícita, e esta entrega não constitui autorização para expor a API à rede. Os testes locais cobrem autorização, recusa, contratos HTTP, configuração inválida e ausência de credenciais nas respostas e nos logs capturados; isso não atesta todos os logs de infraestrutura.
+
 ## Lacunas
 
 | Situação atual | Impacto e tratamento planejado |
 | --- | --- |
-| Sem autenticação/autorização na API | Quem alcançar a API pode acessar e alterar conhecimentos; definir modelo de acesso antes de exposição |
+| Token único, sem sessões individuais ou rotação automática | Proteger o arquivo; troca exige reinício; revisar acesso antes de integrar consumidores remotos |
 | API sem host explícito em `app.listen(port)` | Loopback do PostgreSQL não restringe a API; definir escuta e proteção de rede |
-| E2E real bloqueado; componentes de isolamento ainda sem integração completa | Manter bloqueios até integrar factories, atestação e pool; validar destino isolado antes de autorizar escrita |
+| E2E operacional ainda não repetido após autenticação HTTP | Validação anterior de 15/15 em `0124ce7`; nova execução real exige autorização e destino isolado |
 | Logs TypeORM de erros ativos | Logger padrão instalado pode registrar parâmetros SQL e conteúdo pessoal; definir redação e retenção |
 | Limites de domínio incompletos | Definir tamanho de conteúdo, etiquetas e metadados, além de controles de corpo HTTP e frequência |
 | Sem TLS de banco explicitamente configurado | Revisar conforme implantação e conexões fora da máquina local |

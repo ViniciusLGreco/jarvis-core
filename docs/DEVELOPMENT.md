@@ -8,7 +8,7 @@ Quando autorizada a instalação, `npm.cmd ci` deve ser executado separadamente 
 
 ## Configuração e provisionamento
 
-Iniciada de `server/`, a API carrega `.env`. O código exige `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER` e `DATABASE_PASSWORD_FILE`. `NODE_ENV` e `PORT` têm padrões `development` e 3000.
+Iniciada de `server/`, a API carrega `.env`. O código exige `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, `DATABASE_PASSWORD_FILE` e `API_AUTH_TOKEN_FILE`. `NODE_ENV` e `PORT` têm padrões `development` e 3000. O arquivo do token deve ser preparado pelo responsável com ACL restrita; formato e revogação estão em [SECURITY.md](SECURITY.md#primeira-entrega-da-etapa-312--acesso-à-api). Chamadas Knowledge exigem `Authorization: Bearer <token>`; Health permanece público. Não inclua o valor em comandos que fiquem no histórico, arquivos versionados ou logs.
 
 O migrador carrega `.env.migrations` no diretório corrente e exige host, porta, banco, `MIGRATOR_DATABASE_USER` e `MIGRATOR_DATABASE_PASSWORD_FILE`; o papel exigido é `jarvis_migrator`. Caminhos relativos de arquivos de senha dependem do diretório corrente. Execute os scripts de backend de `server/`.
 

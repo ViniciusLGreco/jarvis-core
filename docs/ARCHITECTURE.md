@@ -29,6 +29,8 @@ Fluxo atual: HTTP → validação Zod → controller → serviço → repositór
 
 Prefixo global `/api/v1`, com `StandardSchemaValidationPipe` e schemas Zod.
 
+Na primeira entrega da Etapa 3.12, um guard global exige autenticação Bearer por padrão. Somente Health é público; todos os métodos Knowledge exigem o token do proprietário, configurado por `API_AUTH_TOKEN_FILE`. Falhas de autenticação retornam 401 antes da validação ou do repositório. As respostas abaixo permanecem as dos consumidores autorizados. Configuração e limites: [SECURITY.md](SECURITY.md#primeira-entrega-da-etapa-312--acesso-à-api).
+
 | Método | Rota | Comportamento |
 | --- | --- | --- |
 | GET | `/api/v1/health` | 200 com `{ "status": "ok" }`, sem consulta ao banco por chamada |

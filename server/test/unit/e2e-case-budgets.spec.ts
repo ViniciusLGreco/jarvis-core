@@ -474,6 +474,7 @@ const server=createServer((req,res)=>{
  });
 });
 const app={getHttpServer:()=>server};
+const apiAuthorization='Bearer '+ 's'.repeat(43);
 const fixtures=new KnowledgeFixtures('a'.repeat(32),{
  post:body=>request(server).post('/api/v1/knowledge').send(body).timeout({response:5000,deadline:5000}),
  get:async()=>({status:404,body:{}}),list:async()=>({status:200,body:{}}),softDelete:async()=>({affected:1}),

@@ -1,6 +1,7 @@
 ﻿import { environmentSchema } from './env.schema.js';
 
 const validEnvironment = {
+  API_AUTH_TOKEN_FILE: '../secrets/jarvis_api_token.txt',
   DATABASE_HOST: '127.0.0.1',
   DATABASE_PORT: '5432',
   DATABASE_NAME: 'jarvis_core',
@@ -9,6 +10,18 @@ const validEnvironment = {
 };
 
 describe('environmentSchema', () => {
+  it.each([undefined, '', ' ', 'token\nfile', 'token\0file'])(
+    'rejects an absent or malformed API credential path: %j',
+    (path) => {
+      expect(() =>
+        environmentSchema.parse({
+          ...validEnvironment,
+          API_AUTH_TOKEN_FILE: path,
+        }),
+      ).toThrow();
+    },
+  );
+
   it('should apply default values', () => {
     const result = environmentSchema.parse(validEnvironment);
 

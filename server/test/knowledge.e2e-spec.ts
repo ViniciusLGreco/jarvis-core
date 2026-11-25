@@ -4,6 +4,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { DataSource } from 'typeorm';
 
+import { E2E_API_AUTHORIZATION } from '../src/auth/api-auth.module.js';
 import { KnowledgeSource } from '../src/knowledge/entities/knowledge-source.entity.js';
 import {
   createProtectedTestApplication,
@@ -19,6 +20,7 @@ import {
 // Parallel requests share a round. HTTP, cleanup and worker deadlines stay separate.
 describe('Knowledge API (e2e)', () => {
   let app: INestApplication<App>;
+  let apiAuthorization: string;
   let worker:
     Awaited<ReturnType<typeof createProtectedTestApplication>> | undefined;
   let fixtures: KnowledgeFixtures<request.Response> | undefined;
@@ -27,6 +29,7 @@ describe('Knowledge API (e2e)', () => {
   beforeAll(async () => {
     worker = await createProtectedTestApplication();
     app = worker.application;
+    apiAuthorization = app.get<string>(E2E_API_AUTHORIZATION);
     evidence = await createKnowledgeEvidence(worker.config);
     const source = app.get(DataSource);
     evidence.attach(app.getHttpServer() as Server, source);
@@ -41,6 +44,7 @@ describe('Knowledge API (e2e)', () => {
             async () =>
               request(app.getHttpServer())
                 .post('/api/v1/knowledge')
+                .set('Authorization', apiAuthorization)
                 .send(payload)
                 .ok(() => true)
                 .timeout({ response: 5000, deadline: 5000 }),
@@ -49,6 +53,7 @@ describe('Knowledge API (e2e)', () => {
           evidence!.perform('get', 'request', 404, async () =>
             request(app.getHttpServer())
               .get(`/api/v1/knowledge/${id}`)
+              .set('Authorization', apiAuthorization)
               .timeout({ response: 5000, deadline: 5000 })
               .ok(() => true)
               .timeout({ response: 5000, deadline: 5000 }),
@@ -57,6 +62,7 @@ describe('Knowledge API (e2e)', () => {
           evidence!.perform('list', 'request', 200, async () =>
             request(app.getHttpServer())
               .get(`/api/v1/knowledge?page=${page}&limit=${limit}`)
+              .set('Authorization', apiAuthorization)
               .timeout({ response: 5000, deadline: 5000 })
               .ok(() => true)
               .timeout({ response: 5000, deadline: 5000 }),
@@ -143,6 +149,7 @@ describe('Knowledge API (e2e)', () => {
 
     const response = await request(app.getHttpServer())
       .get(`/api/v1/knowledge/${created.body.id}`)
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(200);
 
@@ -156,6 +163,7 @@ describe('Knowledge API (e2e)', () => {
     await evidence!.perform('get', 'request', 404, async () =>
       request(app.getHttpServer())
         .get(`/api/v1/knowledge/${id}`)
+        .set('Authorization', apiAuthorization)
         .timeout({ response: 5000, deadline: 5000 })
         .expect(404),
     );
@@ -164,6 +172,7 @@ describe('Knowledge API (e2e)', () => {
   it('should reject invalid UUID parameters', async () => {
     await request(app.getHttpServer())
       .get('/api/v1/knowledge/invalid-id')
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(400);
   });
@@ -180,6 +189,7 @@ describe('Knowledge API (e2e)', () => {
   it('should reject pagination limits greater than 100', async () => {
     await request(app.getHttpServer())
       .get('/api/v1/knowledge?page=1&limit=101')
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(400);
   });
@@ -197,6 +207,7 @@ describe('Knowledge API (e2e)', () => {
 
     const updated = await request(app.getHttpServer())
       .patch(`/api/v1/knowledge/${created.body.id}`)
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 8000, deadline: 8000 })
       .send({
         title: 'Conhecimento atualizado',
@@ -224,6 +235,7 @@ describe('Knowledge API (e2e)', () => {
 
     await request(app.getHttpServer())
       .patch(`/api/v1/knowledge/${created.body.id}`)
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .send({})
       .expect(400);
@@ -234,6 +246,7 @@ describe('Knowledge API (e2e)', () => {
     await evidence!.perform('patch', 'request', 404, async () =>
       request(app.getHttpServer())
         .patch(`/api/v1/knowledge/${id}`)
+        .set('Authorization', apiAuthorization)
         .timeout({ response: 5000, deadline: 5000 })
         .send({
           title: 'Novo título',
@@ -251,16 +264,19 @@ describe('Knowledge API (e2e)', () => {
 
     await request(app.getHttpServer())
       .delete(`/api/v1/knowledge/${created.body.id}`)
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(204);
 
     await request(app.getHttpServer())
       .get(`/api/v1/knowledge/${created.body.id}`)
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
 
     await request(app.getHttpServer())
       .patch(`/api/v1/knowledge/${created.body.id}`)
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .send({
         title: 'Tentativa de atualização',
@@ -269,6 +285,7 @@ describe('Knowledge API (e2e)', () => {
 
     await request(app.getHttpServer())
       .delete(`/api/v1/knowledge/${created.body.id}`)
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
   }, 26_000);
@@ -278,6 +295,7 @@ describe('Knowledge API (e2e)', () => {
     await evidence!.perform('delete', 'request', 404, async () =>
       request(app.getHttpServer())
         .delete(`/api/v1/knowledge/${id}`)
+        .set('Authorization', apiAuthorization)
         .timeout({ response: 5000, deadline: 5000 })
         .expect(404),
     );
@@ -286,6 +304,7 @@ describe('Knowledge API (e2e)', () => {
   it('DELETE should reject invalid UUID parameters', async () => {
     await request(app.getHttpServer())
       .delete('/api/v1/knowledge/invalid-id')
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(400);
   });
@@ -299,6 +318,7 @@ describe('Knowledge API (e2e)', () => {
     const [updated, deleted] = await Promise.all([
       request(app.getHttpServer())
         .patch(`/api/v1/knowledge/${created.body.id}`)
+        .set('Authorization', apiAuthorization)
         .timeout({ response: 10000, deadline: 10000 })
         .send({
           title: 'Atualização concorrente',
@@ -307,6 +327,7 @@ describe('Knowledge API (e2e)', () => {
 
       request(app.getHttpServer())
         .delete(`/api/v1/knowledge/${created.body.id}`)
+        .set('Authorization', apiAuthorization)
         .timeout({ response: 10000, deadline: 10000 })
         .ok(() => true),
     ]);
@@ -316,6 +337,7 @@ describe('Knowledge API (e2e)', () => {
 
     await request(app.getHttpServer())
       .get(`/api/v1/knowledge/${created.body.id}`)
+      .set('Authorization', apiAuthorization)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
   }, 21_000);

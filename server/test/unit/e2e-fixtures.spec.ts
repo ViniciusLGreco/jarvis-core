@@ -195,6 +195,7 @@ import {getRepositoryToken} from '@nestjs/typeorm';
 import {DataSource} from 'typeorm';
 import {KnowledgeSource} from '../../src/knowledge/entities/knowledge-source.entity.js';
 import {KnowledgeController} from '../../src/knowledge/knowledge.controller.js';
+import {ApiAuthModule} from '../../src/auth/api-auth.module.js';
 import {KnowledgeService} from '../../src/knowledge/knowledge.service.js';
 import {HealthController} from '../../src/health/health.controller.js';
 import {HealthService} from '../../src/health/health.service.js';
@@ -234,7 +235,7 @@ vi.mock('../support/application.js',async original=>{
    }),
    manager:{transaction:work=>locked(()=>work({getRepository:()=>repo}))},
   };
-  const module=await Test.createTestingModule({controllers:[HealthController,KnowledgeController],providers:[HealthService,KnowledgeService,
+  const module=await Test.createTestingModule({imports:[ApiAuthModule.forE2e()],controllers:[HealthController,KnowledgeController],providers:[HealthService,KnowledgeService,
    {provide:getRepositoryToken(KnowledgeSource),useValue:repo}]}).compile();
   const application=module.createNestApplication({logger:false});configureHttpApp(application);await application.init();
   const originalGet=application.get.bind(application);

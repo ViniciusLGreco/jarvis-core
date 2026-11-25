@@ -1,5 +1,19 @@
 # Estado do projeto
 
+## Atualização em 24/11/2026 — primeira entrega da Etapa 3.12
+
+A Etapa 3.11 foi concluída na validação operacional anterior, em `main` no HEAD `0124ce7`: 2/2 Health e 13/13 Knowledge aprovados, sem skips, pending ou resultados desconhecidos, com cleanup integral e recursos principais preservados. Os 787 unitários são a referência anterior; os registros da 3.11.4A abaixo permanecem históricos e não descrevem mais o estado atual da integração E2E.
+
+A primeira entrega da 3.12 adiciona autenticação Bearer de proprietário único, com guard global, recusa por padrão e exceção explícita de Health. Knowledge mantém contratos e regras para consumidores autorizados. O runtime exige `API_AUTH_TOKEN_FILE` e falha se não conseguir carregar uma credencial válida; nenhuma credencial existente ou arquivo de ambiente privado foi lido ou alterado nesta rodada. O frontend ainda não consome a API.
+
+Os clientes E2E passam a enviar uma credencial descartável em memória usando o mesmo guard; o executor, o IPC, as atestações, as fixtures e os prazos foram preservados. A validação desta entrega usa somente testes locais e repositórios/transporte simulados. Os E2E operacionais anteriores não foram repetidos após a autenticação; Docker, PostgreSQL e migrações não foram executados.
+
+Validações executadas: 809 testes unitários aprovados em 18 arquivos com `npm.cmd test -- --maxWorkers=2`, incluindo 22 novas regressões e os 15 cenários HTTP sintéticos; TypeScript sem emissão, build, lint do backend/scripts, formatação dos arquivos envolvidos e `git diff --check` aprovados. A execução com concorrência padrão apresentou uma falha temporal intermitente no teste IPC existente `queue-timeout` (esperado `TIMEOUT`, recebido `ATTESTATION_FAILED`); ele passou isoladamente e na suíte completa com dois workers, sem alterações no IPC, nas expectativas ou nos prazos. A suíte completa foi executada fora do sandbox devido ao `EPERM` da verificação existente de caminhos ancestrais.
+
+A Etapa 3.12 completa permanece aberta. Redação de logs TypeORM, restrição explícita da escuta da API, limites de dados e política de recuperação continuam pendentes. Contrato, configuração e limitações da proteção implementada estão em [SECURITY.md](SECURITY.md#primeira-entrega-da-etapa-312--acesso-à-api).
+
+## Registro histórico da Etapa 3.11.4A
+
 Registro atualizado em 17/11/2026 na Etapa 3.11.4A. Fontes: código, testes simulados executados e informações do responsável. Os registros de validação real da Etapa 3.10 abaixo são históricos.
 
 ## Retomada da Etapa 3.11.4A

@@ -39,10 +39,14 @@ As decisões anteriores permanecem registradas acima. A Etapa 3.10 foi tecnicame
 
 O ajuste do limite de senha manteve 32..256 caracteres: comprimento por `char_length`, caracteres por regex sem limite numérico incompatível. Os incidentes e evidências estão em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
+## Primeira decisão da Etapa 3.12
+
+A primeira entrega da Etapa 3.12 implementa token Bearer opaco de proprietário único, carregado por arquivo, com recusa por padrão e exceção explícita de Health. Foi escolhida uma credencial aleatória comparada por digest, sem usuários, JWT ou infraestrutura externa, para proteger o CRUD já consumido pelos testes e ainda não integrado ao frontend. Consumidores autorizados preservam rotas, validações e respostas; chamadas sem credencial passam a receber 401. Rotação exige reinício e exposição remota exige proteção de transporte. Contrato e limites em [SECURITY.md](SECURITY.md#primeira-entrega-da-etapa-312--acesso-à-api).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
-- Modelo de acesso, proteção de rede, limites, redação de logs, retenção e recuperação.
+- Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 - Ingestão, fragmentação, embeddings e RAG com avaliação e indicação de fontes.

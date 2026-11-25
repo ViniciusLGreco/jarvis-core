@@ -1,5 +1,6 @@
 import { Inject, Module, Optional, type DynamicModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { ApiAuthModule } from './auth/api-auth.module.js';
 import {
   assertE2eBootstrapAuthorization,
   createE2eConfigOptions,
@@ -26,6 +27,7 @@ export class AppModule {
       imports: [
         ConfigModule.forRoot(createRuntimeConfigOptions()),
         DatabaseModule.forRuntime(),
+        ApiAuthModule.forRuntime(),
         HealthModule,
         KnowledgeModule,
       ],
@@ -41,6 +43,7 @@ export class AppModule {
       imports: [
         ConfigModule.forRoot(createE2eConfigOptions(config)),
         DatabaseModule.forE2e(config, authorization),
+        ApiAuthModule.forE2e(),
         HealthModule,
         KnowledgeModule,
       ],

@@ -82,9 +82,11 @@ describe('explicit application composition', () => {
     const { AppModule } = await import('../app.module.js');
     const { HealthModule } = await import('../health/health.module.js');
     const { KnowledgeModule } = await import('../knowledge/knowledge.module.js');
+    const { ApiAuthModule } = await import('../auth/api-auth.module.js');
     const module = AppModule.forRuntime();
-    expect(module.imports).toHaveLength(4);
-    expect(module.imports?.slice(2)).toEqual([HealthModule, KnowledgeModule]);
+    expect(module.imports).toHaveLength(5);
+    expect(module.imports?.[2]).toMatchObject({ module: ApiAuthModule });
+    expect(module.imports?.slice(3)).toEqual([HealthModule, KnowledgeModule]);
     expect(configRoot).toHaveBeenCalledWith(expect.objectContaining({ isGlobal: true, envFilePath: '.env' }));
     expect(databaseRoot).toHaveBeenCalledOnce();
     expect(files.read).not.toHaveBeenCalled();
@@ -120,6 +122,7 @@ describe('explicit application composition', () => {
   it('preserves runtime Zod validation and defaults', () => {
     const validate = createRuntimeConfigOptions().validate!;
     expect(validate({
+      API_AUTH_TOKEN_FILE: 'unit-only/api-token.txt',
       DATABASE_HOST: 'runtime.invalid', DATABASE_PORT: '5432',
       DATABASE_NAME: 'jarvis_core', DATABASE_USER: 'jarvis_app', DATABASE_PASSWORD_FILE: 'unit-only/app.secret',
     })).toMatchObject({ NODE_ENV: 'development', PORT: 3000, DATABASE_PORT: 5432 });
