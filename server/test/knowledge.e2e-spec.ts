@@ -15,6 +15,8 @@ import {
   type KnowledgeEvidence,
 } from './support/functional-evidence.js';
 
+// Composed cases get 5 s per sequential HTTP round plus 1 s for local work.
+// Parallel requests share a round. HTTP, cleanup and worker deadlines stay separate.
 describe('Knowledge API (e2e)', () => {
   let app: INestApplication<App>;
   let worker:
@@ -130,7 +132,7 @@ describe('Knowledge API (e2e)', () => {
       expect(found).not.toHaveProperty('content');
       expect(listed.body.pagination.limit).toBe(100);
     });
-  });
+  }, 11_000);
 
   it('GET /:id should return an individual knowledge source', async () => {
     const created = await fixtures!.create({
@@ -147,7 +149,7 @@ describe('Knowledge API (e2e)', () => {
     expect(response.body.id).toBe(created.body.id);
     expect(response.body.title).toBe('Consulta individual E2E');
     expect(response.body.content).toBe('Conteúdo integral do conhecimento.');
-  });
+  }, 11_000);
 
   it('should return 404 when the knowledge source does not exist', async () => {
     const id = await fixtures!.missingId();
@@ -157,7 +159,7 @@ describe('Knowledge API (e2e)', () => {
         .timeout({ response: 5000, deadline: 5000 })
         .expect(404),
     );
-  });
+  }, 11_000);
 
   it('should reject invalid UUID parameters', async () => {
     await request(app.getHttpServer())
@@ -211,7 +213,7 @@ describe('Knowledge API (e2e)', () => {
     expect(updated.body.metadata).toEqual({
       version: 2,
     });
-  });
+  }, 11_000);
 
   it('PATCH should reject an empty update', async () => {
     const created = await fixtures!.create({
@@ -225,7 +227,7 @@ describe('Knowledge API (e2e)', () => {
       .timeout({ response: 5000, deadline: 5000 })
       .send({})
       .expect(400);
-  });
+  }, 11_000);
 
   it('PATCH should return 404 for a nonexistent knowledge source', async () => {
     const id = await fixtures!.missingId();
@@ -238,7 +240,7 @@ describe('Knowledge API (e2e)', () => {
         })
         .expect(404),
     );
-  });
+  }, 11_000);
 
   it('DELETE should logically delete a knowledge source', async () => {
     const created = await fixtures!.create({
@@ -269,7 +271,7 @@ describe('Knowledge API (e2e)', () => {
       .delete(`/api/v1/knowledge/${created.body.id}`)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
-  });
+  }, 26_000);
 
   it('DELETE should return 404 for a nonexistent knowledge source', async () => {
     const id = await fixtures!.missingId();
@@ -279,7 +281,7 @@ describe('Knowledge API (e2e)', () => {
         .timeout({ response: 5000, deadline: 5000 })
         .expect(404),
     );
-  });
+  }, 11_000);
 
   it('DELETE should reject invalid UUID parameters', async () => {
     await request(app.getHttpServer())
@@ -316,5 +318,5 @@ describe('Knowledge API (e2e)', () => {
       .get(`/api/v1/knowledge/${created.body.id}`)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
-  });
+  }, 16_000);
 });
