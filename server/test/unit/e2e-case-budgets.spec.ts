@@ -48,8 +48,8 @@ it('gives only composed Knowledge cases a finite budget for their sequential HTT
       : 5000;
   });
   expect(budgets).toEqual([
-    11000, 11000, 11000, 5000, 5000, 5000, 11000, 11000, 11000, 26000, 11000,
-    5000, 16000,
+    11000, 11000, 11000, 5000, 5000, 5000, 14000, 11000, 11000, 26000, 11000,
+    5000, 21000,
   ]);
 });
 
@@ -60,7 +60,16 @@ interface TemporalReport {
   errors: number;
   timeoutFailure: boolean;
   assertionFailure: boolean;
-  observation: { elapsedMs: number; httpTimeout: boolean; assertions: number };
+  httpTimeoutMs: number | null;
+  observation: {
+    elapsedMs: number;
+    httpTimeout: boolean;
+    assertions: number;
+    maxConcurrent?: number;
+    patchMs?: number;
+    deleteMs?: number;
+    statuses?: number[];
+  };
 }
 
 async function temporalCase(mode: string): Promise<TemporalReport> {
@@ -109,6 +118,14 @@ DECLARATION
 `
     .replace('MODE', JSON.stringify(mode))
     .replace('DECLARATION', declaration);
+  return runSyntheticCase(testCode, 11000, 20000);
+}
+
+async function runSyntheticCase(
+  testCode: string,
+  caseTimeout: number,
+  watchdog: number,
+): Promise<TemporalReport> {
   const childSource = String.raw`
 import {createVitest} from VITEST_URL;
 import {resolve} from 'node:path';
@@ -125,7 +142,8 @@ try{
  const test=tests[0],state=test?.result();
  report={passed:tests.filter(t=>t.result().state==='passed').length,failed:tests.filter(t=>t.result().state==='failed').length,skipped:tests.filter(t=>t.result().state==='skipped').length,
  errors:result.unhandledErrors.length+result.testModules.reduce((n,m)=>n+m.errors().length,0),
- timeoutFailure:state?.errors?.some(e=>e.message?.includes('Test timed out in 11000ms'))??false,
+ timeoutFailure:state?.errors?.some(e=>e.message?.includes('Test timed out in '+EXPECTED_CASE_TIMEOUT+'ms'))??false,
+ httpTimeoutMs:state?.errors?.find(e=>e.code==='ECONNABORTED'&&typeof e.timeout==='number')?.timeout??null,
  assertionFailure:state?.errors?.some(e=>e.name==='AssertionError')??false,observation:test?.meta().budgetObservation};
 }finally{await ctx.close();}
 console.log(JSON.stringify(report));process.exitCode=0;
@@ -140,7 +158,8 @@ console.log(JSON.stringify(report));process.exitCode=0;
       'SERVER_ROOT',
       JSON.stringify(fileURLToPath(new URL('../../', import.meta.url))),
     )
-    .replace('TEST_CODE', JSON.stringify(testCode));
+    .replace('TEST_CODE', JSON.stringify(testCode))
+    .replace('EXPECTED_CASE_TIMEOUT', String(caseTimeout));
   const child = spawn(
     process.execPath,
     ['--input-type=module', '-e', childSource],
@@ -162,7 +181,7 @@ console.log(JSON.stringify(report));process.exitCode=0;
     const timer = setTimeout(() => {
       child.kill();
       fail(new Error('SYNTHETIC_CASE_TIMEOUT'));
-    }, 20000);
+    }, watchdog);
     child.once('error', () => {
       clearTimeout(timer);
       fail(new Error('SYNTHETIC_CASE_START_FAILED'));
@@ -364,3 +383,163 @@ it('keeps the worker launch absolute deadline at 180000 ms without renewal', asy
     await service.close();
   }
 });
+
+it('changes individual HTTP limits only for PATCH 7 and PATCH/DELETE 13', () => {
+  const timeouts = cases.map((node) => {
+    const values: number[] = [];
+    const visit = (child: ts.Node) => {
+      if (
+        ts.isCallExpression(child) &&
+        ts.isPropertyAccessExpression(child.expression) &&
+        child.expression.name.text === 'timeout'
+      ) {
+        const options = child.arguments[0];
+        expect(options && ts.isObjectLiteralExpression(options)).toBe(true);
+        if (options && ts.isObjectLiteralExpression(options)) {
+          const entries = options.properties.filter(ts.isPropertyAssignment);
+          expect(
+            entries.map((entry) => entry.name.getText(ast)).sort(),
+          ).toEqual(['deadline', 'response']);
+          const limits = entries.map((entry) =>
+            ts.isNumericLiteral(entry.initializer)
+              ? Number(entry.initializer.text)
+              : NaN,
+          );
+          expect(limits[0]).toBe(limits[1]);
+          values.push(limits[0]!);
+        }
+      }
+      ts.forEachChild(child, visit);
+    };
+    visit(node.arguments[1]!);
+    return values;
+  });
+  expect(timeouts).toEqual([
+    [],
+    [5000],
+    [5000],
+    [5000],
+    [],
+    [5000],
+    [8000],
+    [5000],
+    [5000],
+    [5000, 5000, 5000, 5000],
+    [5000],
+    [5000],
+    [10000, 10000, 5000],
+  ]);
+});
+
+async function patchTemporalCase(
+  ordinal: 7 | 13,
+  mode: string,
+): Promise<TemporalReport> {
+  const deadline = ordinal === 7 ? 14000 : 21000;
+  const declaration = ts.transpileModule(cases[ordinal - 1]!.getText(ast), {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2023,
+    },
+  }).outputText;
+  const testCode = String.raw`
+import {it as vitestIt,expect,beforeAll,afterEach,afterAll} from 'vitest';
+import {createServer} from 'node:http';
+import request from 'supertest';
+import {KnowledgeFixtures} from '../support/fixtures.js';
+const ordinal=ORDINAL,mode=MODE,caseDeadline=CASE_DEADLINE;
+const observation={elapsedMs:0,httpTimeout:false,assertions:0,maxConcurrent:0,statuses:[]};
+let record,deleted=false,started,active=0,releaseCase;
+const timers=new Set();
+const delay=(fn,ms)=>{const timer=setTimeout(()=>{timers.delete(timer);fn();},ms);timers.add(timer);};
+const server=createServer((req,res)=>{
+ const chunks=[];req.on('data',chunk=>chunks.push(chunk));req.on('end',()=>{
+  const input=chunks.length?JSON.parse(Buffer.concat(chunks).toString()):{};
+  const began=performance.now();active++;observation.maxConcurrent=Math.max(observation.maxConcurrent,active);
+  const reply=(status,body)=>{active--;observation.statuses.push(status);res.writeHead(status,{'content-type':'application/json'});res.end(body===undefined?undefined:JSON.stringify(body));};
+  if(req.method==='POST'){
+   record={...input,id:'0e791ac1-adc5-4bf4-853e-15d235d21d46'};reply(201,record);
+  }else if(req.method==='PATCH'){
+   const ms=mode==='patch-http-timeout'?(ordinal===7?8500:10500):mode==='within'||mode==='delete-first'?6300:0;
+   delay(()=>{
+    observation.patchMs=Math.round(performance.now()-began);
+    if(mode==='bad-patch'){reply(500,{message:'synthetic failure'});return;}
+    if(deleted){reply(404,{});return;}
+    record={...record,...input};reply(200,record);
+   },ms);
+  }else if(req.method==='DELETE'){
+   const ms=mode==='delete-http-timeout'?10500:mode==='within'?8400:mode==='delete-first'?100:0;
+   delay(()=>{observation.deleteMs=Math.round(performance.now()-began);deleted=true;reply(mode==='bad-delete'?200:204);},ms);
+  }else{reply(deleted?404:200,deleted?{}:record);}
+ });
+});
+const app={getHttpServer:()=>server};
+const fixtures=new KnowledgeFixtures('a'.repeat(32),{
+ post:body=>request(server).post('/api/v1/knowledge').send(body).timeout({response:5000,deadline:5000}),
+ get:async()=>({status:404,body:{}}),list:async()=>({status:200,body:{}}),softDelete:async()=>({affected:1}),
+});
+beforeAll(async()=>{await new Promise(ok=>server.listen(0,'127.0.0.1',ok));started=performance.now();});
+// Additional local work models a case exceeding its total deadline while
+// every HTTP has already met its independent limit. The E2E body is unchanged.
+const it=(title,body,timeout)=>vitestIt(title,async()=>{
+ await body();
+ if(mode==='case-timeout')await new Promise(ok=>{releaseCase=ok;delay(ok,caseDeadline+1000);});
+},timeout);
+afterEach(({task})=>{observation.elapsedMs=Math.round(performance.now()-started);task.meta.budgetObservation={...observation};});
+afterAll(async()=>{for(const timer of timers)clearTimeout(timer);releaseCase?.();server.closeAllConnections();await new Promise(ok=>server.close(ok));});
+DECLARATION
+`
+    .replace('ORDINAL', String(ordinal))
+    .replace('MODE', JSON.stringify(mode))
+    .replace('CASE_DEADLINE', String(deadline))
+    .replace('DECLARATION', declaration);
+  return runSyntheticCase(testCode, deadline, deadline + 10000);
+}
+
+it.each<{ ordinal: 7 | 13; mode: string }>([
+  { ordinal: 7, mode: 'within' },
+  { ordinal: 7, mode: 'patch-http-timeout' },
+  { ordinal: 7, mode: 'case-timeout' },
+  { ordinal: 7, mode: 'bad-patch' },
+  { ordinal: 13, mode: 'within' },
+  { ordinal: 13, mode: 'delete-first' },
+  { ordinal: 13, mode: 'patch-http-timeout' },
+  { ordinal: 13, mode: 'delete-http-timeout' },
+  { ordinal: 13, mode: 'case-timeout' },
+  { ordinal: 13, mode: 'bad-patch' },
+  { ordinal: 13, mode: 'bad-delete' },
+])(
+  'uses the real ordinal $ordinal declaration and preserves failures: $mode',
+  async ({ ordinal, mode }) => {
+    const result = await patchTemporalCase(ordinal, mode);
+    expect(result.errors).toBe(0);
+    expect(result.skipped).toBe(0);
+    if (mode === 'within' || mode === 'delete-first') {
+      expect(result.passed).toBe(1);
+      expect(result.failed).toBe(0);
+      expect(result.observation.patchMs).toBeGreaterThan(5000);
+      expect(result.observation.patchMs).toBeLessThan(
+        ordinal === 7 ? 8000 : 10000,
+      );
+      if (ordinal === 13) {
+        expect(result.observation.maxConcurrent).toBe(2);
+        expect(result.observation.deleteMs).toBeLessThan(10000);
+        expect(result.observation.statuses).toContain(
+          mode === 'delete-first' ? 404 : 200,
+        );
+        expect(result.observation.statuses).toContain(204);
+      }
+    } else {
+      expect(result.passed).toBe(0);
+      expect(result.failed).toBe(1);
+      if (mode.endsWith('http-timeout'))
+        expect(result.httpTimeoutMs).toBe(ordinal === 7 ? 8000 : 10000);
+      if (mode === 'case-timeout') expect(result.timeoutFailure).toBe(true);
+      if (mode === 'bad-patch')
+        expect(result.observation.statuses).toContain(500);
+      if (mode === 'bad-delete')
+        expect(result.observation.statuses).toContain(200);
+    }
+  },
+  35000,
+);

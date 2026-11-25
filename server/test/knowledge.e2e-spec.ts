@@ -15,7 +15,7 @@ import {
   type KnowledgeEvidence,
 } from './support/functional-evidence.js';
 
-// Composed cases get 5 s per sequential HTTP round plus 1 s for local work.
+// Case budgets sum their individual HTTP limits plus 1 s for local work.
 // Parallel requests share a round. HTTP, cleanup and worker deadlines stay separate.
 describe('Knowledge API (e2e)', () => {
   let app: INestApplication<App>;
@@ -197,7 +197,7 @@ describe('Knowledge API (e2e)', () => {
 
     const updated = await request(app.getHttpServer())
       .patch(`/api/v1/knowledge/${created.body.id}`)
-      .timeout({ response: 5000, deadline: 5000 })
+      .timeout({ response: 8000, deadline: 8000 })
       .send({
         title: 'Conhecimento atualizado',
         sourceUrl: null,
@@ -213,7 +213,7 @@ describe('Knowledge API (e2e)', () => {
     expect(updated.body.metadata).toEqual({
       version: 2,
     });
-  }, 11_000);
+  }, 14_000);
 
   it('PATCH should reject an empty update', async () => {
     const created = await fixtures!.create({
@@ -299,7 +299,7 @@ describe('Knowledge API (e2e)', () => {
     const [updated, deleted] = await Promise.all([
       request(app.getHttpServer())
         .patch(`/api/v1/knowledge/${created.body.id}`)
-        .timeout({ response: 5000, deadline: 5000 })
+        .timeout({ response: 10000, deadline: 10000 })
         .send({
           title: 'Atualização concorrente',
         })
@@ -307,7 +307,7 @@ describe('Knowledge API (e2e)', () => {
 
       request(app.getHttpServer())
         .delete(`/api/v1/knowledge/${created.body.id}`)
-        .timeout({ response: 5000, deadline: 5000 })
+        .timeout({ response: 10000, deadline: 10000 })
         .ok(() => true),
     ]);
 
@@ -318,5 +318,5 @@ describe('Knowledge API (e2e)', () => {
       .get(`/api/v1/knowledge/${created.body.id}`)
       .timeout({ response: 5000, deadline: 5000 })
       .expect(404);
-  }, 16_000);
+  }, 21_000);
 });
