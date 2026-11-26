@@ -11,10 +11,14 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@zip.js/zip.js": "2.25.0",
+    "pdfjs-dist": "6.5.438",
+    "sax": "1.6.1",
     "vue": "^3.5.44"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
+    "@types/sax": "1.2.7",
     "@vitejs/plugin-vue": "^6.0.10",
     "@vue/tsconfig": "^0.9.1",
     "typescript": "~6.0.3",

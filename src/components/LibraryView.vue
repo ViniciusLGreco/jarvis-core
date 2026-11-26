@@ -380,22 +380,24 @@ onBeforeUnmount(() => {
             @submit.prevent="importer.confirm"
           >
             <p class="library-help">
-              Selecione um TXT ou Markdown em UTF-8, um por vez. Arquivo de até
-              64 KiB; o cadastro completo também precisa caber em 64 KiB. O
-              conteúdo será salvo como documento após sua confirmação.
+              Selecione um TXT/Markdown em UTF-8 (até 64 KiB) ou PDF/DOCX (até 2
+              MiB), um por vez. PDF digital de até 20 páginas; não há OCR. O
+              texto é extraído neste navegador e só será salvo após sua
+              confirmação. O cadastro completo deve caber em 64 KiB, sem
+              truncamento automático.
             </p>
-            <fieldset
-              :disabled="creating || readingFile"
-              :aria-busy="creating || readingFile"
-            >
-              <label for="knowledge-file">Arquivo .txt ou .md</label>
+            <fieldset :disabled="creating" :aria-busy="creating || readingFile">
+              <label for="knowledge-file"
+                >Arquivo .txt, .md, .pdf ou .docx</label
+              >
               <input
                 id="knowledge-file"
                 type="file"
-                accept=".txt,.md"
+                accept=".txt,.md,.pdf,.docx"
+                :disabled="readingFile"
                 @change="selectFile"
               />
-              <p v-if="readingFile" role="status">Lendo arquivo…</p>
+              <p v-if="readingFile" role="status">Lendo e extraindo texto…</p>
               <template v-if="importDraft">
                 <p class="library-help">
                   {{ importDraft.metadata.originalName }} ·
@@ -418,8 +420,10 @@ onBeforeUnmount(() => {
                   rows="12"
                 ></textarea>
                 <p class="library-help">
-                  Markdown é exibido e armazenado como texto, sem executar HTML.
-                  Nenhum caminho do computador é enviado.
+                  Confira o texto extraído antes de confirmar. Formatação,
+                  imagens e conteúdo ativo não são importados de PDF/DOCX.
+                  Nenhum caminho do computador é enviado; Markdown permanece
+                  texto.
                 </p>
               </template>
               <p v-if="importError" class="library-error" role="alert">
@@ -429,7 +433,7 @@ onBeforeUnmount(() => {
                 <button
                   class="library-button primary"
                   type="submit"
-                  :disabled="!importDraft"
+                  :disabled="!importDraft || readingFile"
                 >
                   {{ creating ? 'Importando…' : 'Confirmar importação' }}
                 </button>
@@ -445,8 +449,8 @@ onBeforeUnmount(() => {
           </form>
           <form v-else autocomplete="off" @submit.prevent="save">
             <p>
-              Cadastre um texto ou importe um arquivo TXT/Markdown. URLs não são
-              buscadas automaticamente.
+              Cadastre um texto ou importe TXT, Markdown, PDF ou DOCX. URLs não
+              são buscadas automaticamente.
             </p>
             <fieldset :disabled="creating">
               <label for="knowledge-title">Título</label

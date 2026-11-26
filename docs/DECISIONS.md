@@ -57,13 +57,19 @@ O vetor é calculado por consulta; não se presume desempenho para acervos grand
 
 Em 26/11/2026, a primeira ingestão foi implementada por leitura explícita no navegador, decodificação UTF-8 estrita, prévia e confirmação antes do POST Knowledge existente. O contrato aceita `document` e objeto de metadados, portanto não foi necessário criar multipart, armazenamento de arquivos, migrações ou dependências. São enviados somente o texto e nome-base/extensão/tamanho como metadados; o arquivo original não é persistido. O limite de 64 KiB é compartilhado pelo cliente e ponte e considera o JSON final em bytes UTF-8, além do teto prévio do arquivo. Markdown permanece texto. Outros formatos, processamento, fragmentação e IA continuam fora do escopo. Critérios e limitações em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#importação-txtmarkdown--etapa-51).
 
+## Extração local PDF/DOCX — Etapa 5.2
+
+O contrato textual e o limite de 64 KiB são suficientes para documentos pequenos com texto extraível. A extração foi mantida no navegador, sob seleção explícita, com PDF.js e zip.js/SAX em workers, sem endpoint binário, subprocesso de sistema, OCR ou serviço externo. PDF.js é usado somente como parser de texto; zip.js nativo evita um parser ZIP próprio e permite verificar CRC, ambiguidades e saída real; SAX permite validar namespaces e limitar o XML sem construir DOM nem HTML. Versões foram fixadas após consulta aos avisos dos mantenedores e auditoria npm. Entradas de 2 MiB, prazo de dez segundos, limites estruturais e recusa de documentos protegidos restringem o processamento; workers não oferecem quota rígida de memória ou isolamento contra toda falha do navegador. Os detalhes estão em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#pdfdocx--etapa-52).
+
+Foi preservada a confirmação antes de qualquer POST, com prévia como texto e medição do JSON final. Não houve evolução de schema, migrações ou permissões. Divisão futura em partes exige sua própria revisão de prévias, confirmação, rastreabilidade e tratamento de falhas; não foi implementada nem autorizada como efeito desta entrega.
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
 - Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
-- Ampliação da ingestão além de TXT/Markdown, fragmentação, embeddings e RAG com avaliação e indicação de fontes.
+- Ampliação da ingestão além dos formatos atuais, fragmentação, embeddings e RAG com avaliação e indicação de fontes.
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 

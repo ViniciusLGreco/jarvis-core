@@ -561,7 +561,7 @@ it('renders the actual Library template with escaped preview, editable title, si
         )
       ).default
       let html = await renderToString(createSSRApp(component))
-      assert.match(html, /type="file" accept="\.txt,\.md"/)
+      assert.match(html, /type="file" accept="\.txt,\.md,\.pdf,\.docx"/)
       assert.ok(!html.includes(' multiple'))
       assert.match(html, /id="import-title"[^>]*value="Título revisado"/)
       assert.match(html, /id="import-preview"[^>]*readonly/)

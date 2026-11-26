@@ -11,7 +11,8 @@ Planejamento não representa funcionalidade disponível nem autorização para i
 | 4 | Busca textual em português | Configuração confirmada pelo catálogo, consulta parametrizada, índices e testes de relevância |
 | 4.1 | Busca textual inicial e filtro por tipo na Biblioteca | Implementada com configuração nativa `simple`, sem migração; validada por SQL gerado e transportes simulados. Aprovação operacional da busca e filtros informada pelo responsável na Etapa 5.1; dicionário português e índice permanecem pendentes |
 | 5 | Ingestão e processamento de conhecimentos | Formatos e limites definidos; extração, origem e processamento testados |
-| 5.1 | Importação TXT/Markdown pela Biblioteca | Implementada com leitura UTF-8 estrita no navegador, prévia/título revisável e confirmação via POST existente; teto de 64 KiB para arquivo e JSON final. Validação operacional desta importação permanece pendente |
+| 5.1 | Importação TXT/Markdown pela Biblioteca | Implementada com leitura UTF-8 estrita no navegador, prévia/título revisável e confirmação via POST existente; teto de 64 KiB para arquivo e JSON final. Homologação operacional registrada na sessão anterior, preservando bytes originais e infraestrutura principal |
+| 5.2 | PDF digital e DOCX com texto extraível | Implementada por extração local em workers, validação estrutural e limites conservadores; testes reais de parsers e Chrome com transporte sintético. Homologação contra PostgreSQL real permanece pendente; sem OCR ou fragmentação |
 | 6 | Embeddings e busca semântica | Modelo/dimensões decididos explicitamente e recuperação avaliada |
 | 7 | Integração com LLM e RAG | Respostas com fontes, tratamento de ausência de evidências e avaliação de qualidade |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |

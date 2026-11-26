@@ -7,7 +7,8 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | Componente | Responsabilidade |
 | --- | --- |
 | `src/main.ts` e `src/App.vue` | Inicialização Vue, interface própria, navegação e conversa demonstrativa em memória |
-| `src/components/LibraryView.vue` e `src/lib/` | Biblioteca: lista/busca paginada, filtro por tipo, cadastro, importação TXT/Markdown no navegador, detalhes, contratos e estado em memória |
+| `src/components/LibraryView.vue` e `src/lib/` | Biblioteca: lista/busca paginada, filtro por tipo, cadastro, importação TXT/Markdown/PDF/DOCX no navegador, detalhes, contratos e estado em memória |
+| `src/lib/browser-extraction.ts`, extratores e workers | PDF.js para PDF digital e zip.js/SAX para corpo DOCX; workers dedicados, prazo e cancelamento, sem enviar originais ao backend |
 | `dev/start.ts`, `dev/vite-local-bridge.ts` e `dev/local-bridge.ts` | Launcher Vite e ponte local autenticada com aprovação no terminal; apenas em desenvolvimento |
 | `server/src/main.ts` | Bootstrap NestJS, configuração HTTP e encerramento controlado |
 | `AppModule` | Compõe configuração, banco, saúde e conhecimento |
@@ -52,6 +53,8 @@ Os tipos são `note`, `web_page`, `document` e `meeting`: classificam conteúdo 
 
 PATCH rejeita objeto vazio e permite limpar URL com `null`. Etiquetas e metadados enviados substituem os anteriores, sem mesclagem profunda. Respostas individuais usam a entidade diretamente. Atualização utiliza transação e bloqueio pessimista; exclusão usa `softDelete` condicionado a registro ativo. Consultas comuns respeitam a exclusão lógica do ORM.
 
+Na Etapa 5.2, PDF/DOCX usam o mesmo POST textual e metadados mínimos da importação. O original é limitado a 2 MiB e fica em memória; os extratores são carregados sob demanda, com workers compilados em módulos ES. PDF usa a API de texto do PDF.js com worker explícito, sem viewer, renderização ou scripting. DOCX lê os três componentes OOXML necessários para validar o pacote/extrair o corpo e, quando presente, as configurações padrão de proteção, com ZIP nativo e XML SAX estrito. O prazo de dez segundos termina o worker; cancelamento, desmontagem e perda de sessão também interrompem a extração. Conteúdo extraído e JSON final permanecem limitados a 64 KiB; não há truncamento ou escrita parcial. Limites e dependências em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#pdfdocx--etapa-52).
+
 ## Banco e migrações
 
 Banco de negócio `jarvis_core`, schema `app`. A instalação principal foi preparada manualmente pelo responsável. O fluxo novo foi validado em outra instância PostgreSQL 17.11, sem reprovisionar ou reconciliar a principal.
@@ -78,6 +81,6 @@ O procedimento central, incluindo as diferenças para uma instalação existente
 
 ## Arquitetura futura
 
-O [roadmap](ROADMAP.md) prevê busca textual em português, ampliação da ingestão além de TXT/Markdown, fragmentação, embeddings, busca semântica e RAG. Memórias, preferências, decisões, aprendizados, agentes e ferramentas autorizadas serão etapas posteriores. Não há fornecedor de IA, modelo ou dimensão de embeddings decididos. O frontend será integrado progressivamente após estabilização da API.
+O [roadmap](ROADMAP.md) prevê busca textual em português, ampliação da ingestão além dos formatos atuais, fragmentação, embeddings, busca semântica e RAG. Memórias, preferências, decisões, aprendizados, agentes e ferramentas autorizadas serão etapas posteriores. Não há fornecedor de IA, modelo ou dimensão de embeddings decididos. O frontend será integrado progressivamente após estabilização da API.
 
 As lacunas de segurança e operação estão em [SECURITY.md](SECURITY.md); evidências e pendências em [PROJECT_STATUS.md](PROJECT_STATUS.md).

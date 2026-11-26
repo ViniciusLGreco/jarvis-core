@@ -5,6 +5,7 @@ import { localBridgePlugin } from './dev/vite-local-bridge.ts'
 
 // https://vite.dev/config/
 export default defineConfig({
+  worker: { format: 'es' },
   plugins: [vue(), localBridgePlugin()],
   envDir: false,
   envPrefix: [],
