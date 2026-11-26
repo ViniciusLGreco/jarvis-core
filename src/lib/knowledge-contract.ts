@@ -1,6 +1,11 @@
 export const sourceTypes = ['note', 'web_page', 'document', 'meeting'] as const
 export type SourceType = (typeof sourceTypes)[number]
 export type SearchFilters = { q?: string; sourceType?: SourceType }
+export const MAX_KNOWLEDGE_BODY_BYTES = 64 * 1024
+
+export function knowledgeBodyBytes(input: CreateKnowledge): number {
+  return new TextEncoder().encode(JSON.stringify(input)).byteLength
+}
 
 /** Shared browser/bridge validation. API validation remains independent with Zod. */
 export function parseSearchFilters(value: unknown): SearchFilters {

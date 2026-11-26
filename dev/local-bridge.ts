@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  MAX_KNOWLEDGE_BODY_BYTES,
   parseCreate,
   parseKnowledge,
   parseList,
@@ -10,7 +11,7 @@ import {
 
 export const SESSION_MS = 15 * 60_000
 export const PENDING_MS = 60_000
-export const MAX_BODY = 64 * 1024
+export const MAX_BODY = MAX_KNOWLEDGE_BODY_BYTES
 const MAX_RESPONSE = 1024 * 1024
 const hash = (value: string) => createHash('sha256').update(value).digest()
 const random = () => randomBytes(32).toString('base64url')

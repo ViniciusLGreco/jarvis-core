@@ -9,8 +9,9 @@ Planejamento não representa funcionalidade disponível nem autorização para i
 | 3.11 | Isolamento dos testes E2E | Bloqueios iniciais e componentes 3.11.4A validados por simulações; integração e validação real pendentes |
 | 3.12 | Segurança, proteção de dados e logs | Modelo de acesso, proteção da API, limites e redação de logs definidos e testados |
 | 4 | Busca textual em português | Configuração confirmada pelo catálogo, consulta parametrizada, índices e testes de relevância |
-| 4.1 | Busca textual inicial e filtro por tipo na Biblioteca | Implementada com configuração nativa `simple`, sem migração; validada por SQL gerado e transportes simulados. Validação operacional da busca, dicionário português e índice permanecem pendentes |
+| 4.1 | Busca textual inicial e filtro por tipo na Biblioteca | Implementada com configuração nativa `simple`, sem migração; validada por SQL gerado e transportes simulados. Aprovação operacional da busca e filtros informada pelo responsável na Etapa 5.1; dicionário português e índice permanecem pendentes |
 | 5 | Ingestão e processamento de conhecimentos | Formatos e limites definidos; extração, origem e processamento testados |
+| 5.1 | Importação TXT/Markdown pela Biblioteca | Implementada com leitura UTF-8 estrita no navegador, prévia/título revisável e confirmação via POST existente; teto de 64 KiB para arquivo e JSON final. Validação operacional desta importação permanece pendente |
 | 6 | Embeddings e busca semântica | Modelo/dimensões decididos explicitamente e recuperação avaliada |
 | 7 | Integração com LLM e RAG | Respostas com fontes, tratamento de ausência de evidências e avaliação de qualidade |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |

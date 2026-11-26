@@ -53,13 +53,17 @@ A primeira busca adiciona `q` e `sourceType` opcionais à listagem existente, pr
 
 O vetor é calculado por consulta; não se presume desempenho para acervos grandes. A configuração portuguesa e um eventual índice GIN ficam para uma evolução com catálogo, medição e autorização. Os testes desta rodada verificam geração de SQL PostgreSQL pelo TypeORM sem conexão, contratos e fluxo de frontend/ponte com respostas simuladas; não comprovam execução do text search em banco real. Procedimentos e limites em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#busca-textual--etapa-41).
 
+## Importação TXT/Markdown — Etapa 5.1
+
+Em 26/11/2026, a primeira ingestão foi implementada por leitura explícita no navegador, decodificação UTF-8 estrita, prévia e confirmação antes do POST Knowledge existente. O contrato aceita `document` e objeto de metadados, portanto não foi necessário criar multipart, armazenamento de arquivos, migrações ou dependências. São enviados somente o texto e nome-base/extensão/tamanho como metadados; o arquivo original não é persistido. O limite de 64 KiB é compartilhado pelo cliente e ponte e considera o JSON final em bytes UTF-8, além do teto prévio do arquivo. Markdown permanece texto. Outros formatos, processamento, fragmentação e IA continuam fora do escopo. Critérios e limitações em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#importação-txtmarkdown--etapa-51).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
 - Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
-- Ingestão, fragmentação, embeddings e RAG com avaliação e indicação de fontes.
+- Ampliação da ingestão além de TXT/Markdown, fragmentação, embeddings e RAG com avaliação e indicação de fontes.
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 

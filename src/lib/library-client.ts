@@ -1,4 +1,6 @@
 import {
+  MAX_KNOWLEDGE_BODY_BYTES,
+  knowledgeBodyBytes,
   object,
   parseCreate,
   parseKnowledge,
@@ -170,6 +172,8 @@ export function createLibraryClient(send: typeof fetch = fetch) {
       } catch {
         throw new LibraryError('INVALID_INPUT')
       }
+      if (knowledgeBodyBytes(body) > MAX_KNOWLEDGE_BODY_BYTES)
+        throw new LibraryError('BODY_TOO_LARGE')
       const value = await request('knowledge', 'POST', body)
       try {
         return parseKnowledge(value)

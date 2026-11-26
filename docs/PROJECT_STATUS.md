@@ -1,5 +1,25 @@
 # Estado do projeto
 
+## Atualização em 26/11/2026 — Etapa 5.1: importação TXT/Markdown
+
+Partida confirmada em `main`, HEAD `95ba729`, árvore limpa. Foram lidos o `AGENTS.md` da raiz e o `server/AGENTS.md`, preservado sem alterações. A integração operacional da Biblioteca e a aprovação de busca/filtros foram informadas pelo responsável como estado de referência; não foram repetidas com banco real nesta rodada. Não houve consulta a telemetria de produção ou ativação de Observe.
+
+Implementada importação de um arquivo `.txt` ou `.md` por vez na Biblioteca: seleção explícita, indicador de leitura, prévia integral como texto, título inicial pelo nome sem extensão e editável, confirmação antes de salvar, cancelamento, carregamento, mensagens seguras e atualização da lista. O documento criado abre em detalhes; pesquisa e filtro aplicados são mantidos, retornando à primeira página. Falha na atualização posterior ao POST confirmado é exibida separadamente, sem repetir a criação.
+
+A leitura ocorre no navegador, com decodificação UTF-8 fatal, remoção apenas do BOM inicial e preservação do restante do conteúdo. São recusados extensão não permitida, conteúdo vazio, UTF-8 inválido, controles binários e arquivo acima de 65.536 bytes. O JSON final validado também é medido em bytes UTF-8, incluindo escapes, título revisado e metadados, antes do POST. Metadados mínimos: nome-base original, extensão normalizada e tamanho; não são enviados caminhos ou datas privadas. Rascunhos ficam somente em memória e leituras tardias são descartadas após cancelamento, perda de sessão ou desmontagem. Critérios e limitações em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#importação-txtmarkdown--etapa-51).
+
+O contrato atual foi suficiente: `sourceType: document`, texto integral e metadados seguem pelo POST Knowledge já existente. A constante de 64 KiB passou a ser compartilhada pelo cliente e pela ponte, cujo limite efetivo foi preservado; o cliente recusa o JSON excedente antes da requisição. Não há multipart, armazenamento de arquivos, dependência nova, alteração de schema/migração ou mudança dos controles Bearer, sessão e CSRF. Markdown não é renderizado como HTML.
+
+Validações executadas e aprovadas:
+
+- `node --test tests/file-import.test.ts`: **35 testes**, cobrindo TXT/Markdown, MIME não determinante, prévia, revisão de título, conteúdo integral, arquivos vazios/binários, UTF-8 inválido, extensão, limites exatos e excedentes, escapes/multibyte, falha HTTP, expiração durante leitura/cadastro, descarte de leituras tardias, envio único durante carregamento, atualização, filtros e ausência de persistência/logs de conteúdo. O teste do template real usa compilação Vue e renderização SSR, sem navegador.
+- `npm.cmd test` na raiz: **120 testes aprovados**, incluindo uma nova regressão HTTP da ponte para documento importado e seus metadados. São 36 testes novos sobre os 84 da referência anterior; os arquivos novos também foram revisados.
+- Backend direcionado: **74 testes aprovados** de schemas, busca e serviço, com `npm.cmd test -- src/knowledge/knowledge.schemas.spec.ts src/knowledge/knowledge-search.spec.ts src/knowledge/knowledge.service.spec.ts --maxWorkers=2`.
+- Backend completo: **876 testes aprovados em 21 arquivos**, com `npm.cmd test -- --maxWorkers=2`. A primeira execução no sandbox teve 875 aprovados e uma falha `EPERM` no `realpath` ancestral de `C:\Users\Pichau`, no teste de evidência funcional já existente. A repetição com permissão fora do sandbox passou integralmente, sem alterar teste ou isolamento.
+- TypeScript sem emissão em ambos os pacotes, builds Vue/Vite e NestJS, lint dos dois pacotes, formatação dos arquivos de código envolvidos, links locais e `git diff --check` aprovados. O diff foi revisado sem segredos identificados; a busca automatizada de padrões complementa essa revisão e não atesta todo o histórico do repositório.
+
+Não foram executados Docker, PostgreSQL, migrações ou E2E operacionais, nem acessadas credenciais pessoais. Testes usam arquivos/dados sintéticos e transporte/repositório simulados; não houve validação visual no navegador ou persistência real desta importação. A detecção de binários usa UTF-8 e controles, sem identificação universal de formatos. Arquivos próximos de 64 KiB podem ser recusados pelo custo adicional do JSON. Outros formatos, lote, OCR, embeddings, RAG e IA permanecem fora desta entrega. Próxima atividade recomendada: validação operacional manual do fluxo TXT/Markdown em ambiente autorizado, antes de ampliar a ingestão; nenhuma outra etapa foi iniciada.
+
 ## Atualização em 25/11/2026 — Etapa 4.1: busca textual da Biblioteca
 
 Partida confirmada em `main`, HEAD `4a4a731`, árvore limpa. Implementados campo de pesquisa em título/conteúdo, filtro opcional por `sourceType`, paginação, limpeza de filtros e mensagem específica de busca vazia. Atualização após cadastro preserva a pesquisa e retorna à primeira página; detalhes permanecem disponíveis. GET Knowledge e ponte aceitam somente os novos parâmetros opcionais `q` e `sourceType`, além da paginação anterior; demais contratos permanecem inalterados.

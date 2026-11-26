@@ -1,10 +1,19 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { createLibraryState } from '../lib/library-state.ts'
+import { createFileImportState } from '../lib/file-import.ts'
 import { object, sourceTypes } from '../lib/knowledge-contract.ts'
 import type { SourceType } from '../lib/knowledge-contract.ts'
 
 const library = createLibraryState()
+const importer = createFileImportState(library)
+const {
+  active: importing,
+  reading: readingFile,
+  error: importError,
+  title: importTitle,
+  draft: importDraft,
+} = importer
 const {
   session,
   pairingCode,
@@ -99,6 +108,12 @@ async function save() {
   )
     resetForm()
 }
+async function selectFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  await importer.select(files)
+}
 function formatDate(value: string | number) {
   return new Date(value).toLocaleString('pt-BR')
 }
@@ -111,6 +126,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (poll) clearInterval(poll)
+  importer.dispose()
   library.dispose()
 })
 </script>
@@ -151,8 +167,8 @@ onBeforeUnmount(() => {
           Uma sessão temporária precisa ser autorizada no terminal para acessar
           seus conhecimentos.
         </p>
-        <p v-if="sessionError" class="library-error" role="alert">
-          {{ sessionError }}
+        <p v-if="sessionError || formError" class="library-error" role="alert">
+          {{ sessionError || formError }}
         </p>
         <button
           class="library-button primary"
@@ -344,11 +360,94 @@ onBeforeUnmount(() => {
           class="library-card library-create"
           aria-labelledby="create-title"
         >
-          <h2 id="create-title">Novo conhecimento</h2>
-          <p>
-            Os tipos classificam textos. Arquivos e URLs não são importados.
-          </p>
-          <form autocomplete="off" @submit.prevent="save">
+          <div class="library-card-heading">
+            <h2 id="create-title">
+              {{ importing ? 'Importar documento' : 'Novo conhecimento' }}
+            </h2>
+            <button
+              v-if="!importing"
+              class="library-button"
+              type="button"
+              :disabled="creating"
+              @click="importer.begin"
+            >
+              Importar arquivo
+            </button>
+          </div>
+          <form
+            v-if="importing"
+            autocomplete="off"
+            @submit.prevent="importer.confirm"
+          >
+            <p class="library-help">
+              Selecione um TXT ou Markdown em UTF-8, um por vez. Arquivo de até
+              64 KiB; o cadastro completo também precisa caber em 64 KiB. O
+              conteúdo será salvo como documento após sua confirmação.
+            </p>
+            <fieldset
+              :disabled="creating || readingFile"
+              :aria-busy="creating || readingFile"
+            >
+              <label for="knowledge-file">Arquivo .txt ou .md</label>
+              <input
+                id="knowledge-file"
+                type="file"
+                accept=".txt,.md"
+                @change="selectFile"
+              />
+              <p v-if="readingFile" role="status">Lendo arquivo…</p>
+              <template v-if="importDraft">
+                <p class="library-help">
+                  {{ importDraft.metadata.originalName }} ·
+                  {{ importDraft.metadata.sizeBytes }} bytes
+                </p>
+                <label for="import-title">Título do documento</label>
+                <input
+                  id="import-title"
+                  v-model="importTitle"
+                  required
+                  maxlength="200"
+                />
+                <label for="import-preview"
+                  >Pré-visualização do conteúdo integral</label
+                >
+                <textarea
+                  id="import-preview"
+                  :value="importDraft.content"
+                  readonly
+                  rows="12"
+                ></textarea>
+                <p class="library-help">
+                  Markdown é exibido e armazenado como texto, sem executar HTML.
+                  Nenhum caminho do computador é enviado.
+                </p>
+              </template>
+              <p v-if="importError" class="library-error" role="alert">
+                {{ importError }}
+              </p>
+              <div class="library-filter-actions">
+                <button
+                  class="library-button primary"
+                  type="submit"
+                  :disabled="!importDraft"
+                >
+                  {{ creating ? 'Importando…' : 'Confirmar importação' }}
+                </button>
+                <button
+                  class="library-button"
+                  type="button"
+                  @click="importer.cancel"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </fieldset>
+          </form>
+          <form v-else autocomplete="off" @submit.prevent="save">
+            <p>
+              Cadastre um texto ou importe um arquivo TXT/Markdown. URLs não são
+              buscadas automaticamente.
+            </p>
             <fieldset :disabled="creating">
               <label for="knowledge-title">Título</label
               ><input
@@ -389,21 +488,21 @@ onBeforeUnmount(() => {
                 Limite local do cadastro: 64 KiB. Dados ficam no backend; não há
                 cópia persistente neste navegador.
               </p>
-              <p
-                v-if="validationError || formError"
-                class="library-error"
-                role="alert"
-              >
-                {{ validationError || formError }}
-              </p>
-              <p v-if="success" class="library-success" role="status">
-                {{ success }}
-              </p>
               <button class="library-button primary" type="submit">
                 {{ creating ? 'Cadastrando…' : 'Cadastrar conhecimento' }}
               </button>
             </fieldset>
           </form>
+          <p
+            v-if="importing ? formError : validationError || formError"
+            class="library-error"
+            role="alert"
+          >
+            {{ importing ? formError : validationError || formError }}
+          </p>
+          <p v-if="success" class="library-success" role="status">
+            {{ success }}
+          </p>
         </section>
       </div>
     </template>

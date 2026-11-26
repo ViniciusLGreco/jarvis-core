@@ -16,6 +16,7 @@ import { readAuthorizedToken } from '../dev/vite-local-bridge.ts'
 import { localBridgePlugin } from '../dev/vite-local-bridge.ts'
 import type { ResolvedConfig } from 'vite'
 import { record, list, input } from './support.ts'
+import { readImportFile, importPayload } from '../src/lib/file-import.ts'
 
 async function fixture(t: TestContext, secure = false) {
   let time = Date.now()
@@ -432,6 +433,31 @@ describe('authenticated local bridge over loopback HTTP with synthetic upstream'
       f.calls[2]!.url,
       `http://127.0.0.1:3000/api/v1/knowledge/${record.id}`,
     )
+  })
+
+  it('forwards an imported document and its minimal metadata through the authenticated JSON route', async (t) => {
+    const f = await fixture(t),
+      { csrf } = await f.authorize()
+    const draft = await readImportFile(
+      new File(['# Documento\nTexto UTF-8: memória.'], 'Documento.md'),
+    )
+    const payload = importPayload(draft, 'Título revisado')
+    f.respond(async () =>
+      Response.json({ ...record, ...payload }, { status: 201 }),
+    )
+    const result = await f.call(
+      'POST',
+      '/__local/knowledge',
+      JSON.stringify(payload),
+      { 'X-Jarvis-CSRF': csrf },
+    )
+    assert.equal(result.status, 201)
+    assert.deepEqual(JSON.parse(String(f.calls[0]!.init!.body)), payload)
+    assert.equal(result.body.sourceType, 'document')
+    assert.equal(result.body.content, draft.content)
+    assert.deepEqual(result.body.metadata, draft.metadata)
+    assert.deepEqual(f.notifications.length, 1)
+    assert.equal(result.headers['cache-control'], 'no-store')
   })
 
   it('survives a client disconnect during an incomplete upload without forwarding it', async (t) => {

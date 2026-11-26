@@ -4,9 +4,9 @@ Cérebro digital inteligente pessoal para centralizar conhecimentos, documentos,
 
 ## Estado atual
 
-O backend NestJS implementa saúde e CRUD de fontes textuais, com validação Zod, persistência TypeORM, paginação e exclusão lógica. A Biblioteca Vue integra listagem, cadastro textual e detalhes por ponte local autenticada, com aprovação no terminal e Bearer somente no servidor. A conversa continua demonstrativa, sem IA ou persistência de mensagens. Início, autorização e limites: [Biblioteca local](docs/LOCAL_LIBRARY.md).
+O backend NestJS implementa saúde e CRUD de fontes textuais, com validação Zod, persistência TypeORM, paginação e exclusão lógica. A Biblioteca Vue integra listagem, busca textual, filtros, cadastro, importação TXT/Markdown com prévia e confirmação e detalhes por ponte local autenticada, com aprovação no terminal e Bearer somente no servidor. A conversa continua demonstrativa, sem IA ou persistência de mensagens. Início, autorização e limites: [Biblioteca local](docs/LOCAL_LIBRARY.md).
 
-O repositório agora contém provisionamento reproduzível para instalações novas, separado do Compose da instalação existente. Papéis, schema `app`, extensão `vector`, autenticação e permissões foram validados em instância descartável. O banco principal não foi reprovisionado ou reconciliado e não recebeu automaticamente essas políticas. Busca textual, ingestão, embeddings, busca semântica, RAG, memórias e ferramentas permanecem planejados.
+O repositório agora contém provisionamento reproduzível para instalações novas, separado do Compose da instalação existente. Papéis, schema `app`, extensão `vector`, autenticação e permissões foram validados em instância descartável. O banco principal não foi reprovisionado ou reconciliado e não recebeu automaticamente essas políticas. Busca textual em português com stemming, ampliação da ingestão, embeddings, busca semântica, RAG, memórias e ferramentas permanecem planejados.
 
 Validações atuais, referências de commits e evidências históricas estão em [Estado do projeto](docs/PROJECT_STATUS.md). A entrega da Biblioteca foi validada com testes locais e upstream simulado, sem acessar PostgreSQL ou executar E2E operacionais.
 

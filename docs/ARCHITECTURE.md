@@ -7,7 +7,7 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | Componente | Responsabilidade |
 | --- | --- |
 | `src/main.ts` e `src/App.vue` | Inicialização Vue, interface própria, navegação e conversa demonstrativa em memória |
-| `src/components/LibraryView.vue` e `src/lib/` | Biblioteca: lista/busca paginada, filtro por tipo, cadastro, detalhes, contratos e estado em memória |
+| `src/components/LibraryView.vue` e `src/lib/` | Biblioteca: lista/busca paginada, filtro por tipo, cadastro, importação TXT/Markdown no navegador, detalhes, contratos e estado em memória |
 | `dev/start.ts`, `dev/vite-local-bridge.ts` e `dev/local-bridge.ts` | Launcher Vite e ponte local autenticada com aprovação no terminal; apenas em desenvolvimento |
 | `server/src/main.ts` | Bootstrap NestJS, configuração HTTP e encerramento controlado |
 | `AppModule` | Compõe configuração, banco, saúde e conhecimento |
@@ -48,7 +48,7 @@ Entradas inválidas retornam 400. A listagem aceita `page` e `limit`, padrões 1
 
 `KnowledgeSource` mapeia `app.knowledge_sources`: UUID, título VARCHAR(200), conteúdo TEXT, tipo, URL opcional, etiquetas TEXT[], metadados JSONB e datas `createdAt`, `updatedAt` e `deletedAt` com fuso.
 
-Os tipos são `note`, `web_page`, `document` e `meeting`: classificam conteúdo textual, sem importar arquivos, buscar URLs ou processar reuniões. Título e etiquetas são normalizados; conteúdo não pode ser vazio. URLs da API aceitam HTTP/HTTPS. Há até 20 etiquetas; metadados devem ser objeto. Schemas estritos rejeitam campos desconhecidos.
+Os tipos são `note`, `web_page`, `document` e `meeting`: classificam conteúdo textual, sem buscar URLs ou processar reuniões. A Etapa 5.1 permite selecionar TXT/Markdown na Biblioteca, validar UTF-8 e revisar o título/prévia antes de criar um `document` pelo POST existente. O arquivo e o JSON final são limitados a 64 KiB; os bytes do JSON incluem título, escapes e metadados mínimos, sem caminhos locais. Não há upload multipart, armazenamento do arquivo original, mudança de schema ou renderização de Markdown como HTML. Procedimentos em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#importação-txtmarkdown--etapa-51). Título e etiquetas são normalizados; conteúdo não pode ser vazio. URLs da API aceitam HTTP/HTTPS. Há até 20 etiquetas; metadados devem ser objeto. Schemas estritos rejeitam campos desconhecidos.
 
 PATCH rejeita objeto vazio e permite limpar URL com `null`. Etiquetas e metadados enviados substituem os anteriores, sem mesclagem profunda. Respostas individuais usam a entidade diretamente. Atualização utiliza transação e bloqueio pessimista; exclusão usa `softDelete` condicionado a registro ativo. Consultas comuns respeitam a exclusão lógica do ORM.
 
@@ -78,6 +78,6 @@ O procedimento central, incluindo as diferenças para uma instalação existente
 
 ## Arquitetura futura
 
-O [roadmap](ROADMAP.md) prevê busca textual em português, ingestão, fragmentação, embeddings, busca semântica e RAG. Memórias, preferências, decisões, aprendizados, agentes e ferramentas autorizadas serão etapas posteriores. Não há fornecedor de IA, modelo ou dimensão de embeddings decididos. O frontend será integrado progressivamente após estabilização da API.
+O [roadmap](ROADMAP.md) prevê busca textual em português, ampliação da ingestão além de TXT/Markdown, fragmentação, embeddings, busca semântica e RAG. Memórias, preferências, decisões, aprendizados, agentes e ferramentas autorizadas serão etapas posteriores. Não há fornecedor de IA, modelo ou dimensão de embeddings decididos. O frontend será integrado progressivamente após estabilização da API.
 
 As lacunas de segurança e operação estão em [SECURITY.md](SECURITY.md); evidências e pendências em [PROJECT_STATUS.md](PROJECT_STATUS.md).
