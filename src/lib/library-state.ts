@@ -4,7 +4,9 @@ import type {
   CreateKnowledge,
   Knowledge,
   KnowledgeSummary,
+  SearchFilters,
 } from './knowledge-contract.ts'
+import { parseSearchFilters } from './knowledge-contract.ts'
 
 export function createLibraryState(client = createLibraryClient()) {
   const session = ref<'checking' | 'unauthorized' | 'pending' | 'authorized'>(
@@ -16,6 +18,7 @@ export function createLibraryState(client = createLibraryClient()) {
   const items = ref<KnowledgeSummary[]>([]),
     selected = ref<Knowledge | null>(null)
   const pagination = ref({ page: 1, limit: 20, total: 0, totalPages: 0 })
+  const filters = ref<SearchFilters>({})
   const loading = ref(false),
     creating = ref(false),
     detailLoading = ref(false)
@@ -31,6 +34,7 @@ export function createLibraryState(client = createLibraryClient()) {
     items.value = []
     selected.value = null
     pagination.value = { page: 1, limit: 20, total: 0, totalPages: 0 }
+    filters.value = {}
     listError.value = ''
     detailError.value = ''
     formError.value = ''
@@ -67,7 +71,7 @@ export function createLibraryState(client = createLibraryClient()) {
     listError.value = ''
     items.value = []
     try {
-      const result = await client.list(page)
+      const result = await client.list(page, { ...filters.value })
       if (version === generation && request === listRequest) {
         items.value = result.items
         pagination.value = result.pagination
@@ -108,6 +112,7 @@ export function createLibraryState(client = createLibraryClient()) {
     items,
     selected,
     pagination,
+    filters,
     loading,
     creating,
     detailLoading,
@@ -117,6 +122,24 @@ export function createLibraryState(client = createLibraryClient()) {
     success,
     load,
     refreshSession,
+    async search(input: SearchFilters) {
+      if (session.value !== 'authorized') return
+      let parsed: SearchFilters
+      try {
+        parsed = parseSearchFilters(input)
+      } catch {
+        listError.value =
+          'Confira os filtros: busca de até 200 caracteres e tipo válido.'
+        return
+      }
+      filters.value = parsed
+      selected.value = null
+      detailError.value = ''
+      detailLoading.value = false
+      detailRequest++
+      pagination.value = { page: 1, limit: 20, total: 0, totalPages: 0 }
+      await load(1)
+    },
     async open(id: string) {
       if (session.value !== 'authorized') return
       const version = generation,

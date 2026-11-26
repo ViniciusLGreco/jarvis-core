@@ -7,7 +7,7 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | Componente | Responsabilidade |
 | --- | --- |
 | `src/main.ts` e `src/App.vue` | Inicialização Vue, interface própria, navegação e conversa demonstrativa em memória |
-| `src/components/LibraryView.vue` e `src/lib/` | Biblioteca: lista paginada, cadastro, detalhes, contratos e estado em memória |
+| `src/components/LibraryView.vue` e `src/lib/` | Biblioteca: lista/busca paginada, filtro por tipo, cadastro, detalhes, contratos e estado em memória |
 | `dev/start.ts`, `dev/vite-local-bridge.ts` e `dev/local-bridge.ts` | Launcher Vite e ponte local autenticada com aprovação no terminal; apenas em desenvolvimento |
 | `server/src/main.ts` | Bootstrap NestJS, configuração HTTP e encerramento controlado |
 | `AppModule` | Compõe configuração, banco, saúde e conhecimento |
@@ -42,7 +42,7 @@ Na primeira entrega da Etapa 3.12, um guard global exige autenticação Bearer p
 | PATCH | `/api/v1/knowledge/:id` | Atualização parcial ou 404 |
 | DELETE | `/api/v1/knowledge/:id` | Exclusão lógica, 204 ou 404 |
 
-Entradas inválidas retornam 400. A listagem aceita somente `page` e `limit`, padrões 1 e 20, máximos 1.000.000 e 100. Ordena por criação e UUID decrescentes; não retorna conteúdo ou metadados. Não há busca nem filtros implementados.
+Entradas inválidas retornam 400. A listagem aceita `page` e `limit`, padrões 1 e 20, máximos 1.000.000 e 100, além dos opcionais `q` (até 200 unidades UTF-16, sem controles) e `sourceType` (um dos quatro tipos existentes). Busca vazia equivale à ausência de termo. Texto é procurado por todos os termos em título/conteúdo combinados com `to_tsvector` e `plainto_tsquery`, configuração nativa `pg_catalog.simple`, parâmetros vinculados e exclusão explícita de soft delete. Sem filtros, preserva a chamada anterior ao repositório. Ordena por criação e UUID decrescentes; não retorna conteúdo ou metadados. Não há novos índices ou migrações; português com stemming, ranking e busca semântica permanecem planejados. Limites e testes em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#busca-textual--etapa-41).
 
 ## Entidade e regras
 

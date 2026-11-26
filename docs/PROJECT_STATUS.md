@@ -1,5 +1,17 @@
 # Estado do projeto
 
+## Atualização em 25/11/2026 — Etapa 4.1: busca textual da Biblioteca
+
+Partida confirmada em `main`, HEAD `4a4a731`, árvore limpa. Implementados campo de pesquisa em título/conteúdo, filtro opcional por `sourceType`, paginação, limpeza de filtros e mensagem específica de busca vazia. Atualização após cadastro preserva a pesquisa e retorna à primeira página; detalhes permanecem disponíveis. GET Knowledge e ponte aceitam somente os novos parâmetros opcionais `q` e `sourceType`, além da paginação anterior; demais contratos permanecem inalterados.
+
+A implementação usa text search nativo com configuração `pg_catalog.simple`, termos AND e parâmetros vinculados, calculando o vetor na consulta. Não altera schema, migração, índices, autenticação, IPC, executor E2E, logs TypeORM ou acesso de rede. A configuração portuguesa não foi consultada no catálogo e não é presumida; stemming, remoção de acentos, ranking e índice GIN permanecem pendentes. Procedimentos em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#busca-textual--etapa-41).
+
+Passaram 74 testes direcionados do backend nos arquivos de busca, schemas e serviço, e 84 testes da raiz para ponte/cliente/estado/contratos/bundle. As regressões verificam SQL real gerado pelo TypeORM com metadados PostgreSQL, parâmetros, projeção resumida, soft delete, paginação, validação e autenticação HTTP em Nest real com repositório simulado. Os fluxos Vue e ponte usam respostas sintéticas. Os testes não executam o parser de text search em PostgreSQL e não comprovam relevância ou desempenho operacional. Uma expectativa inicial de alias na ordenação do SQL foi corrigida para os aliases gerados pelo ORM antes da aprovação dos testes direcionados.
+
+Suíte completa do backend: **876 testes aprovados em 21 arquivos**, com `npm.cmd test -- --maxWorkers=2`; são 37 testes novos sobre a referência de 839. A execução foi fora do sandbox para permitir o `realpath` ancestral já conhecido, sem modificar o controle. Na raiz, **84 testes aprovados**, 20 novos sobre a referência de 64. Também aprovados TypeScript sem emissão do backend e da configuração Node/ponte/testes, build NestJS, build Vue/Vite com `vue-tsc`, lint de ambos os pacotes, formatação, destinos dos links locais e verificações de diff.
+
+Não foram iniciados Docker, PostgreSQL ou serviços operacionais; não houve migração, acesso a credenciais pessoais, instalação de dependências ou alteração da infraestrutura principal. A validação operacional da Biblioteca informada na sessão anterior precede a busca e não comprova esta funcionalidade nova.
+
 ## Atualização em 25/11/2026 — Biblioteca local autenticada
 
 Partida confirmada em `main`, HEAD `4f0125c`, com Git limpo. Implementadas listagem paginada, cadastro textual com campos opcionais e detalhes na Biblioteca Vue, preservando a identidade visual e os contratos Knowledge. Estados de carregamento, vazio, falhas seguras e sessão não autorizada estão presentes. Não foram implementados edição, exclusão, upload, busca ou IA.

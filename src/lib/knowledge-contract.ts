@@ -1,5 +1,29 @@
 export const sourceTypes = ['note', 'web_page', 'document', 'meeting'] as const
 export type SourceType = (typeof sourceTypes)[number]
+export type SearchFilters = { q?: string; sourceType?: SourceType }
+
+/** Shared browser/bridge validation. API validation remains independent with Zod. */
+export function parseSearchFilters(value: unknown): SearchFilters {
+  const fields = object(value)
+  if (Object.keys(fields).some((key) => !['q', 'sourceType'].includes(key)))
+    throw new Error('INVALID_DATA')
+  const result: SearchFilters = {}
+  if (fields.q !== undefined) {
+    const query = text(fields.q)
+    if (
+      query.length > 200 ||
+      Array.from(query).some(
+        (character) =>
+          character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+      )
+    )
+      throw new Error('INVALID_DATA')
+    if (query.trim()) result.q = query.trim()
+  }
+  if (fields.sourceType !== undefined)
+    result.sourceType = sourceType(fields.sourceType)
+  return result
+}
 export type KnowledgeSummary = {
   id: string
   title: string

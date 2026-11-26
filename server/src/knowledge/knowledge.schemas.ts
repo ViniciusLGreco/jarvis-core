@@ -64,6 +64,21 @@ export type KnowledgeSourceId = z.infer<typeof knowledgeSourceIdSchema>;
 export const listKnowledgeSourcesQuerySchema = z.strictObject({
   page: z.coerce.number().int().min(1).max(1_000_000).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
+  q: z
+    .string()
+    .max(200)
+    .refine(
+      (value) =>
+        !Array.from(value).some(
+          (character) =>
+            character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+        ),
+      'A busca não aceita caracteres de controle.',
+    )
+    .trim()
+    .transform((value) => value || undefined)
+    .optional(),
+  sourceType: z.enum(KNOWLEDGE_SOURCE_TYPES).optional(),
 });
 
 export type ListKnowledgeSourcesQuery = z.infer<

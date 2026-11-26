@@ -3,9 +3,10 @@ import {
   parseCreate,
   parseKnowledge,
   parseList,
+  parseSearchFilters,
   uuidPattern,
 } from './knowledge-contract.ts'
-import type { CreateKnowledge } from './knowledge-contract.ts'
+import type { CreateKnowledge, SearchFilters } from './knowledge-contract.ts'
 
 const messages = {
   LOCAL_SESSION_REQUIRED:
@@ -131,10 +132,21 @@ export function createLibraryClient(send: typeof fetch = fetch) {
     clear() {
       csrf = undefined
     },
-    async list(page = 1) {
+    async list(page = 1, filters: SearchFilters = {}) {
       if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000)
         throw new LibraryError('INVALID_INPUT')
-      const value = await request(`knowledge?page=${page}&limit=20`)
+      let parsed: SearchFilters
+      try {
+        parsed = parseSearchFilters(filters)
+      } catch {
+        throw new LibraryError('INVALID_INPUT')
+      }
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: '20',
+        ...parsed,
+      })
+      const value = await request(`knowledge?${params}`)
       try {
         return parseList(value)
       } catch {

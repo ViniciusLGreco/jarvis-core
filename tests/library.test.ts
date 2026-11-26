@@ -8,6 +8,7 @@ import {
   parseCreate,
   parseKnowledge,
   parseList,
+  parseSearchFilters,
   sourceTypes,
 } from '../src/lib/knowledge-contract.ts'
 import { input, list, record } from './support.ts'
@@ -39,6 +40,133 @@ function fixture() {
 }
 
 describe('Library client and in-memory Vue state', () => {
+  it('encodes search punctuation without query-parameter injection and retains pagination/type', async () => {
+    const f = fixture(),
+      q = "café &limit=100 %_\\ '"
+    await f.client.list(3, { q: '  ' + q + '  ', sourceType: 'note' })
+    const url = new URL(f.calls[0]!.path, 'http://unit.invalid')
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+      page: '3',
+      limit: '20',
+      q,
+      sourceType: 'note',
+    })
+    assert.deepEqual(f.calls[0]!.init!.headers, { 'X-Jarvis-Local': '1' })
+  })
+
+  it('validates filters before sending requests', async () => {
+    const f = fixture()
+    for (const filters of [
+      { q: 'x'.repeat(201) },
+      { q: '\0' },
+      { q: '\n' },
+      { q: 42 },
+      { sourceType: 'bad' },
+      { unexpected: 'value' },
+    ]) {
+      await assert.rejects(f.client.list(1, filters as never), {
+        code: 'INVALID_INPUT',
+      })
+    }
+    assert.equal(f.calls.length, 0)
+    assert.deepEqual(parseSearchFilters({ q: '   ' }), {})
+    assert.deepEqual(
+      parseSearchFilters({ q: 'x'.repeat(200), sourceType: 'document' }),
+      { q: 'x'.repeat(200), sourceType: 'document' },
+    )
+  })
+
+  it('searches from page one, preserves active filters while paging/creating, and still opens details', async () => {
+    const f = fixture(),
+      state = createLibraryState(f.client)
+    await state.refreshSession()
+    await state.search({ q: '  astronomia  ', sourceType: 'note' })
+    assert.deepEqual(state.filters.value, {
+      q: 'astronomia',
+      sourceType: 'note',
+    })
+    assert.equal(
+      new URL(f.calls.at(-1)!.path, 'http://unit.invalid').searchParams.get(
+        'page',
+      ),
+      '1',
+    )
+    await state.load(2)
+    let params = new URL(f.calls.at(-1)!.path, 'http://unit.invalid')
+      .searchParams
+    assert.equal(params.get('page'), '2')
+    assert.equal(params.get('q'), 'astronomia')
+    assert.equal(params.get('sourceType'), 'note')
+    assert.equal(await state.create(input), true)
+    params = new URL(f.calls.at(-1)!.path, 'http://unit.invalid').searchParams
+    assert.equal(params.get('page'), '1')
+    assert.equal(params.get('q'), 'astronomia')
+    assert.equal(params.get('sourceType'), 'note')
+    f.respond(async () => Response.json(record))
+    await state.open(record.id)
+    assert.equal(state.selected.value!.content, record.content)
+    f.respond(async () => Response.json(list))
+    await state.search({})
+    assert.deepEqual(state.filters.value, {})
+    assert.equal(f.calls.at(-1)!.path, '/__local/knowledge?page=1&limit=20')
+    state.dispose()
+  })
+
+  it('covers empty search results and clears search data when authorization is lost', async () => {
+    const f = fixture(),
+      state = createLibraryState(f.client)
+    await state.search({ q: 'private' })
+    assert.equal(f.calls.length, 0)
+    await state.refreshSession()
+    f.respond(async () =>
+      Response.json({
+        items: [],
+        pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
+      }),
+    )
+    await state.search({ q: 'inexistente' })
+    assert.deepEqual(state.items.value, [])
+    assert.equal(state.pagination.value.total, 0)
+    assert.equal(state.loading.value, false)
+    f.respond(async () =>
+      Response.json({ error: 'LOCAL_SESSION_REQUIRED' }, { status: 401 }),
+    )
+    await state.load(1)
+    assert.equal(state.session.value, 'unauthorized')
+    assert.deepEqual(state.filters.value, {})
+    assert.equal(state.selected.value, null)
+    state.dispose()
+  })
+
+  it('ignores delayed results from an older search and retains safe failure messages', async () => {
+    const f = fixture(),
+      state = createLibraryState(f.client)
+    await state.refreshSession()
+    let release!: (response: Response) => void
+    f.respond(async (path) =>
+      String(path).includes('q=first')
+        ? new Promise<Response>((resolve) => {
+            release = resolve
+          })
+        : Response.json({ ...list, items: [{ ...record, title: 'Latest' }] }),
+    )
+    const old = state.search({ q: 'first' })
+    assert.equal(state.loading.value, true)
+    await state.search({ q: 'second' })
+    release(Response.json(list))
+    await old
+    assert.equal(state.filters.value.q, 'second')
+    assert.equal(state.items.value[0]!.title, 'Latest')
+    f.respond(async () => {
+      throw new Error('PRIVATE_QUERY_DETAILS')
+    })
+    await state.search({ q: 'second' })
+    assert.ok(state.listError.value)
+    assert.ok(!state.listError.value.includes('PRIVATE_QUERY_DETAILS'))
+    assert.equal(state.loading.value, false)
+    state.dispose()
+  })
+
   it('lists and reads details through the fixed bridge without browser-held Bearer or arbitrary destinations', async () => {
     const f = fixture()
     await f.client.session()

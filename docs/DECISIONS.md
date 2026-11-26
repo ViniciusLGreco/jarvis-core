@@ -47,6 +47,12 @@ A primeira entrega da Etapa 3.12 implementa token Bearer opaco de proprietário 
 
 A integração inicial da Biblioteca foi autorizada e implementada com ponte no próprio Vite, sessão única efêmera em memória aprovada pelo terminal e Bearer exclusivamente no servidor. Não adiciona usuários, JWT, dependências ou serviço externo. O arquivo da credencial deve ficar fora da árvore servida; produção e contratos Knowledge não foram alterados. A restrição de listener da API se aplica apenas ao desenvolvimento. A decisão prioriza acesso local limitado, com limites e fronteiras documentados em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md). A integração com banco real não foi executada nesta rodada.
 
+## Busca textual da Biblioteca — Etapa 4.1
+
+A primeira busca adiciona `q` e `sourceType` opcionais à listagem existente, preservando rotas, respostas, ordenação e operações individuais. Foi escolhido text search nativo com `to_tsvector`/`plainto_tsquery` e configuração `pg_catalog.simple`, por permitir termos em título e conteúdo sem parser próprio, dependências, alterações de schema ou migrações. Em comparação com substring via ILIKE, a semântica é por lexemas, com AND entre termos; não oferece prefixos, stemming ou remoção de acentos. Texto e tipo são parâmetros vinculados, e a exclusão lógica permanece obrigatória.
+
+O vetor é calculado por consulta; não se presume desempenho para acervos grandes. A configuração portuguesa e um eventual índice GIN ficam para uma evolução com catálogo, medição e autorização. Os testes desta rodada verificam geração de SQL PostgreSQL pelo TypeORM sem conexão, contratos e fluxo de frontend/ponte com respostas simuladas; não comprovam execução do text search em banco real. Procedimentos e limites em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md#busca-textual--etapa-41).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).

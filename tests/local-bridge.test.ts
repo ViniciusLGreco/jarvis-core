@@ -321,6 +321,15 @@ describe('authenticated local bridge over loopback HTTP with synthetic upstream'
     ['GET', '/__local/knowledge?url=http://evil.example', 400],
     ['GET', '/__local/knowledge?page=1&page=2', 400],
     ['GET', '/__local/knowledge?limit=101', 400],
+    ['GET', '/__local/knowledge?q=a&q=b', 400],
+    ['GET', '/__local/knowledge?sourceType=note&sourceType=document', 400],
+    ['GET', '/__local/knowledge?sourceType=unknown', 400],
+    ['GET', '/__local/knowledge?sourceType=', 400],
+    ['GET', '/__local/knowledge?q=' + 'x'.repeat(201), 400],
+    ['GET', '/__local/knowledge?q=%00', 400],
+    ['GET', '/__local/knowledge?q=%0A', 400],
+    ['GET', '/__local/knowledge?q=%ZZ', 400],
+    ['GET', '/__local/knowledge?q=%C3', 400],
     ['GET', '/__local/knowledge/?page=1', 404],
     ['GET', `/__local/knowledge/${record.id}?x=1`, 400],
   ] as const) {
@@ -331,6 +340,53 @@ describe('authenticated local bridge over loopback HTTP with synthetic upstream'
       assert.equal(f.calls.length, 0)
     })
   }
+
+  it('requires a valid session for search even when all query parameters are valid', async (t) => {
+    const f = await fixture(t)
+    const path = '/__local/knowledge?q=astronomia&sourceType=note'
+    assert.equal((await f.call('GET', path)).status, 401)
+    await f.authorize()
+    f.bridge.revoke()
+    assert.equal((await f.call('GET', path)).status, 401)
+    assert.equal(f.calls.length, 0)
+  })
+
+  for (const sourceType of ['note', 'document', 'meeting', 'web_page']) {
+    it(`forwards only accepted, encoded search and pagination parameters for ${sourceType}`, async (t) => {
+      const f = await fixture(t)
+      await f.authorize()
+      const q = "  café %_\\ ' & | &limit=100&sourceType=other  "
+      const query = new URLSearchParams({
+        q,
+        sourceType,
+        page: '2',
+        limit: '10',
+      })
+      const result = await f.call('GET', `/__local/knowledge?${query}`)
+      assert.equal(result.status, 200)
+      const upstream = new URL(f.calls[0]!.url)
+      assert.equal(upstream.origin, 'http://127.0.0.1:3000')
+      assert.equal(upstream.pathname, '/api/v1/knowledge')
+      assert.deepEqual(Object.fromEntries(upstream.searchParams), {
+        page: '2',
+        limit: '10',
+        q: q.trim(),
+        sourceType,
+      })
+      assert.equal(upstream.searchParams.getAll('sourceType').length, 1)
+      assert.ok(!result.text.includes(f.token))
+    })
+  }
+
+  it('omits an empty search and preserves the original unfiltered list URL', async (t) => {
+    const f = await fixture(t)
+    await f.authorize()
+    assert.equal((await f.call('GET', '/__local/knowledge?q=+++')).status, 200)
+    assert.equal(
+      f.calls[0]!.url,
+      'http://127.0.0.1:3000/api/v1/knowledge?page=1&limit=20',
+    )
+  })
 
   it('lists, creates, and reads details using only server-owned upstream headers', async (t) => {
     const f = await fixture(t),

@@ -110,6 +110,51 @@ describe('createKnowledgeSourceSchema', () => {
 });
 
 describe('listKnowledgeSourcesQuerySchema', () => {
+  it('normalizes optional search and type filters without changing pagination defaults', () => {
+    expect(
+      listKnowledgeSourcesQuerySchema.parse({
+        q: '  memória pessoal  ',
+        sourceType: 'note',
+      }),
+    ).toEqual({ page: 1, limit: 20, q: 'memória pessoal', sourceType: 'note' });
+    expect(
+      listKnowledgeSourcesQuerySchema.parse({ q: '   ' }).q,
+    ).toBeUndefined();
+  });
+
+  it.each(['note', 'web_page', 'document', 'meeting'])(
+    'accepts sourceType %s',
+    (sourceType) => {
+      expect(
+        listKnowledgeSourcesQuerySchema.parse({ sourceType }).sourceType,
+      ).toBe(sourceType);
+    },
+  );
+
+  it.each([
+    { q: 'x'.repeat(201) },
+    { q: 'line\nnext' },
+    { q: 'nul\0character' },
+    { q: '\t' },
+    { q: 123 },
+    { q: ['a', 'b'] },
+    { sourceType: 'unknown' },
+    { sourceType: '' },
+    { sourceType: ['note', 'document'] },
+  ])('rejects invalid search filters %j', (query) => {
+    expect(listKnowledgeSourcesQuerySchema.safeParse(query).success).toBe(
+      false,
+    );
+  });
+
+  it('accepts punctuation as bounded plain search text, not tsquery syntax', () => {
+    const q = "café & memória | ' OR 1=1; -- %_\\";
+    expect(listKnowledgeSourcesQuerySchema.parse({ q }).q).toBe(q);
+    expect(
+      listKnowledgeSourcesQuerySchema.parse({ q: 'x'.repeat(200) }).q,
+    ).toHaveLength(200);
+  });
+
   it('should apply default pagination values', () => {
     const result = listKnowledgeSourcesQuerySchema.parse({});
 

@@ -4,6 +4,7 @@ import {
   parseCreate,
   parseKnowledge,
   parseList,
+  parseSearchFilters,
   uuidPattern,
 } from '../src/lib/knowledge-contract.ts'
 
@@ -215,7 +216,7 @@ export function createLocalBridge(options: BridgeOptions) {
       perimeter(request)
       const raw = request.url ?? '',
         url = new URL(raw, options.origin)
-      if (raw !== url.pathname + url.search || /[%\\]/.test(raw))
+      if (raw !== url.pathname + url.search || /[%\\]/.test(url.pathname))
         throw new BridgeError(404, 'ROUTE_NOT_ALLOWED')
       prune()
       if (raw === '/__local/session/request' && request.method === 'POST') {
@@ -319,10 +320,12 @@ export function createLocalBridge(options: BridgeOptions) {
       } else if (listPath) {
         if (
           [...url.searchParams.keys()].some(
-            (key) => !['page', 'limit'].includes(key),
+            (key) => !['page', 'limit', 'q', 'sourceType'].includes(key),
           ) ||
           url.searchParams.getAll('page').length > 1 ||
-          url.searchParams.getAll('limit').length > 1
+          url.searchParams.getAll('limit').length > 1 ||
+          url.searchParams.getAll('q').length > 1 ||
+          url.searchParams.getAll('sourceType').length > 1
         )
           throw new BridgeError(400, 'INVALID_INPUT')
         const page = url.searchParams.get('page') ?? '1',
@@ -334,7 +337,20 @@ export function createLocalBridge(options: BridgeOptions) {
           Number(limit) > 100
         )
           throw new BridgeError(400, 'INVALID_INPUT')
-        backendPath += `?page=${page}&limit=${limit}`
+        try {
+          decodeURIComponent(url.search.slice(1))
+          const filters = parseSearchFilters({
+            ...(url.searchParams.has('q')
+              ? { q: url.searchParams.get('q') }
+              : {}),
+            ...(url.searchParams.has('sourceType')
+              ? { sourceType: url.searchParams.get('sourceType') }
+              : {}),
+          })
+          backendPath += `?${new URLSearchParams({ page, limit, ...filters })}`
+        } catch {
+          throw new BridgeError(400, 'INVALID_INPUT')
+        }
       } else {
         if (url.search) throw new BridgeError(400, 'INVALID_INPUT')
         backendPath += `/${id}`

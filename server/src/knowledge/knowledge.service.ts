@@ -47,7 +47,7 @@ export class KnowledgeService {
       totalPages: number;
     };
   }> {
-    const [sources, total] = await this.repository.findAndCount({
+    const options = {
       select: {
         id: true,
         title: true,
@@ -60,10 +60,36 @@ export class KnowledgeService {
       order: {
         createdAt: 'DESC',
         id: 'DESC',
-      },
+      } as const,
       skip: (query.page - 1) * query.limit,
       take: query.limit,
-    });
+    };
+    let result: [KnowledgeSource[], number];
+    if (query.q || query.sourceType) {
+      const builder = this.repository
+        .createQueryBuilder('source')
+        .select(Object.keys(options.select).map((field) => `source.${field}`))
+        .where('source.deletedAt IS NULL')
+        .orderBy('source.createdAt', 'DESC')
+        .addOrderBy('source.id', 'DESC')
+        .skip(options.skip)
+        .take(options.take);
+      if (query.q) {
+        builder.andWhere(
+          "pg_catalog.to_tsvector('pg_catalog.simple'::pg_catalog.regconfig, coalesce(source.title, '') || ' ' || coalesce(source.content, '')) @@ pg_catalog.plainto_tsquery('pg_catalog.simple'::pg_catalog.regconfig, :q)",
+          { q: query.q },
+        );
+      }
+      if (query.sourceType) {
+        builder.andWhere('source.sourceType = :sourceType', {
+          sourceType: query.sourceType,
+        });
+      }
+      result = await builder.getManyAndCount();
+    } else {
+      result = await this.repository.findAndCount(options);
+    }
+    const [sources, total] = result;
 
     const items: KnowledgeSourceListItem[] = sources.map((source) => ({
       id: source.id,

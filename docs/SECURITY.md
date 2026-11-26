@@ -13,6 +13,7 @@
 - Zod valida entradas e rejeita campos desconhecidos; repositórios TypeORM usam parâmetros nas operações de negócio.
 - Logs TypeORM do runtime usam mensagens fixas e uma lista permitida de códigos SQLSTATE/rede; não encaminham SQL, parâmetros, mensagens, detalhes ou objetos de conexão. Erros de inicialização são sanitizados antes do retry do Nest, e exceções TypeORM no HTTP preservam o 500 genérico e um diagnóstico seguro.
 - Biblioteca local com ponte Vite autenticada, aprovação explícita no terminal, sessão única em memória por até 15 minutos, revogação e controles de origem/CSRF. Bearer fica no servidor, em arquivo externo à árvore servida; métodos e rotas são restritos. Detalhes e fronteiras em [LOCAL_LIBRARY.md](LOCAL_LIBRARY.md).
+- Busca da Biblioteca aceita apenas `page`, `limit`, `q` e `sourceType`, com limites e validação na API e ponte. Texto e tipo são parâmetros SQL vinculados; filtros não permitem incluir excluídos logicamente. Não foram adicionados logs de consultas ou termos. Como `q` viaja na query string de GET, futuros logs de acesso/infraestrutura devem tratá-lo como dado pessoal.
 
 Na validação real da Etapa 3.10, permissões efetivas foram testadas apenas no cluster descartável. O banco principal não foi reprovisionado ou reconciliado, e não recebeu automaticamente as novas políticas. Suas credenciais não foram lidas. A configuração de runtime aceita usuário configurável e não impede por si só o uso indevido de administrador.
 

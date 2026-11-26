@@ -13,6 +13,7 @@ const {
   items,
   selected,
   pagination,
+  filters,
   loading,
   creating,
   detailLoading,
@@ -29,6 +30,8 @@ const sourceUrl = ref(''),
   metadata = ref(''),
   validationError = ref('')
 const requesting = ref(false)
+const searchText = ref(''),
+  searchSourceType = ref<SourceType | ''>('')
 const labels: Record<SourceType, string> = {
   note: 'Nota',
   web_page: 'Página web',
@@ -46,8 +49,23 @@ function resetForm() {
   validationError.value = ''
 }
 watch(session, (value) => {
-  if (value !== 'authorized') resetForm()
+  if (value !== 'authorized') {
+    resetForm()
+    searchText.value = ''
+    searchSourceType.value = ''
+  }
 })
+async function search() {
+  await library.search({
+    q: searchText.value,
+    ...(searchSourceType.value ? { sourceType: searchSourceType.value } : {}),
+  })
+}
+async function clearSearch() {
+  searchText.value = ''
+  searchSourceType.value = ''
+  await library.search({})
+}
 async function requestAuthorization() {
   requesting.value = true
   try {
@@ -166,6 +184,58 @@ onBeforeUnmount(() => {
                 Atualizar
               </button>
             </div>
+            <form
+              class="library-search"
+              autocomplete="off"
+              @submit.prevent="search"
+            >
+              <label for="knowledge-search"
+                >Pesquisar no título e conteúdo</label
+              >
+              <input
+                id="knowledge-search"
+                v-model="searchText"
+                type="search"
+                maxlength="200"
+                placeholder="Termos da pesquisa"
+              />
+              <label for="knowledge-source-filter">Filtrar por tipo</label>
+              <select id="knowledge-source-filter" v-model="searchSourceType">
+                <option value="">Todos os tipos</option>
+                <option v-for="type in sourceTypes" :key="type" :value="type">
+                  {{ labels[type] }}
+                </option>
+              </select>
+              <div class="library-filter-actions">
+                <button
+                  class="library-button primary"
+                  type="submit"
+                  :disabled="loading"
+                >
+                  Buscar
+                </button>
+                <button
+                  class="library-button"
+                  type="button"
+                  :disabled="loading"
+                  @click="clearSearch"
+                >
+                  Limpar filtros
+                </button>
+              </div>
+              <p class="library-help">
+                Todos os termos devem aparecer no título ou conteúdo. Acentos
+                são considerados; não há busca por prefixos.
+              </p>
+            </form>
+            <p v-if="filters.q || filters.sourceType" class="library-help">
+              Filtros ativos: {{ filters.q || 'sem termo' }} ·
+              {{
+                filters.sourceType
+                  ? labels[filters.sourceType]
+                  : 'todos os tipos'
+              }}.
+            </p>
             <p v-if="loading" role="status">Carregando conhecimentos…</p>
             <div v-else-if="listError" role="alert">
               <p class="library-error">{{ listError }}</p>
@@ -178,8 +248,11 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <p v-else-if="items.length === 0">
-              Nenhum conhecimento nesta página. Cadastre sua primeira fonte
-              textual.
+              {{
+                filters.q || filters.sourceType
+                  ? 'Nenhum conhecimento corresponde aos filtros nesta página.'
+                  : 'Nenhum conhecimento nesta página. Cadastre sua primeira fonte textual.'
+              }}
             </p>
             <ul v-else class="library-items">
               <li v-for="item in items" :key="item.id">
@@ -492,7 +565,9 @@ onBeforeUnmount(() => {
 }
 .library-create input,
 .library-create select,
-.library-create textarea {
+.library-create textarea,
+.library-search input,
+.library-search select {
   width: 100%;
   box-sizing: border-box;
   background: var(--panel);
@@ -504,12 +579,27 @@ onBeforeUnmount(() => {
   resize: vertical;
 }
 .library-create input:focus-visible,
-.library-create select:focus-visible {
+.library-create select:focus-visible,
+.library-search input:focus-visible,
+.library-search select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .library-help {
   font-size: 0.875rem;
+}
+.library-search {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+.library-search label {
+  font-size: 0.875rem;
+}
+.library-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 .library-error {
   color: #f4a5a5 !important;
