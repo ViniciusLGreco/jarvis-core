@@ -16,6 +16,7 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | `DatabaseModule` | Conexão TypeORM; leitura da senha por arquivo |
 | `HealthModule` | Resposta estática de saúde |
 | `KnowledgeModule` | Controller HTTP, serviço e repositório de fontes |
+| `knowledge/text-chunker.ts` | Função pura de divisão por grafemas, com vínculo/ordem/offsets; sem integração ao CRUD ou persistência |
 | `database/migration-options.ts` | Fábrica de opções explícitas, sem carregar ambiente, ler credenciais ou conectar |
 | `database/data-source.ts` | Adaptador CLI independente; carrega ambiente e senha, delegando opções à fábrica |
 | `compose.provision.yaml` | Serviço PostgreSQL exclusivo para instalações novas, com parâmetros obrigatórios |
@@ -81,6 +82,6 @@ O procedimento central, incluindo as diferenças para uma instalação existente
 
 ## Arquitetura futura
 
-O [roadmap](ROADMAP.md) prevê busca textual em português, ampliação da ingestão além dos formatos atuais, fragmentação, embeddings, busca semântica e RAG. Memórias, preferências, decisões, aprendizados, agentes e ferramentas autorizadas serão etapas posteriores. Não há fornecedor de IA, modelo ou dimensão de embeddings decididos. O frontend será integrado progressivamente após estabilização da API.
+A Etapa 6.1 implementa somente a função pura de fragmentação descrita em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md): janelas padrão de 1.000 grafemas com sobreposição de 150, sem alterar Knowledge, transportes ou banco. O [roadmap](ROADMAP.md) prevê busca textual em português, ampliação da ingestão, persistência de trechos, embeddings, busca semântica e RAG. Memórias, preferências, decisões, aprendizados, agentes e ferramentas autorizadas serão etapas posteriores. Não há fornecedor de IA, modelo ou dimensão de embeddings decididos; as alternativas documentadas são propostas.
 
 As lacunas de segurança e operação estão em [SECURITY.md](SECURITY.md); evidências e pendências em [PROJECT_STATUS.md](PROJECT_STATUS.md).

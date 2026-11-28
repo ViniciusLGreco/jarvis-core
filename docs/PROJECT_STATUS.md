@@ -1,5 +1,30 @@
 # Estado do projeto
 
+## Atualização em 28/11/2026 — Etapa 6.1: preparação semântica
+
+Partida confirmada em `main`, HEAD `d52b4d7ac44818ae3441208b724be26bb5d0b54f`, com árvore limpa. Aplicam-se os `AGENTS.md` da raiz e do servidor, ambos preservados. As Etapas 4.1, 5.1 e 5.2 foram informadas como homologadas pelo responsável na abertura desta tarefa; essa informação atualiza a pendência operacional histórica da 5.2, sem nova homologação contra o banco nesta rodada. Não foram consultados dados pessoais ou telemetria de produção.
+
+Implementada somente `chunkKnowledgeText`, função pura no domínio Knowledge, sem provider Nest ou integração ao serviço. A estratégia `grapheme-window-v1` usa janelas padrão de até 1.000 grafemas, sobreposição de 150, UUID de origem, índice sequencial e offsets UTF-16 do texto original. Preserva espaços, quebras de linha e Unicode sem normalização ou truncamento. Validação Zod rejeita entradas/opções inválidas e janelas só de whitespace, com erro fixo sem dados de entrada e sem retorno parcial. Não há tokenizer, embeddings ou busca semântica implementados. Contrato, limitações, inspeção do estado e proposta futura em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
+Validações executadas:
+
+| Local / comando | Resultado |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/knowledge/text-chunker.spec.ts --maxWorkers=2` | 59 testes direcionados aprovados |
+| `server/`: `npm.cmd test -- --maxWorkers=2` | 935 testes aprovados em 22 arquivos, sem banco real |
+| Raiz: `npm.cmd test` | 162 testes aprovados, zero skips; inclui Chrome headless com Vue/workers reais e API sintética |
+| `server/`: `tsc.cmd --noEmit --incremental false` | Aprovado, usando o executável de `node_modules/.bin/` |
+| Raiz: `tsc.cmd -p tsconfig.node.json --noEmit --incremental false` | Aprovado, usando o executável local |
+| Ambos: `npm.cmd run build` e `npm.cmd run lint` | Aprovados; build da raiz inclui `vue-tsc` |
+| Chunker e testes: Prettier `--check`, Oxlint `--type-aware --deny-warnings` | Aprovados |
+| Documentação e Git | Revisão de escopo, consistência, destinos dos links locais, arquivos novos e diff, incluindo `git diff --check` |
+
+Os testes cobrem texto curto/longo, ordem e vínculo, sobreposição zero/padrão/configurada, limites exatos e cauda parcial, acentuação NFC/NFD, emoji, CRLF/LF, determinismo, imutabilidade, entradas inválidas e reconstrução integral por offsets. Incluem múltiplas combinações de tamanho/sobreposição, sem substituir expectativas explícitas de conteúdo/offsets pela lógica de implementação.
+
+A primeira suíte completa do backend no sandbox teve 934 aprovados e uma falha `EPERM` no `realpath` ancestral de `C:\Users\Pichau`. A primeira suíte da raiz teve 161 aprovados e timeout CDP `Page.enable` no teste de Chrome, reproduzido isoladamente no sandbox. As duas suítes completas passaram na repetição fora do sandbox, sem mudar testes ou controles de isolamento. O ajuste da validação de NUL removeu um aviso de lint antes da validação final. Permanecem os avisos preexistentes de `stream` externo do SAX no build do navegador e de build legado do PDF.js no teste Node.
+
+Não foram executados Docker, migrações, PostgreSQL principal ou E2E operacionais com banco; não foram lidos segredos pessoais, enviados conhecimentos a serviços externos ou instaladas dependências/modelos/telemetria. Endpoints, autenticação, ponte local, entidade, serviço, permissões e opções de banco permanecem preservados. Modelo/dimensão ainda são propostas: próxima entrega mínima recomendada é contrato de embeddings e orçamento de tokens com fixtures sintéticas, antes de inferência real e de uma migração independente autorizada para persistência.
+
 ## Atualização em 26/11/2026 — Etapa 5.2: PDF e DOCX locais
 
 Partida confirmada em `main`, HEAD `4ea765c`, árvore limpa. Conferidos os `AGENTS.md` da raiz e do servidor, arquitetura, decisões, segurança, roadmap, contrato Zod Knowledge e ponte local. A Biblioteca, busca e TXT/Markdown estavam homologados conforme a referência do responsável e o relatório operacional da sessão anterior. A homologação anterior não foi repetida nesta implementação.

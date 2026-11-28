@@ -63,13 +63,19 @@ O contrato textual e o limite de 64 KiB são suficientes para documentos pequeno
 
 Foi preservada a confirmação antes de qualquer POST, com prévia como texto e medição do JSON final. Não houve evolução de schema, migrações ou permissões. Divisão futura em partes exige sua própria revisão de prévias, confirmação, rastreabilidade e tratamento de falhas; não foi implementada nem autorizada como efeito desta entrega.
 
+## Preparação semântica — Etapa 6.1
+
+Implementada somente uma função pura em `server/src/knowledge/text-chunker.ts`, sem registrar provider Nest ou acoplar ao CRUD. Janelas fixas por grafemas com tamanho/sobreposição explícitos preservam Unicode, conteúdo original e offsets, com ordem e UUID de origem. O uso do `Intl.Segmenter` nativo evita dependências e mantém grafemas íntegros; a contrapartida é poder cortar palavras/frases e depender da versão Unicode/ICU do runtime. Janelas só de whitespace são recusadas integralmente para evitar tanto trechos vazios quanto perda silenciosa. A política é versionada como `grapheme-window-v1`.
+
+Contagem de tokens, persistência, inferência e recuperação não fazem parte desta implementação. Modelo, dimensão e armazenamento propostos em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md) ainda precisam de decisão; o módulo puro não exige alteração relevante de arquitetura.
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
 - Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
-- Ampliação da ingestão além dos formatos atuais, fragmentação, embeddings e RAG com avaliação e indicação de fontes.
+- Ampliação da ingestão além dos formatos atuais, integração/persistência da fragmentação, embeddings e RAG com avaliação e indicação de fontes.
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 
