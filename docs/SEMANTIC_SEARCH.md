@@ -1,4 +1,4 @@
-# Preparação da busca semântica — Etapas 6.1 a 6.3
+# Preparação da busca semântica — Etapas 6.1 a 6.4
 
 ## Implementado
 
@@ -100,7 +100,33 @@ Pico de RSS amostrado a cada 10 ms: **625.340.416 bytes (596,37 MiB)**; menor RA
 
 Os testes unitários de `local-e5.spec.ts` utilizam sessão/encoder simulados e tensores reais em memória, sem carregar pesos. Cobrem máscara, pooling, norma, forma/dimensão, não finitos, limite, versão, falhas seguras, memória, cancelamento/timeout e encerramento após trabalho nativo tardio. O teste real é o script explícito acima; ele não é ativado por `npm.cmd test`. Há somente cancelamento cooperativo, sem isolamento contra todo crash/bloqueio nativo, e não há benchmark amplo, persistência, busca semântica HTTP ou RAG.
 
-## Inspeção do estado existente
+## Persistência versionada — Etapa 6.4
+
+Implementados `KnowledgeEmbeddingsService`, provider interno exportado pelo `KnowledgeModule`, e a migração independente `1795867200000-CreateKnowledgeEmbeddings.ts`. **A migração não foi executada nesta etapa**; testes são offline, com transações simuladas e inspeção do SQL. Sintaxe efetiva, comportamento de triggers, privilégios reais, locks e rollback em PostgreSQL/pgvector descartável continuam pendentes de autorização operacional. Não houve acesso ao banco principal, Docker, alterações de endpoints, autenticação ou frontend. Não há nova dependência, fila, carregamento de modelo no bootstrap ou geração automática no CRUD.
+
+| Objeto no schema `app` | Responsabilidade |
+| --- | --- |
+| `knowledge_embedding_generations` | UUID próprio, FK ao conhecimento, revisão temporal com microssegundos, SHA-256 do conteúdo UTF-8, modelo/revisão/tokenizer/preprocessing, dimensão 384, teto 512, versão/opções/ICU/Unicode do chunker, quantidade esperada e estado/timestamps |
+| `knowledge_embedding_chunks` | FK à geração, chave `(generation_id, position)`, texto integral do trecho, offsets UTF-16 de fim exclusivo, hash SHA-256, contagem de tokens e `public.vector(384)` com norma unitária |
+| `published_knowledge_embeddings` | Visão com barreira de segurança, somente gerações publicadas, conhecimento ativo e revisão/hash ainda correspondentes; vetor nativo disponível para a futura distância cosseno |
+
+O perfil puro `local-e5-profile.ts` preserva os exports anteriores do adaptador e permite validar metadados sem importar o binding nativo de inferência. O espaço vetorial é fixo: `Xenova/multilingual-e5-small`, revisão `761b726dd34fb83930e26aab4e9ac3899aa1fa78`, preprocessing `e5-q8-prefix-mean-pooling-l2-v1`. Outro modelo/revisão exige evolução explícita do contrato e schema; não se misturam vetores.
+
+Fluxo interno mínimo:
+
+1. `prepare(sourceId, options)` bloqueia brevemente a fonte ativa, captura revisão/hash, divide o texto com o chunker existente e grava somente a geração `preparing`. Retorna ID, perfil e trechos para o chamador.
+2. O chamador autorizado utiliza `EmbeddingClient.embedDocument(chunk.text)` fora da transação. Tokens incluem `passage: ` e especiais; excesso de 512 é recusado, sem estimativa, truncamento ou nova divisão implícita. A persistência recebe resultados internos confiáveis: verifica metadados e intervalo de `tokenCount`, mas não retokeniza nem comprova criptograficamente que o vetor foi calculado daquele texto.
+3. `publish(generationId, [{ chunk, embedding }])` bloqueia primeiro a fonte e depois a geração. Revalida revisão/hash/estado/perfil/runtime, recalcula os trechos e exige correspondência integral de texto, vínculo, ordem e offsets. Valida todos os resultados antes do primeiro INSERT, inclusive finitude/dimensão após conversão float32 e norma L2 com tolerância estrita de `0,00001`.
+4. Insere o lote completo com parâmetros, invalida outras gerações pendentes/publicadas da fonte e publica a atual na mesma transação. Índice único parcial admite uma publicação por conhecimento. Duas preparações concorrentes: a primeira publicação confirmada invalida a outra; nenhuma é retomada automaticamente. Nova preparação após a publicação pode substituí-la.
+5. `findPublished(sourceId)` consulta exclusivamente a visão, ordenando por posição e revalidando metadados, hashes/offsets e vetores. `invalidate(generationId)` encerra uma geração sem exclusão física. Estados invalidados são terminais.
+
+Qualquer UPDATE da fonte, inclusive metadados e soft delete, dispara invalidação conservadora na mesma transação. A visão também filtra exclusão lógica, revisão temporal e hash. Restaurar conteúdo ou timestamp não ressuscita a geração invalidada. Falha durante publicação reverte trechos/estados do lote e preserva a publicação anterior ainda válida; a preparação fica oculta até invalidação explícita. Não há limpeza automática de versões ou retry. Dados derivados permanecem armazenados após invalidação, inacessíveis pela visão; retenção e purga exigem escopo próprio.
+
+A aplicação recebe SELECT/INSERT nas gerações e UPDATE somente da coluna `state`; INSERT nos trechos; SELECT apenas na visão para ler conteúdo/vetores. Não recebe SELECT/UPDATE/DELETE nos trechos nem DDL ou DELETE físico. Triggers guardam metadados imutáveis, transições, fonte atual, hash, offsets UTF-16, cobertura e quantidade integral. As duas funções de guarda usam `SECURITY DEFINER`, propriedade do migrador e `search_path = pg_catalog`, com objetos qualificados e EXECUTE revogado de PUBLIC/aplicação. O trigger de invalidação usa os privilégios ordinários de UPDATE(state) da aplicação. SHA-256 usa função nativa PostgreSQL, sem instalar pgcrypto. Referências: [funções binárias PostgreSQL 17](https://www.postgresql.org/docs/17/functions-binarystring.html), [segurança de funções](https://www.postgresql.org/docs/17/sql-createfunction.html), [pgvector 0.8.7](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md).
+
+A migração exige `jarvis_migrator`, UTF-8 e extensão `vector` já existente em `public`; não cria papéis/extensões ou modifica conteúdo original. `down` exige o migrador, locks exclusivos e tabelas derivadas vazias: recusa apagar gerações existentes. `synchronize`, `migrationsRun` e instalação automática de extensões continuam desabilitados. Antes de aplicação autorizada, validar up/down, concessões/negações por conexão real, Unicode astral/decomposto, publicação/invalidação, concorrência e preservação dos conhecimentos em destino descartável identificado. O custo das verificações SQL de offsets e hashes também requer medição: o limite do importador não limita clientes diretos da API.
+
+## Inspeção do estado anterior à 6.4
 
 - `KnowledgeSource` mapeia `app.knowledge_sources`, com conteúdo integral `TEXT`, UUID, metadados e exclusão lógica. `KnowledgeService` salva o conteúdo sem fragmentação; PATCH usa transação/bloqueio pessimista.
 - A única migração cria conhecimentos, índices relacionais/etiquetas e trigger. Não há tabela de trechos, coluna vetorial ou armazenamento de embeddings.
@@ -109,7 +135,7 @@ Os testes unitários de `local-e5.spec.ts` utilizam sessão/encoder simulados e 
 - A Biblioteca limita TXT/Markdown e texto extraído a 64 KiB, além do limite independente de 64 KiB do JSON final; originais PDF/DOCX têm teto de 2 MiB. O schema Zod de conteúdo da API não tem máximo próprio; o teto do importador não é um limite global de domínio. O chunker não aumenta limites dos transportes existentes.
 - Backend usa TypeScript estrito, Zod, TypeORM, `pg` e Vitest. Os parsers PDF.js, zip.js e SAX pertencem ao frontend. A Etapa 6.3 adiciona os dois pacotes locais de inferência/tokenização fixados acima.
 
-## Alternativas e evolução após a 6.3
+## Alternativas históricas da 6.3 e evolução
 
 O primeiro adaptador de **`intfloat/multilingual-e5-small` local**, por conversão ONNX quantizada, está implementado e foi validado com frases sintéticas em português. Qualidade no acervo e comparação de modelos permanecem pendentes. A referência do modelo-base permanece no [model card do mantenedor](https://huggingface.co/intfloat/multilingual-e5-small); não foram instalados modelos adicionais.
 
@@ -118,20 +144,20 @@ O primeiro adaptador de **`intfloat/multilingual-e5-small` local**, por convers�
 | Local E5-small, 384 dimensões | Implementado em CPU na 6.3, sem cobrança de API por token; há download de pesos, RAM, CPU, energia e manutenção. Runtime Node fixo; não há stack Python |
 | Serviço externo `text-embedding-3-small`, 1.536 dimensões por padrão | Alternativa caso se priorize operação gerenciada; US$ 0,02 por milhão de tokens de entrada na referência consultada em 28/11/2026. Exigiria credencial própria, rede, controle de orçamento e autorização explícita para enviar textos/consultas. [Dimensões](https://developers.openai.com/api/docs/guides/embeddings) e [preço oficial](https://developers.openai.com/api/docs/models/text-embedding-3-small) |
 
-Custos de reindexação incluem os tokens repetidos na sobreposição, prefixos e consultas; as janelas padrão aumentam o volume textual em aproximadamente 18% em documentos longos. Não se presume que 1.000 grafemas caibam nos 512 tokens do E5. Identidade, revisões e política de tokens fixadas na 6.3 precisam ser preservadas na futura persistência; ela ainda não foi implementada.
+Custos de reindexação incluem os tokens repetidos na sobreposição, prefixos e consultas; as janelas padrão aumentam o volume textual em aproximadamente 18% em documentos longos. Não se presume que 1.000 grafemas caibam nos 512 tokens do E5. A implementação 6.4 preserva identidade, revisão e política de tokens, mas aguarda validação operacional da persistência.
 
-Para persistência posterior, propor **uma tabela de trechos no schema `app`**, com FK ao conhecimento, ordem/offsets/texto, versão/opções do chunker, hash SHA-256 do conteúdo original, revisão da fonte e modelo/revisão/preprocessamento. Usar `public.vector(384)` se E5 for aprovado, ou `public.vector(1536)` se for escolhida a alternativa; não misturar espaços vetoriais. Validar dimensão, números finitos e norma não nula antes de salvar. Uma migração nova independente deve declarar constraints, índices e grants mínimos de SELECT/INSERT/UPDATE, preservando exclusão lógica e sem DELETE físico para a aplicação. Nada disso foi criado nesta rodada.
+Na 6.3, a proposta inicial era uma tabela de trechos. A 6.4 adota duas tabelas e uma visão para representar preparação/publicação, preservar versões e impedir leitura direta de lotes incompletos. `public.vector(384)` foi escolhido para o E5 já autorizado; a alternativa externa acima permanece histórica e não foi adotada.
 
 Começar com recuperação exata por distância cosseno (`<=>`), `LIMIT` e parâmetros vinculados. Filtrar geração vigente, trechos ativos e `knowledge_sources.deleted_at IS NULL`, agrupando resultados por conhecimento e estabilizando empates por UUID/índice. HNSW com `vector_cosine_ops` fica para quando medições justificarem o custo. O tipo `vector` ocupa `4 × dimensão + 8` bytes: 1.544 bytes por vetor de 384 dimensões, antes de linhas, texto, índices e versões. [Documentação pgvector](https://github.com/pgvector/pgvector).
 
-Atualização proposta: gerar sob comando explícito em lote pequeno, fora da transação de edição; capturar revisão/hash e conferir novamente numa transação curta antes de publicar toda a geração. Mudança de fonte invalida a geração anterior; mudança de conteúdo, chunking, modelo ou preprocessing exige reprocessamento. Inicialmente, qualquer PATCH pode invalidar conservadoramente pela revisão, evitando usar vetores obsoletos. Soft delete impede recuperação imediatamente pelo vínculo à fonte. Falhas preservam o original e não publicam geração parcial; reexecução deve ser idempotente, sem fila ou serviço novo nesta primeira integração.
+Publicação e invalidação estão implementadas na 6.4 conforme descrito acima. O futuro comando de geração explícita precisa encerrar preparações falhas e preparar uma nova geração quando necessário; não deve ressuscitar ou reutilizar geração invalidada. Mudanças de conteúdo, chunking, modelo ou preprocessing exigem reprocessamento.
 
 A busca híbrida futura pode combinar rankings textual e vetorial por Reciprocal Rank Fusion, depois de medir relevância e deduplicação por conhecimento. Não somar diretamente scores de escalas diferentes. A busca textual existente permanece a base de comparação; português com stemming/índice GIN continua uma evolução separada. Não há RAG ou geração de respostas nesta proposta de recuperação.
 
 ## Próxima entrega mínima recomendada
 
-Etapa 6.4 proposta: persistir um lote explícito pequeno de trechos e embeddings produzidos pelo adaptador já validado, preservando vínculo, offsets e versões. Entradas acima de 512 tokens devem continuar recusadas até uma subdivisão com rastreabilidade ser autorizada; não ativar truncamento do runtime nem publicar geração parcial.
+Primeiro validar a migração e o serviço em PostgreSQL descartável explicitamente autorizado, com preflight e identificação de recursos. Persistir um lote sintético pequeno de embeddings reais e testar conexões dos papéis, negações, concorrência, atualização/soft delete e rollback seguro. Não executar automaticamente no principal.
 
-Para armazenar em pgvector, a menor continuação é uma migração independente nova para trechos/vetores `public.vector(384)`, se E5 for confirmado, com FK, ordem/offsets, hashes, revisões de fonte/modelo/tokenizer/preprocessing/chunking e grants mínimos explícitos. Publicar uma geração completa após revalidar a revisão da fonte; filtrar fontes excluídas e gerações obsoletas. Desenvolver e validar primeiro em destino isolado autorizado. Essa parte altera o banco e **não pertence à 6.2**: requer escopo próprio, sem executar a migração ou reprovisionar o principal automaticamente. Não é necessário criar fila, serviço novo ou RAG para gerar e persistir um lote explícito pequeno.
+Depois, implementar recuperação interna exata por cosseno (`<=>`) sobre a visão publicada, com `embedQuery`, perfil compatível, parâmetros, limite e desempate determinístico. Comparar ranking com frases sintéticas em português. HNSW, busca híbrida, endpoints novos e RAG ficam para entregas próprias. Entradas acima de 512 tokens continuam recusadas até uma subdivisão rastreável ser autorizada.
 
-Resultados e comandos das Etapas 6.1 a 6.3 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).
+Resultados e comandos das Etapas 6.1 a 6.4 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).

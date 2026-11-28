@@ -7,20 +7,14 @@ import { InferenceSession, Tensor } from 'onnxruntime-node';
 import { z } from 'zod';
 import {
   EmbeddingError,
-  multilingualE5SmallProfile,
-  parseEmbeddingModel,
   type EmbeddingProvider,
   type ExactEmbeddingTokenizer,
   type PreparedEmbeddingInput,
 } from './embedding-contract.js';
 import { EmbeddingClient } from './embedding-client.js';
 
-export const LOCAL_E5_REVISION = '761b726dd34fb83930e26aab4e9ac3899aa1fa78';
-export const LOCAL_E5_MODEL = parseEmbeddingModel({
-  ...multilingualE5SmallProfile(LOCAL_E5_REVISION),
-  modelId: 'Xenova/multilingual-e5-small',
-  preprocessingVersion: 'e5-q8-prefix-mean-pooling-l2-v1',
-});
+import { LOCAL_E5_MODEL, LOCAL_E5_REVISION } from './local-e5-profile.js';
+export { LOCAL_E5_MODEL, LOCAL_E5_REVISION } from './local-e5-profile.js';
 
 /** Immutable Hub revision/LFS identities; assets stay outside version control. */
 export const LOCAL_E5_ARTIFACTS = Object.freeze(

@@ -1,5 +1,33 @@
 # Estado do projeto
 
+## Atualização em 28/11/2026 — Etapa 6.4: persistência versionada, validação offline
+
+Partida confirmada em `main`, HEAD `d528363ed517b62374049a06c1bcf9c5ad401c31`, Git limpo. Aplicáveis os `AGENTS.md` da raiz e servidor, preservados. Inspecionados migração existente, entidade/serviço Knowledge, soft delete, provisionamento/grants dos papéis, chunker, contrato/tokenização, adaptador E5 e proposta semântica. A disponibilidade de pgvector no desenvolvimento foi informada pelo responsável; não houve conexão para reconfirmá-la.
+
+Criada migração independente `1795867200000-CreateKnowledgeEmbeddings.ts`: tabelas `app.knowledge_embedding_generations` e `app.knowledge_embedding_chunks`, FK ao conhecimento, trechos ordenados com offsets UTF-16/hashes/tokens, metadados versionados e `public.vector(384)`. Visão `app.published_knowledge_embeddings` filtra publicação, fonte ativa e revisão/hash atuais. Índice único parcial permite uma geração publicada por conhecimento. Triggers protegem metadados/transições, hashes, offsets e cobertura integral; qualquer UPDATE da fonte, inclusive soft delete, invalida preparações/publicações. Migração exige migrador, UTF-8 e extensão já instalada, sem alterar conhecimentos existentes. Rollback somente com tabelas derivadas vazias sob locks exclusivos.
+
+Adicionado `KnowledgeEmbeddingsService` como provider interno exportado pelo módulo existente: preparar, publicar lote completo, invalidar e consultar somente publicados. Inferência permanece fora de transações; publicação bloqueia fonte antes da geração, revalida origem/perfil/chunking, confere todo o lote e grava/publica atomicamente. Falha reverte inserts e invalidações do lote, preservando publicação anterior válida. Primeira publicação confirmada invalida outras preparações concorrentes. Metadados do E5 extraídos para `local-e5-profile.ts`, sem binding nativo na persistência e mantendo exports anteriores. Sem nova dependência, endpoint ou automação no CRUD.
+
+Aplicação pode SELECT/INSERT gerações, UPDATE somente `state`, INSERT trechos e SELECT na visão. Não pode SELECT direto, UPDATE ou DELETE trechos nem executar DDL. Funções de guarda SECURITY DEFINER do migrador têm search_path fixo/objetos qualificados e EXECUTE revogado. Vetores são validados antes e após conversão float32: 384 componentes finitos e norma unitária; identidade/revisão/preprocessing fixos. TokenCount aceito somente de resultados internos documentais compatíveis, entre 1 e 512; a persistência não retokeniza nem atribui contagem exata ao chunker.
+
+Validações executadas e aprovadas:
+
+| Local / comando | Resultado |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/knowledge/knowledge-embeddings.service.spec.ts src/database/knowledge-embeddings-migration.spec.ts src/knowledge/local-e5.spec.ts` | 77 testes direcionados: 57 novos offline e 20 regressões do adaptador simulado |
+| `server/`: `npm.cmd test -- --maxWorkers=2` | 1.104 testes aprovados em 27 arquivos, sem banco real |
+| Raiz: `npm.cmd test` | 162 testes aprovados, zero skips, incluindo Chrome/Vue/workers com API sintética |
+| `server/`: `tsc.cmd --noEmit --incremental false`; raiz: `tsc.cmd -p tsconfig.node.json --noEmit --incremental false` | Aprovados com executáveis locais |
+| Ambos: `npm.cmd run build` e `npm.cmd run lint` | Aprovados; build frontend inclui vue-tsc |
+| TypeScript alterado/novo | Prettier `--check` e lint com tipos sem avisos |
+| Git/documentação | Revisão de arquivos novos, escopo, links locais, diff e ausência de credenciais/pesos/caches versionados |
+
+Testes cobrem persistência simulada, dimensões, NaN/Infinity/overflow/underflow float32, norma, hashes sem normalização Unicode, revisão/perfil, tokens, ordem/offsets, lote incompleto, rollback após inserts, ausência de publicação parcial, substituição, atualização/soft delete, não ressurreição, invalidação idempotente e publicações concorrentes em fixture serializada. Contratos SQL inspecionam grants/negações declaradas, guards, filtros, locks e rollback seguro. Um erro de tipagem na parametrização inicial dos vetores foi corrigido antes da validação final. Suítes completas executadas fora do sandbox pelas restrições conhecidas de realpath/Chrome, sem alterar controles de isolamento. Permanecem avisos preexistentes de SAX/stream no build frontend e PDF.js legado nos testes Node.
+
+**Validação operacional pendente:** nenhuma migração foi aplicada e não foram executados PostgreSQL, Docker, E2E com banco ou inferência real nesta rodada. Não há autorização operacional inequívoca para criar instância descartável. Os testes não comprovam execução SQL, permissões efetivas, triggers, locks ou concorrência reais. É necessário primeiro validar up/down e os papéis em destino descartável identificado/autorizado e persistir lote sintético com embeddings reais. Principal, autenticação, frontend, endpoints, entidade/serviço Knowledge, ponte local e opções de migração automática foram preservados; não houve novos downloads, modelos ou envio de conteúdo.
+
+Detalhes em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md). Após essa validação, próxima implementação mínima: consulta interna por distância cosseno na visão publicada, embedQuery compatível, filtros/limite e desempate determinístico. Sem HNSW, híbrida, endpoints novos ou RAG.
+
 ## Atualização em 28/11/2026 — Etapa 6.3: E5 local com inferência real
 
 Partida confirmada em `main`, HEAD `d56469feadd1bf3d06626272687d66e565be1268`, Git limpo, com `AGENTS.md` da raiz e servidor preservados. A autorização do responsável limitou pacotes/modelo/revisão, transferência acumulada a 500.000.000 bytes e disco adicional a 1 GB, exigindo RAM disponível de pelo menos 3 GiB e interrupção em falha crítica sem retry automático. RAM inicial nesta retomada: 7,62 GiB. Os bloqueios anteriores por RAM, preflight excessivamente restritivo e timeout de download foram retomados somente após instruções explícitas; não representam falhas de inferência.

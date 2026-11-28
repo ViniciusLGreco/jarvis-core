@@ -81,16 +81,24 @@ Escolhidos, dentro da autorização explícita de downloads, `onnxruntime-node@1
 
 O binding e a inferência real foram validados em Windows x64/Node 26.13.0 com textos sintéticos. Não foi acoplado ao serviço Knowledge, a endpoints ou ao banco. Cancelamento permanece cooperativo; espera-se o trabalho nativo terminar antes de liberar uma sessão. Efeitos simulados continuam nos testes unitários; a validação real é um script explícito, com bloqueio de rede e métricas sem conteúdo. A preparação temporária corrigiu `os`/`cpu`/engines usando as verificações do npm e preservou os bytes das tentativas anteriores no orçamento. Evidências, custos de recursos e limitações em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
 
+## Persistência versionada — Etapa 6.4
+
+Para impedir exposição parcial sem filas ou novos serviços, escolhidas duas tabelas no schema `app`: gerações e trechos, com FK ao conhecimento original e uma visão restrita às publicações atuais de fontes ativas. Vetor nativo `public.vector(384)` vinculado ao E5 quantizado/revisão da 6.3. Hashes SHA-256, revisão temporal sem perda de microssegundos, offsets UTF-16, modelo/tokenizer/preprocessing e versão/opções/runtime Unicode do chunker preservam proveniência. Preparação não mantém transação aberta durante inferência; publicação revalida e grava integralmente em uma transação com bloqueio da fonte antes da geração. A publicação vencedora invalida preparações concorrentes; reprocessar exige nova preparação.
+
+Triggers invalidam em qualquer atualização/soft delete e protegem metadados/transições, origem, offsets, hashes e cobertura integral. Aplicação insere trechos mas só lê seus textos/vetores pela visão; não tem DELETE ou UPDATE nos trechos nem DDL. As guardas precisam de `SECURITY DEFINER` do migrador para inspecionar a tabela de trechos sem conceder leitura direta à aplicação; search_path fixo, nomes qualificados e revogação de EXECUTE limitam essa elevação. Rollback da migração só com tabelas derivadas vazias, sob locks exclusivos, sem destruir conhecimentos.
+
+Implementação e contratos SQL testados offline; execução da migração, permissões efetivas, triggers e concorrência reais permanecem pendentes em PostgreSQL descartável autorizado. Principal não acessado. Inferência e contagem exata continuam responsabilidade do chamador interno usando o cliente 6.3, sem automatização no CRUD. Detalhes e limites em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
 - Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
-- Ampliação da ingestão além dos formatos atuais, integração/persistência da fragmentação, embeddings e RAG com avaliação e indicação de fontes.
+- Ampliação da ingestão além dos formatos atuais, validação operacional da persistência 6.4, comando explícito de geração, recuperação semântica e RAG com avaliação e indicação de fontes.
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 
-Não há decisão confirmada sobre fornecedor de LLM, schema/dimensão vetorial persistida, serviço de observabilidade ou plataforma de implantação. O adaptador local de embeddings adotado na 6.3 não autoriza novos modelos ou fornecedores. A menção a Observe em `server/AGENTS.md` e no README genérico do servidor não representa adoção ou autorização de instalação.
+Não há decisão confirmada sobre fornecedor de LLM, serviço de observabilidade ou plataforma de implantação. A 6.4 fixa schema vetorial de 384 dimensões no código, com aplicação operacional pendente. O adaptador local adotado na 6.3 não autoriza novos modelos ou fornecedores. A menção a Observe em `server/AGENTS.md` e no README genérico do servidor não representa adoção ou autorização de instalação.
 
 Ao confirmar uma nova decisão, registrar problema, alternativas relevantes, opção autorizada, consequências e validação. Não promover propostas deste documento a decisões confirmadas sem aprovação correspondente.

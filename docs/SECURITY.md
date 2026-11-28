@@ -21,6 +21,8 @@ Na validação real da Etapa 3.10, permissões efetivas foram testadas apenas no
 
 ## Controles do provisionamento novo
 
+A Etapa 6.4 acrescenta migração independente, ainda não aplicada, para gerações e trechos de embeddings. Aplicação recebe INSERT nos trechos e leitura somente por visão de gerações publicadas/fontes ativas, com revisão/hash atuais; sem SELECT direto, UPDATE ou DELETE nos trechos. Gerações permitem SELECT/INSERT e UPDATE apenas de `state`. Triggers protegem publicação completa e invalidam em qualquer atualização/soft delete. Guardas de integridade usam SECURITY DEFINER do migrador com search_path fixo, nomes qualificados e EXECUTE revogado. Privilégios efetivos, sintaxe e concorrência ainda exigem validação real descartável; testes offline não atestam a instalação dessas proteções no principal. Erros internos não preservam SQL/parâmetros/conteúdo/vetores. Detalhes em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
 `jarvis_admin` é proprietário do banco, do schema `public` e da extensão `vector`; `jarvis_migrator` possui `app` e os objetos que cria nas migrações. `jarvis_app` recebe CONNECT e USAGE, sem CREATE no banco/schemas nem TEMPORARY. Migrador e aplicação são LOGIN, sem superusuário, criação de bancos/papéis, replicação, bypass de RLS ou associações privilegiadas.
 
 O bootstrap revoga privilégios de `PUBLIC` no banco e nos schemas envolvidos. Funções futuras do migrador não concedem EXECUTE a `PUBLIC` por padrão. Não há grants automáticos para tabelas futuras; cada migração concede explicitamente o acesso necessário. A migração atual preserva a exclusão lógica e não concede DELETE físico à aplicação.
