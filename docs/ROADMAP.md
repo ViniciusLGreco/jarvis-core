@@ -15,6 +15,7 @@ Planejamento não representa funcionalidade disponível nem autorização para i
 | 5.2 | PDF digital e DOCX com texto extraível | Implementada por extração local em workers, validação estrutural e limites conservadores; testes reais de parsers e Chrome com transporte sintético. Homologação informada pelo responsável na abertura da 6.1, sem repetição nesta rodada; sem OCR |
 | 6 | Embeddings e busca semântica | Modelo/dimensões decididos explicitamente e recuperação avaliada |
 | 6.1 | Preparação pura de trechos | Função isolada por grafemas, limite/sobreposição, vínculo/ordem/offsets e testes; sem banco ou integração ao CRUD. Contrato e propostas em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md) |
+| 6.2 | Contrato de embeddings e orçamento de tokens | Interfaces/provedor, preparo por IDs exatos com prefixos/tokens especiais e vetor validado; sem tokenizer real, recusa a geração. Simulação somente em testes; perfil E5 sem execução ou adoção de runtime |
 | 7 | Integração com LLM e RAG | Respostas com fontes, tratamento de ausência de evidências e avaliação de qualidade |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 

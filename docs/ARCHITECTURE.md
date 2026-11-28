@@ -17,6 +17,7 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | `HealthModule` | Resposta estática de saúde |
 | `KnowledgeModule` | Controller HTTP, serviço e repositório de fontes |
 | `knowledge/text-chunker.ts` | Função pura de divisão por grafemas, com vínculo/ordem/offsets; sem integração ao CRUD ou persistência |
+| `knowledge/embedding-contract.ts`, `embedding-token-budget.ts` e `embedding-client.ts` | Contrato de embeddings, orçamento por IDs do tokenizer exato e geração validada por adaptadores; sem runtime/modelo ou integração ao CRUD |
 | `database/migration-options.ts` | Fábrica de opções explícitas, sem carregar ambiente, ler credenciais ou conectar |
 | `database/data-source.ts` | Adaptador CLI independente; carrega ambiente e senha, delegando opções à fábrica |
 | `compose.provision.yaml` | Serviço PostgreSQL exclusivo para instalações novas, com parâmetros obrigatórios |
@@ -82,6 +83,6 @@ O procedimento central, incluindo as diferenças para uma instalação existente
 
 ## Arquitetura futura
 
-A Etapa 6.1 implementa somente a função pura de fragmentação descrita em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md): janelas padrão de 1.000 grafemas com sobreposição de 150, sem alterar Knowledge, transportes ou banco. O [roadmap](ROADMAP.md) prevê busca textual em português, ampliação da ingestão, persistência de trechos, embeddings, busca semântica e RAG. Memórias, preferências, decisões, aprendizados, agentes e ferramentas autorizadas serão etapas posteriores. Não há fornecedor de IA, modelo ou dimensão de embeddings decididos; as alternativas documentadas são propostas.
+A Etapa 6.1 implementa a função pura de fragmentação descrita em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md): janelas padrão de 1.000 grafemas com sobreposição de 150. A 6.2 adiciona contrato de embeddings e controle independente por tokenizer exato; sem tokenizer disponível, recusa a geração. Não há runtime, provedor real, persistência ou alteração do CRUD/transportes/banco. O perfil E5 de 384 dimensões é configuração, sem escolher revisão ou ativar inferência. O [roadmap](ROADMAP.md) prevê busca textual em português, ampliação da ingestão, persistência de trechos, embeddings reais, busca semântica e RAG. Memórias, preferências, decisões, aprendizados, agentes e ferramentas autorizadas serão etapas posteriores. Fornecedor de IA, runtime/modelo em execução e dimensão persistida continuam sem decisão de adoção.
 
 As lacunas de segurança e operação estão em [SECURITY.md](SECURITY.md); evidências e pendências em [PROJECT_STATUS.md](PROJECT_STATUS.md).

@@ -69,6 +69,12 @@ Implementada somente uma função pura em `server/src/knowledge/text-chunker.ts`
 
 Contagem de tokens, persistência, inferência e recuperação não fazem parte desta implementação. Modelo, dimensão e armazenamento propostos em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md) ainda precisam de decisão; o módulo puro não exige alteração relevante de arquitetura.
 
+## Contrato e orçamento de embeddings — Etapa 6.2
+
+O chunking por grafemas não garante orçamento de modelo. A 6.2 adiciona contrato de provedor/tokenizer e cliente sem integração ao CRUD, preservando o chunker. A entrada é prefixada conforme documento/consulta e codificada com tokens especiais, sem truncamento/padding. Somente os IDs completos de um tokenizer declarado exato e com modelo/revisão compatíveis determinam a contagem. Na ausência desse adaptador, a operação falha; não há estimativa por caracteres nem fallback automático. O provedor deve consumir os mesmos IDs, evitando divergência entre contagem e inferência.
+
+Zod valida metadados, entrada, tokenização e vetor finito, não nulo e da dimensão declarada. O cliente processa uma entrada por chamada, com prazo/cancelamento cooperativo, erros fixos sem causa nativa e sem retries. A simulação permanece exclusivamente em testes. Foi preferida injeção por interfaces TypeScript a instalar runtime ou biblioteca de tokenização sem decisão sobre artefatos. `multilingualE5SmallProfile(revision)` explicita 384/512 e prefixos; não instala nem seleciona um modelo em execução. O contrato não atesta correção de artefatos ou qualidade semântica. Limites e requisitos em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).

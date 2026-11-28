@@ -1,4 +1,4 @@
-# Preparação da busca semântica — Etapa 6.1
+# Preparação da busca semântica — Etapas 6.1 e 6.2
 
 ## Implementado
 
@@ -28,6 +28,34 @@ Uma sequência longa de espaços ou quebras de linha pode ocupar uma janela inte
 A estratégia privilegia limite verificável e reconstrução exata; pode cortar palavras e frases entre grafemas. Não interpreta Markdown, títulos, páginas ou parágrafos. A sobreposição padrão de 15% oferece contexto de fronteira, mas relevância e tamanho ideal ainda precisam de avaliação em português. `TEXT_CHUNKING_VERSION` é `grapheme-window-v1`. O resultado é determinístico com a mesma entrada, opções e runtime Unicode/ICU; mudanças de segmentação do runtime exigem revisão de versão antes de reindexar. A validação desta etapa usa Node 26.13.0, ICU 78.3 e Unicode 17.0.
 
 O limite por grafemas **não garante** compatibilidade com o contexto de um modelo. Um grafema pode conter vários pontos de código. A futura integração precisa contar tokens com o tokenizer do modelo, incluindo prefixos, e recusar ou subdividir com rastreabilidade qualquer excesso, sem permitir truncamento implícito.
+
+## Contrato de embeddings e orçamento — Etapa 6.2
+
+Implementados três módulos sem registro no Nest ou integração ao CRUD:
+
+| Módulo | Responsabilidade |
+| --- | --- |
+| `server/src/knowledge/embedding-contract.ts` | Interfaces de modelo/tokenizer/provedor, perfil E5, validação de metadados/vetores e erros fixos |
+| `server/src/knowledge/embedding-token-budget.ts` | Preparar entrada com prefixo, chamar tokenizer exato e conferir orçamento pelos IDs retornados |
+| `server/src/knowledge/embedding-client.ts` | `EmbeddingClient.embedDocument` e `embedQuery`, deadline/cancelamento e validação da resposta |
+
+O modelo declara `modelId`, `revision`, `tokenizerRevision`, `preprocessingVersion`, `dimensions`, `maxInputTokens`, `documentPrefix` e `queryPrefix`. Identificadores não vazios e dimensões/limites inteiros seguros são validados com Zod; metadados, tokens e resultados são copiados e congelados. A revisão real dos artefatos precisa ser fixada pela futura composição; o contrato não escolhe uma revisão de produção nem transforma um identificador em atestação dos arquivos carregados.
+
+`ExactEmbeddingTokenizer` declara modelo/revisão e `counting: 'exact'`. Seu `encode` recebe **o texto já prefixado**, `addSpecialTokens: true`, `truncation: false`, `padding: false` e sinal de cancelamento. Deve retornar `{ tokenIds: number[], truncated: false }`: a sequência completa, não truncada e sem padding, incluindo todos os tokens especiais. IDs precisam ser inteiros seguros não negativos; saída vazia, inválida ou marcada como truncada é recusada. A contagem é exclusivamente `tokenIds.length`, inclusiva no limite máximo. Não há estimativa por caracteres/grafemas, desconto de prefixos nem reserva presumida de tokens especiais.
+
+Modelo ou revisão de tokenizer incompatíveis são recusados antes de codificar. **Sem tokenizer, nenhuma operação é presumida segura**, mesmo para texto curto: `TOKENIZER_UNAVAILABLE`. A exatidão é uma obrigação do adaptador real; o marcador e os metadados não comprovam que uma implementação tokeniza corretamente. A futura integração deve comparar seus IDs com a referência do modelo. Nesta etapa não há tokenizer de produção; apenas fixtures de vocabulário artificial fechado em `server/test/support/embedding-fixtures.ts`, nunca importadas pelo código de produção ou incluídas no build Nest. Seus IDs e vetores determinísticos não são tokens/embeddings reais do E5 nem medidas de qualidade semântica.
+
+`EmbeddingProvider.embed` recebe `PreparedEmbeddingInput`: modelo, tipo `document`/`query`, texto prefixado, IDs e contagem. O provedor deve consumir **os mesmos IDs já verificados**, sem retokenizar, prefixar novamente ou truncar. Uma chamada produz um único vetor. A resposta aceita somente array de números finitos, com a dimensão declarada e ao menos um componente não nulo; rejeita NaN, Infinity, dimensão incorreta e vetor zero. Adaptadores de runtimes com typed arrays devem convertê-los explicitamente para array. A validação não normaliza vetores nem comprova pooling/relevância: o adaptador real precisa cumprir `preprocessingVersion`.
+
+O cliente retorna `{ model, kind, tokenCount, vector }`. Não retorna texto ou IDs, não registra conteúdo, não preserva causas nativas e não repete falhas automaticamente. Códigos distinguem entrada/modelo/opções inválidos, tokenizer indisponível/incompatível/falho, tokenização inválida, excesso de tokens, falha do provedor, vetor inválido, cancelamento e timeout. O prazo padrão é dez segundos para **tokenização e inferência juntas**, configurável entre 1 e 60.000 ms; `AbortSignal` é opcional. O sinal é propagado aos adaptadores, timers/listeners são removidos ao terminar e resultados tardios não iniciam/publicam trabalho subsequente. Cancelamento é cooperativo: não interrompe computação síncrona que bloqueie o event loop nem libera recursos de um adaptador que ignore o sinal.
+
+O chunker da 6.1 permanece independente e sem alterações. O chamador passa `chunk.text` a `embedDocument`, mantendo UUID, índice e offsets no seu próprio registro; consultas usam `embedQuery`. Um trecho válido em grafemas ainda pode exceder o orçamento. Nesta etapa, o excesso é recusado integralmente, sem subdivisão automática, truncamento ou persistência parcial. O perfil precisa ser ajustado ou uma divisão baseada no tokenizer deve ser implementada antes da vetorização de entradas que não caibam.
+
+## Perfil E5 e requisitos para execução local
+
+`multilingualE5SmallProfile(revision)` é somente configuração: 384 dimensões, 512 tokens totais e prefixos `passage: ` para documentos e `query: ` para consultas, também em português. Declara preprocessing `e5-prefix-mean-pooling-l2-v1`; o adaptador real deve fazer mean pooling com máscara de atenção e normalização L2. Nenhuma inferência é executada pelo perfil. Confirmado em 28/11/2026 no [model card](https://huggingface.co/intfloat/multilingual-e5-small), [configuração do encoder](https://huggingface.co/intfloat/multilingual-e5-small/blob/main/config.json) e [configuração do tokenizer](https://huggingface.co/intfloat/multilingual-e5-small/blob/main/tokenizer_config.json). O exemplo do mantenedor usa truncamento; o adaptador Jarvis precisa desabilitá-lo e recusar o excesso.
+
+Uma execução local posterior requer escolha e autorização de **um único runtime** compatível, tokenizer e pesos da mesma revisão fixa, verificação dos artefatos/licença, armazenamento local e medição de RAM/CPU/latência. Deve operar offline após o download autorizado, sem busca remota implícita ou credenciais de API. O encoder receberá IDs já preparados e máscara de atenção correspondente, sem nova tokenização. Devem ser testados IDs, limites, pooling, norma, dimensão e repetibilidade contra uma referência real; nenhuma dessas verificações reais foi feita nesta rodada. Não foram instalados runtime, tokenizer ou pesos e não há garantia medida sobre hardware ou qualidade em português.
 
 ## Inspeção do estado existente
 
@@ -59,6 +87,8 @@ A busca híbrida futura pode combinar rankings textual e vetorial por Reciprocal
 
 ## Próxima entrega mínima recomendada
 
-Etapa 6.2: definir um contrato de embeddings e validar orçamento de tokens com o tokenizer do modelo aprovado, usando somente fixtures sintéticas e um gerador simulado para testar dimensão, valores inválidos, identidade/versionamento e recusa de excesso sem truncamento. Escolher uma única dependência necessária ao tokenizer/runtime após essa decisão. Sem banco, endpoint novo ou serviço de filas. A migração para persistir trechos/vetores e a inferência real ficam para a entrega seguinte, com escopo e validação isolada próprios.
+Etapa 6.3 proposta: implementar **um adaptador local real** de tokenizer e encoder para o contrato da 6.2, fixando runtime/artefatos/revisão após decisão autorizada. Começar com documentos e consultas sintéticos em memória, sem endpoints, medindo IDs completos, orçamento, pooling/L2 e vetores de 384 dimensões. Entradas acima de 512 tokens devem continuar recusadas até uma subdivisão com rastreabilidade ser autorizada; não ativar truncamento do runtime.
 
-Resultados e comandos da Etapa 6.1 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).
+Para armazenar em pgvector, a menor continuação é uma migração independente nova para trechos/vetores `public.vector(384)`, se E5 for confirmado, com FK, ordem/offsets, hashes, revisões de fonte/modelo/tokenizer/preprocessing/chunking e grants mínimos explícitos. Publicar uma geração completa após revalidar a revisão da fonte; filtrar fontes excluídas e gerações obsoletas. Desenvolver e validar primeiro em destino isolado autorizado. Essa parte altera o banco e **não pertence à 6.2**: requer escopo próprio, sem executar a migração ou reprovisionar o principal automaticamente. Não é necessário criar fila, serviço novo ou RAG para gerar e persistir um lote explícito pequeno.
+
+Resultados e comandos das Etapas 6.1/6.2 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).

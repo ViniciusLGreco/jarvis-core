@@ -1,5 +1,32 @@
 # Estado do projeto
 
+## Atualização em 28/11/2026 — Etapa 6.2: contrato de embeddings e tokens
+
+Partida confirmada em `main`, HEAD `1cbdac03dc52e5082d66a2313f2faf9621ee7d4a`, com árvore limpa e `AGENTS.md` da raiz/servidor preservados. Inspecionados chunker/testes, proposta semântica, arquitetura, decisões, segurança, roadmap, dependências e configuração de testes. Não há necessidade de dependência nova ou mudança relevante de arquitetura para esta entrega.
+
+Implementados `embedding-contract.ts`, `embedding-token-budget.ts` e `embedding-client.ts`: metadados de modelo/revisão/tokenizer/preprocessing, dimensão, contexto e prefixos; interfaces para tokenizer/provedor; geração distinta de documento/consulta; orçamento pelos IDs completos retornados pelo tokenizer; validação Zod de entradas e vetores finitos, não nulos e da dimensão declarada. O provedor recebe os mesmos IDs já conferidos. Sem tokenizer exato compatível, a geração é recusada mesmo para texto curto. Não há estimativa por caracteres, truncamento, subdivisão automática ou fallback. Erros fixos não preservam texto, IDs ou causas nativas. Prazo único de dez segundos, configurável até 60 segundos, com cancelamento cooperativo para tokenização/inferência e descarte de resultados tardios.
+
+`multilingualE5SmallProfile(revision)` explicita somente configuração de 384 dimensões, contexto total de 512 tokens e prefixos `passage: `/`query: `, com preprocessing previsto de mean pooling e L2. A revisão real e o runtime não foram escolhidos; não há tokenizer, pesos ou inferência de produção. O provedor/tokenizer simulado está exclusivamente em `server/test/support/embedding-fixtures.ts`, com vocabulário artificial fechado e vetores SHA-256 determinísticos; não representa tokens ou qualidade do E5 e não integra o build Nest. O chunker foi preservado e sua compatibilidade foi testada passando `chunk.text`, mantendo UUID/ordem/offsets no chamador.
+
+Validações executadas e aprovadas:
+
+| Local / comando | Resultado |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/knowledge/embedding-token-budget.spec.ts src/knowledge/embedding-client.spec.ts src/knowledge/text-chunker.spec.ts --maxWorkers=2` | 151 testes direcionados, incluindo 92 novos e os 59 do chunker |
+| `server/`: `npm.cmd test -- --maxWorkers=2` | 1.027 testes aprovados em 24 arquivos, sem banco real |
+| Raiz: `npm.cmd test` | 162 testes aprovados, zero skips, incluindo Chrome/Vue/workers reais com API sintética |
+| `server/`: `tsc.cmd --noEmit --incremental false` | Aprovado com executável local |
+| Raiz: `tsc.cmd -p tsconfig.node.json --noEmit --incremental false` | Aprovado com executável local |
+| Ambos: `npm.cmd run build` e `npm.cmd run lint` | Aprovados; a raiz inclui `vue-tsc` |
+| Seis arquivos novos: Prettier `--check` e Oxlint `--type-aware --deny-warnings` | Aprovados |
+| Build/documentação/Git | Simulação ausente dos artefatos de runtime; destinos dos links locais, revisão dos arquivos novos e diff, incluindo `git diff --check` |
+
+As regressões cobrem documentos curtos/longos, português/Unicode, orçamento exato em 511/512/513 tokens, prefixos/tokens especiais, tokenizer ausente/incompatível/truncado/falho, vetores inválidos, dimensão 384, NaN/Infinity, determinismo, falhas de provedor, ausência de logs/causa nativa, snapshots imutáveis, cancelamento entre preparo/inferência e deadline compartilhado. Não atestam contagens ou vetores reais de E5. Duas asserções da primeira execução direcionada confundiam ausência de `cause` com uma propriedade explicitamente `undefined`; foram corrigidas para conferir ausência. A primeira suíte completa passou com 1.024 testes; após a guarda final de cancelamento e três regressões, a repetição passou com 1.027. As suítes completas rodaram fora do sandbox pelas restrições de `realpath` ancestral e Chrome/CDP reproduzidas na 6.1, sem alterar testes ou isolamento. Permanecem os avisos preexistentes de SAX/`stream` no build da raiz e PDF.js/build legado nos testes Node.
+
+O contrato, limites, fontes oficiais consultadas e requisitos locais estão em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md). A próxima entrega proposta é um único adaptador local real com artefatos/revisões fixos e validação sintética em memória; a persistência exige depois uma migração nova independente para `vector(384)` se E5 for adotado, hashes/revisões e exclusão de gerações obsoletas, validada em destino isolado autorizado. Nenhuma migração pertence a esta implementação.
+
+Não foram executados Docker, PostgreSQL, migrações ou E2E operacionais com banco, nem instalados modelos/dependências/telemetria, consultados segredos pessoais ou enviados conhecimentos externamente. Endpoints, autenticação, ponte local, entidade/serviço Knowledge, permissões e opções de migração/runtime foram preservados. A avaliação de qualidade em português, paridade com tokenizer real, capacidade de hardware e cancelamento efetivo do futuro runtime continuam pendentes; deadline não interrompe computação síncrona bloqueante ou um adaptador que ignore cancelamento.
+
 ## Atualização em 28/11/2026 — Etapa 6.1: preparação semântica
 
 Partida confirmada em `main`, HEAD `d52b4d7ac44818ae3441208b724be26bb5d0b54f`, com árvore limpa. Aplicam-se os `AGENTS.md` da raiz e do servidor, ambos preservados. As Etapas 4.1, 5.1 e 5.2 foram informadas como homologadas pelo responsável na abertura desta tarefa; essa informação atualiza a pendência operacional histórica da 5.2, sem nova homologação contra o banco nesta rodada. Não foram consultados dados pessoais ou telemetria de produção.
