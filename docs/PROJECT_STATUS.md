@@ -1,5 +1,38 @@
 # Estado do projeto
 
+## Atualização em 28/11/2026 — Etapa 6.3: E5 local com inferência real
+
+Partida confirmada em `main`, HEAD `d56469feadd1bf3d06626272687d66e565be1268`, Git limpo, com `AGENTS.md` da raiz e servidor preservados. A autorização do responsável limitou pacotes/modelo/revisão, transferência acumulada a 500.000.000 bytes e disco adicional a 1 GB, exigindo RAM disponível de pelo menos 3 GiB e interrupção em falha crítica sem retry automático. RAM inicial nesta retomada: 7,62 GiB. Os bloqueios anteriores por RAM, preflight excessivamente restritivo e timeout de download foram retomados somente após instruções explícitas; não representam falhas de inferência.
+
+O preflight temporário foi corrigido com `checkPlatform`/`checkEngine` do npm, incluindo listas positivas/negativas de `os`/`cpu` e engines, com 22 asserções aprovadas na retomada anterior. Os metadados e pacotes completos foram reutilizados. Para o ONNX, confirmou-se Range por `206`, Content-Range, tamanho e ETag. Não havia parcial persistido da tentativa interrompida; não se concatenaram dados não verificáveis. A transferência completa com prazo de 15 minutos terminou com **118.308.185 bytes** e SHA-256 `f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193`, confirmado contra metadados HTTPS da revisão autorizada.
+
+Transferência acumulada registrada: **356.496.133 bytes**, incluindo tentativas anteriores e sondagem Range; saldo **143.503.867 bytes**. Área controlada (cache/artefatos e pacotes instalados novos): aproximadamente **553,3 MB** lógicos; foi mantida margem adicional de 100 MB para código/build/testes dentro de 1 GB. Cache, pesos e relatórios operacionais permanecem em `.cache/etapa-6.3/`, ignorado pelo Git, sem limpeza ou download duplicado de artefatos completos.
+
+Instalados somente `onnxruntime-node@1.30.0` e `@huggingface/tokenizers@0.2.0` como dependências diretas, mais 12 transitivas necessárias, com SRI/manifest/licenças conferidos. A instalação usou `--offline --ignore-scripts --no-audit --no-fund --engine-strict` e cache controlado, sem postinstall, CUDA, componente de sistema ou alteração global. O binding nativo foi carregado efetivamente em Node **26.13.0**, Windows x64. Lockfile contém versões/resoluções/integridades; nenhum pacote preexistente foi atualizado. Não foi executado npm audit.
+
+Implementado `server/src/knowledge/local-e5.ts`: quatro artefatos locais com SHA/tamanho fixos, revisão `761b726dd34fb83930e26aab4e9ac3899aa1fa78`, identidade `Xenova/multilingual-e5-small` e preprocessing quantizado versionado. Tokenizer completo com especiais, prefixos `passage: `/`query: `, orçamento exato existente, mesmos IDs em tensors int64, máscara/segmentos, mean pooling mascarado e normalização L2. Sessão CPU sequencial com dois threads intra-op, um inter-op e lote unitário; rejeita chamadas sobrepostas. Erros sanitizados e cancelamento cooperativo, esperando a chamada nativa terminar antes de liberar a sessão. Não há carregamento de modelo no bootstrap Nest ou fallback remoto.
+
+O script explícito `server/scripts/validate-local-embeddings.mjs`, sem aplicação/banco, comprovou **inferência real**, distinguindo-se dos unitários com sessão simulada. Documentos/consulta retornaram vetores finitos de 384 dimensões, norma aproximadamente 1, contagens de 21/15/23 tokens e similaridades **0,913997** (relacionado) versus **0,794588** (não relacionado). Repetição do documento idêntica, inferência real com exatamente 512 tokens aprovada, excesso recusado e pré-cancelamento verificado. Rede Node bloqueada no processo: **zero tentativas**. Nenhum texto, ID ou vetor completo foi registrado no relatório.
+
+Medição final: carga/integridade em processo novo **1.133,84 ms**, primeira inferência **17,09 ms**, consulta aquecida **4,69 ms**, repetição **6,21 ms**, entrada de 512 tokens **107,61 ms**. Cinquenta documentos sequenciais consumiram **229,98 ms** de parede e **453 ms** de CPU do processo (média de 4,60 ms por chamada). Pico amostrado de RSS **596,37 MiB**; menor RAM física livre **6,88 GiB**. CPU inclui V8/GC e amostras curtas no Windows têm baixa resolução; processo novo não garante cache de disco frio. Não é benchmark amplo ou avaliação do acervo. Detalhes de métricas, hardware, artefatos e reprodução em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
+Validações executadas e aprovadas:
+
+| Local / comando | Resultado |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/knowledge/local-e5.spec.ts src/knowledge/embedding-token-budget.spec.ts src/knowledge/embedding-client.spec.ts --maxWorkers=2` | 112 testes direcionados, incluindo 20 regressões novas do adaptador com sessão simulada |
+| `server/`: `npm.cmd test -- --maxWorkers=2` | 1.047 testes aprovados em 25 arquivos, sem banco real |
+| Raiz: `npm.cmd test` | 162 testes aprovados, zero skips, incluindo Chrome/Vue/workers com API sintética |
+| `server/`: `node scripts/validate-local-embeddings.mjs ../.cache/etapa-6.3/model` | Duas execuções reais aprovadas; a final acrescentou inferência de 512 tokens e agregado de 50 chamadas para medir CPU |
+| `server/`: `tsc.cmd --noEmit --incremental false`; raiz: `tsc.cmd -p tsconfig.node.json --noEmit --incremental false` | Aprovados com executáveis locais |
+| Ambos: `npm.cmd run build` e `npm.cmd run lint` | Aprovados |
+| Novos módulos/script: Prettier `--check`, Oxlint `--type-aware --deny-warnings` | Aprovados |
+| Documentação e Git | Escopo, links locais, diff, arquivos novos, hashes públicos sem credenciais e ausência de pesos/caches versionados revisados |
+
+Incompatibilidades de tipos nos mocks de overloads/tensors foram corrigidas antes da validação final do TypeScript. Suítes completas executadas fora do sandbox pelas restrições já conhecidas de realpath ancestral e Chrome/CDP, sem mudar controles de isolamento. Permanecem somente avisos preexistentes do SAX/`stream` no build frontend e PDF.js/build legado nos testes Node.
+
+Não foram executados Docker, PostgreSQL, migrações, E2E operacionais com banco ou envio de conhecimentos. Endpoints, autenticação, ponte local, serviço/entidade Knowledge, chunker, contratos de embeddings e opções de banco foram preservados. Persistência e busca HTTP continuam pendentes. Próxima entrega mínima proposta: nova migração independente para trechos/vetores `vector(384)` e geração explícita de lote pequeno, com origem/offsets/hashes/revisões, publicação integral e exclusão de fontes removidas/gerações obsoletas, validada em destino isolado autorizado.
+
 ## Atualização em 28/11/2026 — Etapa 6.2: contrato de embeddings e tokens
 
 Partida confirmada em `main`, HEAD `1cbdac03dc52e5082d66a2313f2faf9621ee7d4a`, com árvore limpa e `AGENTS.md` da raiz/servidor preservados. Inspecionados chunker/testes, proposta semântica, arquitetura, decisões, segurança, roadmap, dependências e configuração de testes. Não há necessidade de dependência nova ou mudança relevante de arquitetura para esta entrega.

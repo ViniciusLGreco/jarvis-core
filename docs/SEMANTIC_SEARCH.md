@@ -1,4 +1,4 @@
-# Preparação da busca semântica — Etapas 6.1 e 6.2
+# Preparação da busca semântica — Etapas 6.1 a 6.3
 
 ## Implementado
 
@@ -55,7 +55,50 @@ O chunker da 6.1 permanece independente e sem alterações. O chamador passa `ch
 
 `multilingualE5SmallProfile(revision)` é somente configuração: 384 dimensões, 512 tokens totais e prefixos `passage: ` para documentos e `query: ` para consultas, também em português. Declara preprocessing `e5-prefix-mean-pooling-l2-v1`; o adaptador real deve fazer mean pooling com máscara de atenção e normalização L2. Nenhuma inferência é executada pelo perfil. Confirmado em 28/11/2026 no [model card](https://huggingface.co/intfloat/multilingual-e5-small), [configuração do encoder](https://huggingface.co/intfloat/multilingual-e5-small/blob/main/config.json) e [configuração do tokenizer](https://huggingface.co/intfloat/multilingual-e5-small/blob/main/tokenizer_config.json). O exemplo do mantenedor usa truncamento; o adaptador Jarvis precisa desabilitá-lo e recusar o excesso.
 
-Uma execução local posterior requer escolha e autorização de **um único runtime** compatível, tokenizer e pesos da mesma revisão fixa, verificação dos artefatos/licença, armazenamento local e medição de RAM/CPU/latência. Deve operar offline após o download autorizado, sem busca remota implícita ou credenciais de API. O encoder receberá IDs já preparados e máscara de atenção correspondente, sem nova tokenização. Devem ser testados IDs, limites, pooling, norma, dimensão e repetibilidade contra uma referência real; nenhuma dessas verificações reais foi feita nesta rodada. Não foram instalados runtime, tokenizer ou pesos e não há garantia medida sobre hardware ou qualidade em português.
+A 6.2 definiu como requisitos um único runtime compatível, tokenizer/pesos da mesma revisão fixa e verificação de artefatos, além de operação offline, IDs preparados e máscara correspondente. A 6.3 implementa esses requisitos e registra abaixo inferência real, limites, pooling/norma, repetibilidade e recursos no hardware local. A comparação ampla com referências externas e a avaliação de qualidade no acervo continuam pendentes; não se presume paridade universal entre implementações de tokenizer ou desempenho em outras máquinas.
+
+## Adaptador local real — Etapa 6.3
+
+`server/src/knowledge/local-e5.ts` adiciona `createLocalE5(directory, signal?)`, sem registro no Nest ou integração ao CRUD. Usa somente `onnxruntime-node@1.30.0` (MIT) e `@huggingface/tokenizers@0.2.0` (Apache-2.0) como dependências diretas novas. O modelo-base tem licença MIT; os pesos ONNX são a conversão quantizada de [Xenova/multilingual-e5-small](https://huggingface.co/Xenova/multilingual-e5-small), revisão **`761b726dd34fb83930e26aab4e9ac3899aa1fa78`**, derivada de `intfloat/multilingual-e5-small`. Essa identidade e preprocessing `e5-q8-prefix-mean-pooling-l2-v1` são preservados no resultado, sem confundir a revisão da conversão com uma revisão do repositório original.
+
+O carregador lê apenas quatro arquivos locais: `config.json`, `tokenizer.json`, `tokenizer_config.json` e `onnx/model_quantized.onnx`. Tamanho e SHA-256 de cada um são fixados em `LOCAL_E5_ARTIFACTS` e verificados antes de interpretar configurações ou criar a sessão. Os bytes ONNX verificados são entregues diretamente ao runtime. Nenhuma biblioteca Hub/downloader é utilizada pelo adaptador; arquivos ausentes/inválidos causam erro, sem fallback de rede. Não há `.env`, credencial, instalação, telemetria ou banco no carregamento.
+
+O tokenizer recebe os arquivos da mesma revisão e codifica a entrada já prefixada com tokens especiais, sem parâmetro de truncamento, padding ou comprimento máximo. A contagem é a extensão dos IDs realmente retornados. O provedor consome esses mesmos IDs como `int64`, constrói máscara de atenção unitária para lote sem padding e, quando exigido pelo grafo, segmentos zero. A saída `last_hidden_state` deve ter forma `[1, tokens, 384]` e ser float32 finita. Mean pooling aplica a máscara e normaliza em L2; vetor zero ou inválido é recusado. Entrada inteira acima de 512 tokens continua recusada pelo orçamento antes da inferência.
+
+A sessão é explicitamente CPU, execução sequencial, `intraOpNumThreads: 2` e `interOpNumThreads: 1`. Há uma entrada por chamada; o provedor rejeita sobreposição de inferências na mesma sessão. O carregador e a submissão exigem ao menos 3 GiB de RAM física disponível. Erros nativos são sanitizados, sem logs de texto/tokens/vetores ou causas brutas. O `EmbeddingClient` continua responsável pelo prazo global e sinal; o adaptador verifica cancelamento antes/depois da chamada nativa e descarta resultados tardios. O cancelamento não mata computação nativa em curso; `close()` aguarda essa chamada antes de liberar a sessão. Não há mudança nos contratos públicos de Knowledge.
+
+### Download e instalação observados
+
+O preflight temporário passou a usar `checkPlatform`/`checkEngine` do próprio npm, após o bloqueio incorreto do campo `os`; 22 asserções verificaram inclusões, exclusões, CPU e versões Node, preservando origem e integridade. Foram reutilizados os metadados e pacotes completos em cache. O peso parcial anterior não existia em disco: estava em memória quando o timeout de 120 segundos encerrou a tentativa. A retomada autorizada confirmou HTTP Range com `206` e `Content-Range`, tamanho e ETag consistentes, mas não concatenou bytes sem um parcial validável. Um GET completo, transmitido para `.part` com prazo de 15 minutos, foi promovido somente após confirmar **118.308.185 bytes** e SHA-256 **`f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193`** contra metadados HTTPS da revisão fixa.
+
+Transferência acumulada: **356.496.133 bytes**, incluindo a tentativa interrompida, os 3.128 bytes iniciais, metadados e a sondagem Range de um byte. Saldo: **143.503.867 bytes** do teto de 500.000.000. Cache/artefatos e pacotes novos ocupavam aproximadamente **553,3 MB** lógicos, com margem adicional de 100 MB reservada para código/build/testes, dentro de 1 GB. Nenhum cache foi apagado ou peso versionado. Os registros locais ficam em `.cache/etapa-6.3/`, ignorado pelo Git.
+
+A instalação foi realizada no pacote `server/`, com versões exatas e lockfile revisado: `npm.cmd install --offline --ignore-scripts --no-audit --no-fund --engine-strict --fetch-retries=0 --cache <cache-controlado>`. Foram adicionados 14 pacotes, dos quais somente dois são dependências diretas; as demais são transitivas necessárias. Não houve execução de postinstall, download automático de CUDA, instalação de componentes Windows ou mudança de configuração global. SRI dos tarballs, licenças dos manifests e restrições de plataforma/engines foram conferidos. O binding nativo foi efetivamente carregado em Node **26.13.0**, Windows x64. Não foi executado npm audit nesta etapa.
+
+### Validação com pesos reais
+
+Depois do build do backend, executar explicitamente, de `server/`:
+
+```powershell
+node scripts/validate-local-embeddings.mjs ../.cache/etapa-6.3/model
+```
+
+O script usa somente frases sintéticas, não importa a aplicação Nest/banco e bloqueia `fetch`, HTTP(S) e conexões Node no próprio processo. Não baixa artefatos. Verifica documento/consulta, prefixos, IDs/contagem, inferência com exatamente 512 tokens, recusa acima do limite, cancelamento antes de iniciar e repetibilidade. Não imprime textos, IDs ou vetores completos; o relatório contém somente identidade, dimensões, normas, contagens, similaridades e recursos. Ele fica ao lado do diretório do modelo, em `real-inference-report.json`, dentro da área ignorada nesta execução.
+
+Resultados finais em 28/11/2026: vetores finitos de **384 dimensões**, norma de 1 com erro inferior a `1e-6`; documento/consulta/documento não relacionado com **21/15/23 tokens**; similaridade consulta/documento relacionado **0,913997**, contra **0,794588** para o não relacionado. A repetição do documento teve diferença máxima zero; a inferência na fronteira de 512 tokens foi aprovada. **Zero tentativas de rede**. Esses casos não equivalem a uma avaliação de relevância em um acervo real.
+
+| Medição final | Tempo observado |
+| --- | --- |
+| Carregamento e integridade, processo novo | 1.133,84 ms |
+| Primeira inferência de documento | 17,09 ms |
+| Consulta aquecida | 4,69 ms |
+| Repetição aquecida do documento | 6,21 ms |
+| Documento de exatamente 512 tokens | 107,61 ms |
+| 50 documentos sequenciais, lote unitário | 229,98 ms no total; média 4,60 ms |
+
+Pico de RSS amostrado a cada 10 ms: **625.340.416 bytes (596,37 MiB)**; menor RAM física livre observada: **6,88 GiB**. O agregado de 50 inferências consumiu **453 ms de CPU do processo**, aproximadamente 1,97 núcleo equivalente; carregamento consumiu 1.687 ms de CPU somada. Os contadores incluem V8/GC e possuem resolução grosseira no Windows para chamadas de poucos milissegundos; não inferir número de threads a partir dessas amostras curtas. Os dois threads de inferência são configurados na sessão. Processo novo não implica cache de arquivos frio no sistema operacional. Hardware: i5-12400F e 15,82 GiB de RAM total. Desempenho e qualidade não foram generalizados para outros computadores ou documentos.
+
+Os testes unitários de `local-e5.spec.ts` utilizam sessão/encoder simulados e tensores reais em memória, sem carregar pesos. Cobrem máscara, pooling, norma, forma/dimensão, não finitos, limite, versão, falhas seguras, memória, cancelamento/timeout e encerramento após trabalho nativo tardio. O teste real é o script explícito acima; ele não é ativado por `npm.cmd test`. Há somente cancelamento cooperativo, sem isolamento contra todo crash/bloqueio nativo, e não há benchmark amplo, persistência, busca semântica HTTP ou RAG.
 
 ## Inspeção do estado existente
 
@@ -64,18 +107,18 @@ Uma execução local posterior requer escolha e autorização de **um único run
 - A busca atual calcula text search sobre título e conteúdo com `pg_catalog.simple`, `plainto_tsquery`, parâmetros vinculados e exclusão explícita de registros removidos. Não oferece ranking semântico ou índice de text search.
 - Compose referencia `pgvector/pgvector:0.8.7-pg17-bookworm`; o provisionamento independente instala `vector` em `public`. A disponibilidade principal é informação histórica do responsável, não uma verificação desta etapa. Runtime mantém `installExtensions: false`; runtime e migrador mantêm `synchronize: false` e `migrationsRun: false`.
 - A Biblioteca limita TXT/Markdown e texto extraído a 64 KiB, além do limite independente de 64 KiB do JSON final; originais PDF/DOCX têm teto de 2 MiB. O schema Zod de conteúdo da API não tem máximo próprio; o teto do importador não é um limite global de domínio. O chunker não aumenta limites dos transportes existentes.
-- Backend já usa TypeScript estrito, Zod, TypeORM, `pg` e Vitest. Os parsers PDF.js, zip.js e SAX pertencem ao frontend. Não há runtime de inferência ou tokenizer instalado como dependência direta.
+- Backend usa TypeScript estrito, Zod, TypeORM, `pg` e Vitest. Os parsers PDF.js, zip.js e SAX pertencem ao frontend. A Etapa 6.3 adiciona os dois pacotes locais de inferência/tokenização fixados acima.
 
-## Proposta futura — não implementada nem adotada
+## Alternativas e evolução após a 6.3
 
-Recomendo avaliar primeiro **`intfloat/multilingual-e5-small` local**, candidato multilíngue para português: 384 dimensões, contexto de 512 tokens, prefixos `query: ` e `passage: ` também para outros idiomas, com normalização L2. A licença é MIT. A qualidade no acervo precisa de avaliação sintética em português; não foi medida nesta etapa. Download, runtime e execução dependem de uma entrega autorizada. [Model card do mantenedor](https://huggingface.co/intfloat/multilingual-e5-small).
+O primeiro adaptador de **`intfloat/multilingual-e5-small` local**, por conversão ONNX quantizada, está implementado e foi validado com frases sintéticas em português. Qualidade no acervo e comparação de modelos permanecem pendentes. A referência do modelo-base permanece no [model card do mantenedor](https://huggingface.co/intfloat/multilingual-e5-small); não foram instalados modelos adicionais.
 
 | Opção | Custos e dependências propostos |
 | --- | --- |
-| Local E5-small, 384 dimensões | Sem cobrança de API por token; há download de pesos, RAM, CPU, energia e manutenção. Escolher um único runtime compatível após conferir artefatos/tokenizer; não instalar simultaneamente stacks Node e Python. Nenhum modelo foi baixado |
+| Local E5-small, 384 dimensões | Implementado em CPU na 6.3, sem cobrança de API por token; há download de pesos, RAM, CPU, energia e manutenção. Runtime Node fixo; não há stack Python |
 | Serviço externo `text-embedding-3-small`, 1.536 dimensões por padrão | Alternativa caso se priorize operação gerenciada; US$ 0,02 por milhão de tokens de entrada na referência consultada em 28/11/2026. Exigiria credencial própria, rede, controle de orçamento e autorização explícita para enviar textos/consultas. [Dimensões](https://developers.openai.com/api/docs/guides/embeddings) e [preço oficial](https://developers.openai.com/api/docs/models/text-embedding-3-small) |
 
-Custos de reindexação incluem os tokens repetidos na sobreposição, prefixos e consultas; as janelas padrão aumentam o volume textual em aproximadamente 18% em documentos longos. Não se presume que 1.000 grafemas caibam nos 512 tokens do E5. Modelo, revisão dos pesos/tokenizer, dimensão e política de tokens precisam ser fixados antes do schema vetorial.
+Custos de reindexação incluem os tokens repetidos na sobreposição, prefixos e consultas; as janelas padrão aumentam o volume textual em aproximadamente 18% em documentos longos. Não se presume que 1.000 grafemas caibam nos 512 tokens do E5. Identidade, revisões e política de tokens fixadas na 6.3 precisam ser preservadas na futura persistência; ela ainda não foi implementada.
 
 Para persistência posterior, propor **uma tabela de trechos no schema `app`**, com FK ao conhecimento, ordem/offsets/texto, versão/opções do chunker, hash SHA-256 do conteúdo original, revisão da fonte e modelo/revisão/preprocessamento. Usar `public.vector(384)` se E5 for aprovado, ou `public.vector(1536)` se for escolhida a alternativa; não misturar espaços vetoriais. Validar dimensão, números finitos e norma não nula antes de salvar. Uma migração nova independente deve declarar constraints, índices e grants mínimos de SELECT/INSERT/UPDATE, preservando exclusão lógica e sem DELETE físico para a aplicação. Nada disso foi criado nesta rodada.
 
@@ -87,8 +130,8 @@ A busca híbrida futura pode combinar rankings textual e vetorial por Reciprocal
 
 ## Próxima entrega mínima recomendada
 
-Etapa 6.3 proposta: implementar **um adaptador local real** de tokenizer e encoder para o contrato da 6.2, fixando runtime/artefatos/revisão após decisão autorizada. Começar com documentos e consultas sintéticos em memória, sem endpoints, medindo IDs completos, orçamento, pooling/L2 e vetores de 384 dimensões. Entradas acima de 512 tokens devem continuar recusadas até uma subdivisão com rastreabilidade ser autorizada; não ativar truncamento do runtime.
+Etapa 6.4 proposta: persistir um lote explícito pequeno de trechos e embeddings produzidos pelo adaptador já validado, preservando vínculo, offsets e versões. Entradas acima de 512 tokens devem continuar recusadas até uma subdivisão com rastreabilidade ser autorizada; não ativar truncamento do runtime nem publicar geração parcial.
 
 Para armazenar em pgvector, a menor continuação é uma migração independente nova para trechos/vetores `public.vector(384)`, se E5 for confirmado, com FK, ordem/offsets, hashes, revisões de fonte/modelo/tokenizer/preprocessing/chunking e grants mínimos explícitos. Publicar uma geração completa após revalidar a revisão da fonte; filtrar fontes excluídas e gerações obsoletas. Desenvolver e validar primeiro em destino isolado autorizado. Essa parte altera o banco e **não pertence à 6.2**: requer escopo próprio, sem executar a migração ou reprovisionar o principal automaticamente. Não é necessário criar fila, serviço novo ou RAG para gerar e persistir um lote explícito pequeno.
 
-Resultados e comandos das Etapas 6.1/6.2 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).
+Resultados e comandos das Etapas 6.1 a 6.3 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).

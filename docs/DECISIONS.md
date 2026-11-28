@@ -75,6 +75,12 @@ O chunking por grafemas não garante orçamento de modelo. A 6.2 adiciona contra
 
 Zod valida metadados, entrada, tokenização e vetor finito, não nulo e da dimensão declarada. O cliente processa uma entrada por chamada, com prazo/cancelamento cooperativo, erros fixos sem causa nativa e sem retries. A simulação permanece exclusivamente em testes. Foi preferida injeção por interfaces TypeScript a instalar runtime ou biblioteca de tokenização sem decisão sobre artefatos. `multilingualE5SmallProfile(revision)` explicita 384/512 e prefixos; não instala nem seleciona um modelo em execução. O contrato não atesta correção de artefatos ou qualidade semântica. Limites e requisitos em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
 
+## Primeiro adaptador local — Etapa 6.3
+
+Escolhidos, dentro da autorização explícita de downloads, `onnxruntime-node@1.30.0` e `@huggingface/tokenizers@0.2.0`, sem stack Python, serviço novo ou pacote completo de pipelines multimodais. O perfil em execução usa `Xenova/multilingual-e5-small` na revisão `761b726dd34fb83930e26aab4e9ac3899aa1fa78`, ONNX quantizado, 384 dimensões e contexto de 512 tokens. A identidade da conversão e do preprocessing é registrada separadamente do modelo-base. CPU, lote unitário e dois threads de inferência limitam recursos; SHA-256/tamanho fixos e leitura local impedem fallback de download. A sessão recebe os IDs já orçados; pooling com máscara e L2 são responsabilidade do adaptador.
+
+O binding e a inferência real foram validados em Windows x64/Node 26.13.0 com textos sintéticos. Não foi acoplado ao serviço Knowledge, a endpoints ou ao banco. Cancelamento permanece cooperativo; espera-se o trabalho nativo terminar antes de liberar uma sessão. Efeitos simulados continuam nos testes unitários; a validação real é um script explícito, com bloqueio de rede e métricas sem conteúdo. A preparação temporária corrigiu `os`/`cpu`/engines usando as verificações do npm e preservou os bytes das tentativas anteriores no orçamento. Evidências, custos de recursos e limitações em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
@@ -85,6 +91,6 @@ Zod valida metadados, entrada, tokenização e vetor finito, não nulo e da dime
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 
-Não há decisão confirmada sobre fornecedor de LLM, modelo de embeddings, dimensão vetorial, serviço de observabilidade ou plataforma de implantação. A menção a Observe em `server/AGENTS.md` e no README genérico do servidor não representa adoção ou autorização de instalação.
+Não há decisão confirmada sobre fornecedor de LLM, schema/dimensão vetorial persistida, serviço de observabilidade ou plataforma de implantação. O adaptador local de embeddings adotado na 6.3 não autoriza novos modelos ou fornecedores. A menção a Observe em `server/AGENTS.md` e no README genérico do servidor não representa adoção ou autorização de instalação.
 
 Ao confirmar uma nova decisão, registrar problema, alternativas relevantes, opção autorizada, consequências e validação. Não promover propostas deste documento a decisões confirmadas sem aprovação correspondente.
