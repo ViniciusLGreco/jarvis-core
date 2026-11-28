@@ -87,7 +87,13 @@ Para impedir exposição parcial sem filas ou novos serviços, escolhidas duas t
 
 Triggers invalidam em qualquer atualização/soft delete e protegem metadados/transições, origem, offsets, hashes e cobertura integral. Aplicação insere trechos mas só lê seus textos/vetores pela visão; não tem DELETE ou UPDATE nos trechos nem DDL. As guardas precisam de `SECURITY DEFINER` do migrador para inspecionar a tabela de trechos sem conceder leitura direta à aplicação; search_path fixo, nomes qualificados e revogação de EXECUTE limitam essa elevação. Rollback da migração só com tabelas derivadas vazias, sob locks exclusivos, sem destruir conhecimentos.
 
-Implementação e contratos SQL testados offline; execução da migração, permissões efetivas, triggers e concorrência reais permanecem pendentes em PostgreSQL descartável autorizado. Principal não acessado. Inferência e contagem exata continuam responsabilidade do chamador interno usando o cliente 6.3, sem automatização no CRUD. Detalhes e limites em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+Implementação inicialmente testada offline e depois homologada em PostgreSQL 17.11/pgvector 0.8.7 descartável: migrações, papéis, publicação, invalidação, falhas, concorrência e recusa de rollback destrutivo aprovados. Recursos/credenciais removidos; principal preservado. Inferência e contagem exata continuam responsabilidade do chamador interno usando o cliente 6.3, sem automatização no CRUD. Evidências e limites em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
+## Recuperação por cosseno — Etapa 6.5
+
+Escolhida consulta interna exata sobre a visão publicada, sem nova migração/índice/grant, endpoint ou infraestrutura. Aceita diretamente `EmbeddingClient.embedQuery`, exige o perfil E5 completo e valida vetor float32 finito de 384 dimensões e norma unitária sem normalizar novamente. A consulta filtra metadados vetoriais e chunking compatíveis, exclui fontes removidas, vincula todos os parâmetros e retorna trechos com score `1 - distância cosseno`. Limite padrão 10/máximo 20 e sourceType opcional preservam uma entrega pequena; empates por UUID/posição/geração têm ordem estável. Não agrupa por conhecimento nem impõe score mínimo.
+
+O provider não importa o runtime nativo ou carrega modelos no bootstrap. Tokenização, prefixos e inferência continuam no adaptador existente. Testes offline conferem SQL, parâmetros, resultados simulados e composição com embedQuery simulado; a consulta ainda precisa de homologação real própria. Não se reutiliza a autorização de uma rodada operacional 6.4 já encerrada. Próxima composição interna explícita pergunta → embedding → resultados fica para entrega própria; sem RAG ou interface.
 
 ## Propostas ainda não implementadas
 
@@ -95,10 +101,10 @@ Implementação e contratos SQL testados offline; execução da migração, perm
 - Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
-- Ampliação da ingestão além dos formatos atuais, validação operacional da persistência 6.4, comando explícito de geração, recuperação semântica e RAG com avaliação e indicação de fontes.
+- Ampliação da ingestão além dos formatos atuais, validação operacional da recuperação 6.5, comando explícito de geração, composição de pergunta textual e RAG com avaliação e indicação de fontes.
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 
-Não há decisão confirmada sobre fornecedor de LLM, serviço de observabilidade ou plataforma de implantação. A 6.4 fixa schema vetorial de 384 dimensões no código, com aplicação operacional pendente. O adaptador local adotado na 6.3 não autoriza novos modelos ou fornecedores. A menção a Observe em `server/AGENTS.md` e no README genérico do servidor não representa adoção ou autorização de instalação.
+Não há decisão confirmada sobre fornecedor de LLM, serviço de observabilidade ou plataforma de implantação. O schema vetorial 6.4 de 384 dimensões foi homologado exclusivamente em descartável, sem aplicação no principal. O adaptador local adotado na 6.3 não autoriza novos modelos ou fornecedores. A menção a Observe em `server/AGENTS.md` e no README genérico do servidor não representa adoção ou autorização de instalação.
 
 Ao confirmar uma nova decisão, registrar problema, alternativas relevantes, opção autorizada, consequências e validação. Não promover propostas deste documento a decisões confirmadas sem aprovação correspondente.

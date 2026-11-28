@@ -1,5 +1,41 @@
 # Estado do projeto
 
+## Atualização em 28/11/2026 — Etapa 6.5: recuperação interna por cosseno
+
+Partida confirmada em `main`, HEAD `5b79499293fd5dd75d85cf4261a5dd5e469aadfc`, Git limpo e `AGENTS.md` da raiz/servidor preservados. Inspecionados visão publicada, tabelas/vetores, invalidação/soft delete, grants, contrato/cliente de embeddings e perfil E5 local. A homologação operacional 6.4 anterior está registrada abaixo; sua autorização de rodada única já foi consumida, portanto não foi iniciada nova infraestrutura para validar a consulta 6.5.
+
+Implementado `KnowledgeSemanticSearchService.search(queryEmbedding, options?)`, exportado como provider interno pelo módulo existente. Aceita diretamente o resultado de `EmbeddingClient.embedQuery` e exige identificação completa do perfil E5 fixo, `kind: query`, contagem de 1 a 512 e vetor de 384 componentes finitos/unitários antes e após conversão float32. Não aceita vetor sem proveniência ou perfil incompatível. Reutiliza validação do contrato, sem duplicar tokenizer, prefixos ou normalização, importar runtime nativo ou carregar pesos na inicialização.
+
+Consulta SQL única, somente leitura e parametrizada: visão `app.published_knowledge_embeddings` com JOIN à fonte ativa, filtros de modelo/revisão/tokenizer/preprocessing/dimensão/contexto e versão/runtime do chunker, escore `1 - distância cosseno` e ordem por similaridade decrescente, UUID de fonte, posição e UUID de geração. A visão preserva a exclusão de gerações incompletas/invalidadas e fontes excluídas/obsoletas. Limite padrão 10/máximo 20, filtro sourceType opcional, retorno de UUIDs, texto, índice, offsets UTF-16 e escore; sem vetores completos, agrupamento ou score mínimo. Opções/resultados validados com Zod, erros fixos sem logs, causas brutas ou retry. Não há nova dependência, migração, grant, índice, endpoint ou interface.
+
+Validações executadas:
+
+| Local / comando | Resultado |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/knowledge/knowledge-semantic-search.service.spec.ts src/knowledge/knowledge-embeddings.service.spec.ts src/database/knowledge-embeddings-migration.spec.ts` | 126 testes direcionados aprovados em três arquivos, incluindo 69 novos |
+| `server/`: `npm.cmd test -- --maxWorkers=1` | Suíte completa: 1.173 testes aprovados em 28 arquivos, sem skips ou banco real |
+| Raiz: `npm.cmd test` | 162 testes aprovados, zero skips, incluindo Chrome/Vue/workers com API sintética |
+| `server/`: `tsc.cmd --noEmit --incremental false`; raiz: `tsc.cmd -p tsconfig.node.json --noEmit --incremental false` | Aprovados com executáveis locais |
+| Ambos: `npm.cmd run build` e `npm.cmd run lint` | Aprovados; build da raiz inclui vue-tsc |
+| TypeScript alterado/novo | Prettier `--check` aprovado |
+| Git/documentação | Revisão dos arquivos novos, diff, links locais e padrões de credenciais/artefatos grandes |
+
+Os testes novos validam SQL/ordenação declarada, desempates, limites, filtros, vetores/dimensões/norma, metadados, fronteiras da visão, resultado vazio, respostas inválidas, falha de banco e consumo direto de embedQuery com tokenizer/provedor simulados. Não executam o operador PostgreSQL nem inferência E5; as exclusões são conferidas no SQL real da visão/migração, sem simular um motor SQL. A primeira execução direcionada teve uma asserção que confundia a palavra DELETE com o identificador deleted_at; corrigida com fronteiras de palavra. A primeira suíte completa com dois workers teve 1.172 aprovações e um TIMEOUT no teste preexistente de prazo do broker E2E simulado (`180000 ms`). Os dois casos desse teste passaram isoladamente, sem alterações no teste, broker ou prazos. A repetição completa sequencial passou com os 1.173 testes em 274,55 segundos. A causa definitiva do timeout anterior permanece não identificada; nenhuma proteção ou prazo foi alterado.
+
+Suítes executadas fora do sandbox pelas restrições conhecidas de realpath/Chrome, sem alterar isolamento. Permanecem avisos preexistentes de SAX/stream no build frontend e PDF.js legado nos testes Node. Nenhum Docker, PostgreSQL, migração, E2E operacional com banco ou inferência real foi executado na 6.5. Principal, autenticação, frontend, ponte local, KnowledgeService/entidade e configuração de migrações foram preservados; não houve downloads ou envio de conhecimentos.
+
+**Validação operacional da consulta pendente:** a homologação 6.4 comprova persistência/visão, não a execução/ranking/plano da nova consulta 6.5. Próxima validação deve usar descartável explicitamente autorizado. Próxima implementação mínima: compor internamente pergunta textual → embedQuery → search, com ciclo de vida explícito do E5 e deadline/cancelamento, sem bootstrap global, HNSW, busca híbrida, endpoints ou RAG. Detalhes em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
+## Homologação operacional em 28/11/2026 — Etapa 6.4
+
+Homologação concluída sobre `main`, HEAD `5b79499293fd5dd75d85cf4261a5dd5e469aadfc`, sem alterar código/migrações, criar commit ou executar push. Esta seção registra a evidência da sessão operacional anterior à implementação 6.5; não representa uma nova rodada nesta entrega.
+
+O roteiro temporário teve correções offline para Windows ESM (`pathToFileURL`) e separação dos executores: `provision.sql`/`verify.sql`, com metacomandos, exclusivamente pelo psql; migrações pelo TypeORM/pg. Importação real de sete módulos, revisão dos arquivos SQL/executores, 19 chamadas de parâmetros literais e sintaxe PowerShell foram conferidas antes do provisionamento. Tentativas anteriores interrompidas por imports e metacomandos não aplicaram migrações; cada retomada foi expressamente autorizada, sem repetir automaticamente após falha.
+
+Na rodada aprovada, projeto `jarvis-provision-validation-8ddd9f356c5b494a8de2528fded87d1f`, porta 55464 e cluster `7713301960699961424`, identidade confirmada por socket/TCP e três papéis autenticados. PostgreSQL 17.11, pgvector 0.8.7 em public e duas migrações aplicadas como migrador. As 16 verificações de bootstrap e os 15 cenários obrigatórios passaram: tabelas, grants/negações, preparação, vetores sintéticos de 384 dimensões, ordem/offsets/hashes/revisões, invisibilidade, publicação integral, atualização/soft delete, falha transacional, concorrência e recusa de rollback destrutivo. Foram 27 rejeições esperadas, incluindo SQLSTATE 42501, 22000/22P02, 23514 e P0001; um bloqueio real entre publicação e atualização foi observado. Não houve falha inesperada ou inferência do modelo; dados e vetores eram artificiais. `down` em tabelas vazias e testes de carga não foram executados.
+
+Cleanup aprovado após comprovar identidade/exclusividade: container, volume e rede descartáveis removidos; credenciais eliminadas, zero sessões TCP, processo encerrado e porta livre. `jarvis-core-postgres-1`, `jarvis-core_default` e `jarvis-core_postgres_data` permaneceram inalterados; container principal parado como encontrado. Git terminou limpo no HEAD original, sem aplicação de migrações no principal. Evidências sanitizadas locais: `.cache/operational-64-1a7ea2d845ec4d29ad37590514a1a4e8/{offline-audit,result,cleanup}.json`, ignoradas pelo Git. Contratos e limitações em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
 ## Atualização em 28/11/2026 — Etapa 6.4: persistência versionada, validação offline
 
 Partida confirmada em `main`, HEAD `d528363ed517b62374049a06c1bcf9c5ad401c31`, Git limpo. Aplicáveis os `AGENTS.md` da raiz e servidor, preservados. Inspecionados migração existente, entidade/serviço Knowledge, soft delete, provisionamento/grants dos papéis, chunker, contrato/tokenização, adaptador E5 e proposta semântica. A disponibilidade de pgvector no desenvolvimento foi informada pelo responsável; não houve conexão para reconfirmá-la.

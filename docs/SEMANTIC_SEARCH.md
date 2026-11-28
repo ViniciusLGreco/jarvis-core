@@ -1,4 +1,4 @@
-# Preparação da busca semântica — Etapas 6.1 a 6.4
+# Preparação da busca semântica — Etapas 6.1 a 6.5
 
 ## Implementado
 
@@ -102,7 +102,7 @@ Os testes unitários de `local-e5.spec.ts` utilizam sessão/encoder simulados e 
 
 ## Persistência versionada — Etapa 6.4
 
-Implementados `KnowledgeEmbeddingsService`, provider interno exportado pelo `KnowledgeModule`, e a migração independente `1795867200000-CreateKnowledgeEmbeddings.ts`. **A migração não foi executada nesta etapa**; testes são offline, com transações simuladas e inspeção do SQL. Sintaxe efetiva, comportamento de triggers, privilégios reais, locks e rollback em PostgreSQL/pgvector descartável continuam pendentes de autorização operacional. Não houve acesso ao banco principal, Docker, alterações de endpoints, autenticação ou frontend. Não há nova dependência, fila, carregamento de modelo no bootstrap ou geração automática no CRUD.
+Implementados `KnowledgeEmbeddingsService`, provider interno exportado pelo `KnowledgeModule`, e a migração independente `1795867200000-CreateKnowledgeEmbeddings.ts`. A implementação inicial foi validada offline; a homologação operacional posterior, descrita abaixo, aplicou a migração somente em PostgreSQL descartável. O principal não foi alterado. Não há nova dependência, endpoint, fila, carregamento de modelo no bootstrap ou geração automática no CRUD.
 
 | Objeto no schema `app` | Responsabilidade |
 | --- | --- |
@@ -124,7 +124,32 @@ Qualquer UPDATE da fonte, inclusive metadados e soft delete, dispara invalidaç�
 
 A aplicação recebe SELECT/INSERT nas gerações e UPDATE somente da coluna `state`; INSERT nos trechos; SELECT apenas na visão para ler conteúdo/vetores. Não recebe SELECT/UPDATE/DELETE nos trechos nem DDL ou DELETE físico. Triggers guardam metadados imutáveis, transições, fonte atual, hash, offsets UTF-16, cobertura e quantidade integral. As duas funções de guarda usam `SECURITY DEFINER`, propriedade do migrador e `search_path = pg_catalog`, com objetos qualificados e EXECUTE revogado de PUBLIC/aplicação. O trigger de invalidação usa os privilégios ordinários de UPDATE(state) da aplicação. SHA-256 usa função nativa PostgreSQL, sem instalar pgcrypto. Referências: [funções binárias PostgreSQL 17](https://www.postgresql.org/docs/17/functions-binarystring.html), [segurança de funções](https://www.postgresql.org/docs/17/sql-createfunction.html), [pgvector 0.8.7](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md).
 
-A migração exige `jarvis_migrator`, UTF-8 e extensão `vector` já existente em `public`; não cria papéis/extensões ou modifica conteúdo original. `down` exige o migrador, locks exclusivos e tabelas derivadas vazias: recusa apagar gerações existentes. `synchronize`, `migrationsRun` e instalação automática de extensões continuam desabilitados. Antes de aplicação autorizada, validar up/down, concessões/negações por conexão real, Unicode astral/decomposto, publicação/invalidação, concorrência e preservação dos conhecimentos em destino descartável identificado. O custo das verificações SQL de offsets e hashes também requer medição: o limite do importador não limita clientes diretos da API.
+A migração exige `jarvis_migrator`, UTF-8 e extensão `vector` já existente em `public`; não cria papéis/extensões ou modifica conteúdo original. `down` exige o migrador, locks exclusivos e tabelas derivadas vazias: recusa apagar gerações existentes. `synchronize`, `migrationsRun` e instalação automática de extensões continuam desabilitados. O custo das verificações SQL de offsets e hashes requer medição em volumes maiores: o limite do importador não limita clientes diretos da API.
+
+Homologação operacional concluída em 28/11/2026, no HEAD `5b79499`, em PostgreSQL 17.11/pgvector 0.8.7 descartável, com três papéis autenticados por TCP e identidade coincidente por socket. Projeto `jarvis-provision-validation-8ddd9f356c5b494a8de2528fded87d1f`, identificador do cluster `7713301960699961424`, porta 55464. Foram aplicadas as duas migrações; passaram as 16 verificações de bootstrap e os 15 cenários de tabelas/grants, preparação, vetores/offsets/hashes/revisões, publicação completa, invisibilidade parcial, atualização/soft delete, rollback após falha, concorrência e recusa de rollback destrutivo. Houve 27 rejeições esperadas e um bloqueio real observado entre publicação e atualização. Dados/vetores eram artificiais; não houve inferência E5 nessa homologação. Recursos/credenciais descartáveis foram removidos, porta/processos liberados e os três recursos principais preservados, com o container principal parado como encontrado. Evidências locais sanitizadas em `.cache/operational-64-1a7ea2d845ec4d29ad37590514a1a4e8/`, ignorado pelo Git. Não houve aplicação no principal, teste de carga ou ensaio de `down` com tabelas vazias.
+
+O roteiro operacional temporário foi corrigido antes da rodada aprovada: imports Windows por `pathToFileURL`, arquivos com metacomandos `\set` executados exclusivamente por `psql`, SQL das migrações pelo TypeORM/pg e revisão offline dos parâmetros. As tentativas anteriores interrompidas por import ESM e por enviar metacomandos ao driver não executaram migrações; cada retomada recebeu autorização explícita, sem retry automático ou alterações no código/migrações do Jarvis.
+
+## Recuperação interna por cosseno — Etapa 6.5
+
+`KnowledgeSemanticSearchService.search(queryEmbedding, options?)`, provider interno exportado por `KnowledgeModule`, recebe diretamente o resultado de `EmbeddingClient.embedQuery`: `{ model, kind: 'query', tokenCount, vector }`. Vetor sem proveniência ou embedding de documento é recusado. Confere todos os campos do perfil E5 fixo, incluindo revisões, preprocessing, dimensão, contexto e prefixos; não compara espaços vetoriais diferentes.
+
+O vetor precisa conter 384 números finitos, ser não nulo e manter norma L2 unitária com tolerância estrita de `0,00001` após conversão float32. A validação reutiliza `validateEmbeddingVector`; não normaliza, prefixa ou tokeniza novamente. O chamador usa o adaptador local existente e passa seu resultado. A construção do serviço não abre consultas ou carrega pesos/binding nativo. Entradas/opções/perfil/vetor inválidos geram erro fixo antes do banco; falha do driver ou resposta incompatível resulta em `DATABASE_FAILED`, sem logs, causas brutas ou retry.
+
+A consulta parametrizada usa exclusivamente `app.published_knowledge_embeddings`, com JOIN à fonte ativa para obter/filtrar tipo. Aplica igualdade de modelo/revisão/tokenizer/preprocessing/dimensão/contexto e versão/runtime de chunking. A visão já exclui preparação, invalidação, soft delete e revisão/hash obsoletos. Não acessa a tabela-base de trechos e não precisa de novos grants, migração, coluna ou índice.
+
+Calcula `1 - (p.embedding OPERATOR(public.<=>) $1::public.vector(384)) AS similarity`, conforme o [pgvector 0.8.7](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md). O operador qualificado usa a extensão existente em `public`. O escore varia de -1 a 1; maior significa mais semelhante, sem representar probabilidade ou confiança. Ordenação: similaridade decrescente, UUID do conhecimento, posição e UUID da geração crescentes. Busca exata, sem HNSW/IVFFlat, limiar mínimo, paginação ou agrupamento por conhecimento.
+
+Opções estritas: `limit` inteiro de 1 a 20, padrão 10; `sourceType` opcional em `note`, `document`, `meeting` ou `web_page`. Valores inválidos são recusados, sem coerção ou redução silenciosa. Todos os valores, inclusive vetor, perfis, tipo e limite, são parâmetros vinculados. Retorna até o limite de trechos: `{ knowledgeSourceId, generationId, sourceType, index, startOffset, endOffset, text, similarity }`. Offsets UTF-16 e conteúdo são preservados; saída é validada e não inclui vetores completos. Vários trechos do mesmo conhecimento podem aparecer.
+
+Exemplo de composição explícita para o futuro chamador, sem endpoint ou orquestrador nesta entrega:
+
+```typescript
+const queryEmbedding = await localE5.client.embedQuery('Pergunta sintética em português.');
+const matches = await semanticSearch.search(queryEmbedding, { limit: 10, sourceType: 'note' });
+```
+
+Os 69 testes novos usam respostas de banco e tokenizer/provedor simulados, além da inspeção do SQL real da visão/migração. Verificam seleção/ordenação declaradas, desempates, parâmetros/perfil, limites/filtros, vetores, retorno vazio, falhas seguras e consumo direto de `embedQuery`. As fronteiras de excluídos/invalidados/não publicados são verificadas por contratos SQL, sem emular execução PostgreSQL. Não comprovam ranking real do operador, plano/custo da consulta ou relevância em português. A homologação 6.4 comprova persistência e visão; a nova consulta 6.5 ainda exige validação própria em descartável autorizado. Nenhum Docker, banco ou migração foi executado na 6.5; não houve nova inferência real, download ou dependência.
 
 ## Inspeção do estado anterior à 6.4
 
@@ -144,11 +169,11 @@ O primeiro adaptador de **`intfloat/multilingual-e5-small` local**, por convers�
 | Local E5-small, 384 dimensões | Implementado em CPU na 6.3, sem cobrança de API por token; há download de pesos, RAM, CPU, energia e manutenção. Runtime Node fixo; não há stack Python |
 | Serviço externo `text-embedding-3-small`, 1.536 dimensões por padrão | Alternativa caso se priorize operação gerenciada; US$ 0,02 por milhão de tokens de entrada na referência consultada em 28/11/2026. Exigiria credencial própria, rede, controle de orçamento e autorização explícita para enviar textos/consultas. [Dimensões](https://developers.openai.com/api/docs/guides/embeddings) e [preço oficial](https://developers.openai.com/api/docs/models/text-embedding-3-small) |
 
-Custos de reindexação incluem os tokens repetidos na sobreposição, prefixos e consultas; as janelas padrão aumentam o volume textual em aproximadamente 18% em documentos longos. Não se presume que 1.000 grafemas caibam nos 512 tokens do E5. A implementação 6.4 preserva identidade, revisão e política de tokens, mas aguarda validação operacional da persistência.
+Custos de reindexação incluem os tokens repetidos na sobreposição, prefixos e consultas; as janelas padrão aumentam o volume textual em aproximadamente 18% em documentos longos. Não se presume que 1.000 grafemas caibam nos 512 tokens do E5. A implementação 6.4 preserva identidade, revisão e política de tokens e foi homologada em descartável.
 
 Na 6.3, a proposta inicial era uma tabela de trechos. A 6.4 adota duas tabelas e uma visão para representar preparação/publicação, preservar versões e impedir leitura direta de lotes incompletos. `public.vector(384)` foi escolhido para o E5 já autorizado; a alternativa externa acima permanece histórica e não foi adotada.
 
-Começar com recuperação exata por distância cosseno (`<=>`), `LIMIT` e parâmetros vinculados. Filtrar geração vigente, trechos ativos e `knowledge_sources.deleted_at IS NULL`, agrupando resultados por conhecimento e estabilizando empates por UUID/índice. HNSW com `vector_cosine_ops` fica para quando medições justificarem o custo. O tipo `vector` ocupa `4 × dimensão + 8` bytes: 1.544 bytes por vetor de 384 dimensões, antes de linhas, texto, índices e versões. [Documentação pgvector](https://github.com/pgvector/pgvector).
+A 6.5 implementa recuperação exata de trechos por cosseno com `LIMIT`, filtros e parâmetros. Agrupamento por conhecimento e HNSW com `vector_cosine_ops` ficam para quando medições justificarem o custo. O tipo `vector` ocupa `4 × dimensão + 8` bytes: 1.544 bytes por vetor de 384 dimensões, antes de linhas, texto, índices e versões. [Documentação pgvector](https://github.com/pgvector/pgvector).
 
 Publicação e invalidação estão implementadas na 6.4 conforme descrito acima. O futuro comando de geração explícita precisa encerrar preparações falhas e preparar uma nova geração quando necessário; não deve ressuscitar ou reutilizar geração invalidada. Mudanças de conteúdo, chunking, modelo ou preprocessing exigem reprocessamento.
 
@@ -156,8 +181,8 @@ A busca híbrida futura pode combinar rankings textual e vetorial por Reciprocal
 
 ## Próxima entrega mínima recomendada
 
-Primeiro validar a migração e o serviço em PostgreSQL descartável explicitamente autorizado, com preflight e identificação de recursos. Persistir um lote sintético pequeno de embeddings reais e testar conexões dos papéis, negações, concorrência, atualização/soft delete e rollback seguro. Não executar automaticamente no principal.
+Validar a nova consulta 6.5 em PostgreSQL descartável explicitamente autorizado, com preflight, identidade e cleanup existentes. Comparar ranking de vetores sintéticos conhecidos, filtros, empates, limite e exclusão de gerações/fontes obsoletas, sem tocar o principal.
 
-Depois, implementar recuperação interna exata por cosseno (`<=>`) sobre a visão publicada, com `embedQuery`, perfil compatível, parâmetros, limite e desempate determinístico. Comparar ranking com frases sintéticas em português. HNSW, busca híbrida, endpoints novos e RAG ficam para entregas próprias. Entradas acima de 512 tokens continuam recusadas até uma subdivisão rastreável ser autorizada.
+Próxima implementação mínima: orquestração interna explícita de pergunta textual → `EmbeddingClient.embedQuery` → `KnowledgeSemanticSearchService.search`, com ciclo de vida controlado do E5, timeout/cancelamento e demonstração sintética ponta a ponta. Não carregar o modelo no bootstrap global. Avaliar relevância em português sem presumir qualidade pelos testes de contrato. HNSW, busca híbrida, endpoints novos e RAG ficam para entregas próprias. Entradas acima de 512 tokens continuam recusadas até uma subdivisão rastreável ser autorizada.
 
-Resultados e comandos das Etapas 6.1 a 6.4 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).
+Resultados e comandos das Etapas 6.1 a 6.5 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).

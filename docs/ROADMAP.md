@@ -17,8 +17,9 @@ Planejamento não representa funcionalidade disponível nem autorização para i
 | 6.1 | Preparação pura de trechos | Função isolada por grafemas, limite/sobreposição, vínculo/ordem/offsets e testes; sem banco ou integração ao CRUD. Contrato e propostas em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md) |
 | 6.2 | Contrato de embeddings e orçamento de tokens | Interfaces/provedor, preparo por IDs exatos com prefixos/tokens especiais e vetor validado; sem tokenizer real, recusa a geração. Simulação somente em testes; perfil E5 sem execução ou adoção de runtime |
 | 6.3 | Adaptador E5 local em CPU | Implementado com ONNX/tokenizer fixos, pooling/L2 e demonstração real sintética em Windows/Node 26; sem banco ou endpoints. Evidências e recursos em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md) |
-| 6.4 | Persistência versionada no pgvector | Migração independente e serviço interno implementados/testados offline; geração integral, invalidação e visão publicada. Aplicação, privilégios e concorrência reais pendentes de destino descartável autorizado; sem endpoints |
-| 6.5 | Recuperação semântica mínima | Após validar persistência isolada, consulta interna exata por cosseno, perfil compatível, filtros, limite e ranking determinístico; sem HNSW, híbrida ou RAG |
+| 6.4 | Persistência versionada no pgvector | Homologada em PostgreSQL 17.11/pgvector 0.8.7 descartável: migrações, publicação/invalidação, papéis, falhas e concorrência aprovados; cleanup concluído e principal preservado |
+| 6.5 | Recuperação semântica mínima | Implementada consulta interna exata por cosseno, perfil compatível, filtros, limite e ranking determinístico; testes offline aprovados, homologação própria pendente; sem HNSW, híbrida ou RAG |
+| 6.6 | Pergunta textual e recuperação interna | Compor embedQuery com busca semântica e ciclo de vida explícito do E5; avaliar ponta a ponta com entradas sintéticas, sem bootstrap global ou novos endpoints |
 | 7 | Integração com LLM e RAG | Respostas com fontes, tratamento de ausência de evidências e avaliação de qualidade |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 
@@ -34,4 +35,4 @@ A Etapa 3.11 está em andamento. A revisão e os testes simulados da 3.11.4A est
 - Automatizar validações por CI após isolamento dos recursos de teste.
 - Definir observabilidade, redação e controle do envio de dados.
 
-E5 local e o schema `vector(384)` foram escolhidos nas 6.3/6.4, com validação operacional da persistência pendente. Não foram confirmados fornecedor de LLM, serviço de observabilidade ou plataforma de implantação. A referência a NestJS Observe em documentação não implica adoção. Etapas posteriores exigem nova autorização.
+E5 local e o schema `vector(384)` foram escolhidos nas 6.3/6.4; persistência homologada em descartável, consulta 6.5 ainda com validação operacional pendente. Não foram confirmados fornecedor de LLM, serviço de observabilidade ou plataforma de implantação. A referência a NestJS Observe em documentação não implica adoção. Etapas posteriores exigem nova autorização.
