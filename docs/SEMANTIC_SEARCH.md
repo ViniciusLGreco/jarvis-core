@@ -1,4 +1,4 @@
-# Preparação da busca semântica — Etapas 6.1 a 6.5
+# Preparação da busca semântica — Etapas 6.1 a 6.6
 
 ## Implementado
 
@@ -142,14 +142,53 @@ Calcula `1 - (p.embedding OPERATOR(public.<=>) $1::public.vector(384)) AS simila
 
 Opções estritas: `limit` inteiro de 1 a 20, padrão 10; `sourceType` opcional em `note`, `document`, `meeting` ou `web_page`. Valores inválidos são recusados, sem coerção ou redução silenciosa. Todos os valores, inclusive vetor, perfis, tipo e limite, são parâmetros vinculados. Retorna até o limite de trechos: `{ knowledgeSourceId, generationId, sourceType, index, startOffset, endOffset, text, similarity }`. Offsets UTF-16 e conteúdo são preservados; saída é validada e não inclui vetores completos. Vários trechos do mesmo conhecimento podem aparecer.
 
-Exemplo de composição explícita para o futuro chamador, sem endpoint ou orquestrador nesta entrega:
+Exemplo da composição de baixo nível da 6.5, agora encapsulada pelo orquestrador interno da 6.6:
 
 ```typescript
 const queryEmbedding = await localE5.client.embedQuery('Pergunta sintética em português.');
 const matches = await semanticSearch.search(queryEmbedding, { limit: 10, sourceType: 'note' });
 ```
 
-Os 69 testes novos usam respostas de banco e tokenizer/provedor simulados, além da inspeção do SQL real da visão/migração. Verificam seleção/ordenação declaradas, desempates, parâmetros/perfil, limites/filtros, vetores, retorno vazio, falhas seguras e consumo direto de `embedQuery`. As fronteiras de excluídos/invalidados/não publicados são verificadas por contratos SQL, sem emular execução PostgreSQL. Não comprovam ranking real do operador, plano/custo da consulta ou relevância em português. A homologação 6.4 comprova persistência e visão; a nova consulta 6.5 ainda exige validação própria em descartável autorizado. Nenhum Docker, banco ou migração foi executado na 6.5; não houve nova inferência real, download ou dependência.
+Os 69 testes da implementação inicial usam respostas de banco e tokenizer/provedor simulados, além da inspeção do SQL real da visão/migração. Verificam seleção/ordenação declaradas, desempates, parâmetros/perfil, limites/filtros, vetores, retorno vazio, falhas seguras e consumo direto de `embedQuery`. As fronteiras de excluídos/invalidados/não publicados são verificadas por contratos SQL, sem emular execução PostgreSQL. Esses testes não comprovam ranking real do operador, plano/custo da consulta ou relevância em português. Na implementação inicial não houve Docker, banco, migração, nova inferência real, download ou dependência; a homologação operacional posterior está registrada abaixo.
+
+### Homologação operacional 6.5 concluída
+
+Concluída em 28/11/2026 no HEAD `7885fab`, combinando duas rodadas expressamente autorizadas em PostgreSQL 17.11/pgvector 0.8.7 descartável. A primeira aprovou os cenários 1–14: ranking/escores por vetores sintéticos de 384 dimensões, empates, limites, filtros, vazio, invisibilidade, entradas inválidas e parâmetros. Parou no cenário 15 por uma asserção inadequada do roteiro temporário sobre `pg_control_system()`, sem repetir automaticamente. A rodada complementar executou somente as pendências e a preparação mínima: atributos e associações de papel, capacidade de assumir papéis, recusas reais de `SET ROLE jarvis_admin`/`jarvis_migrator`, SELECT negado nos trechos/histórico e leitura permitida da visão/busca. Também comprovou exclusão de versões obsoletas após atualização, republicação, substituição de geração e soft delete, mantendo uma fonte ativa de controle. Não houve novos grants ou inferência E5.
+
+Evidências sanitizadas locais, ignoradas pelo Git: `.cache/operational-65-0bd228568e134d50a8c956b498d5daac/` (14 cenários) e `.cache/operational-65-pending-c27e52ee0b5c4ca5b9087c44b8da3664/` (conclusão). As duas migrações existentes foram aplicadas exclusivamente nos clusters descartáveis. Cleanup, remoção de credenciais, porta livre e preservação dos três recursos principais foram confirmados. PowerShell filho usou `RemoteSigned` somente no processo, sem alterar políticas persistentes. Essas evidências são históricas: não houve nova rodada operacional na implementação 6.6.
+
+## Orquestração textual interna — Etapa 6.6
+
+`KnowledgeRetrievalService`, singleton exportado por `KnowledgeModule`, compõe pergunta → `EmbeddingClient.embedQuery` → `KnowledgeSemanticSearchService.search`. Encaminha o objeto completo do cliente por referência, sem reconstruir perfil, revisões, prefixos ou vetor. Retorna os mesmos trechos e metadados da busca; `[]` representa sucesso sem resultados. Não altera HTTP, frontend, autenticação, SQL ou migrações.
+
+Antes do primeiro uso, o consumidor interno chama `configureModel(modelDirectory)` com o caminho absoluto do diretório local existente. Essa chamada só valida/vincula o caminho, sem I/O. O diretório não pode ser trocado na mesma instância. A primeira pergunta válida importa o adaptador e carrega os artefatos verificados; as seguintes reutilizam o modelo. Não há configuração por ambiente, download, inferência ou carregamento do binding nativo no bootstrap Nest. Consumidores devem usar o singleton exportado, evitando instâncias paralelas do orquestrador.
+
+```typescript
+retrieval.configureModel(modelDirectory); // Caminho absoluto dos pesos existentes.
+const matches = await retrieval.search('Pergunta sintética em português.', {
+  limit: 10,
+  sourceType: 'note',
+  timeoutMs: 10_000,
+  signal,
+});
+```
+
+| Regra | Comportamento |
+| --- | --- |
+| Pergunta | String não vazia, até 4.096 unidades UTF-16; recusa controles binários, DEL e substitutos isolados; preserva texto, espaços, tabulação e CR/LF |
+| Tokens | O tokenizer exato existente inclui prefixo e tokens especiais nos 512 tokens; excesso é recusado sem truncamento, independentemente do limite textual |
+| Resultados | Limite inteiro de 1 a 20, padrão 10; `sourceType` nos tipos existentes; opções estritas e sem coerção |
+| Prazo | `timeoutMs` inteiro de 1 a 60.000 ms, padrão 10.000; inclui carregamento, tokenização, inferência e espera pelo PostgreSQL; orçamento restante é passado ao cliente |
+| Cancelamento | `AbortSignal` propagado ao carregador/cliente; não inicia SQL após cancelamento da etapa anterior e descarta respostas tardias |
+| Concorrência | Uma operação por instância, sem fila; sobreposição retorna `BUSY`, inclusive enquanto uma operação cancelada ainda drena recursos |
+| Liberação | `close()` terminal/idempotente e `onModuleDestroy()` aguardam carregamento/inferência/SQL pendentes; cancelamento/timeout libera o modelo antes de admitir uma nova carga; falha de liberação torna a instância terminal |
+| Erros | Códigos fixos distinguem validação, configuração, carga, embeddings, excesso de tokens, banco, timeout/cancelamento e estado de ciclo de vida; sem causas brutas, logs de entradas ou retries |
+
+O prazo limita a espera do chamador, com verificações de tempo monotônico entre etapas. Não preempta computação síncrona que bloqueia o event loop, mata inferência ONNX ou cancela SQL já submetido: o contrato SQL existente não aceita sinal. A instância continua ocupada até esse trabalho encerrar e a liberação concluir. `close()` pode aguardar indefinidamente um adaptador/driver que não termine; não há mecanismo novo de terminação forçada. Isso evita alocar uma segunda sessão enquanto a primeira ainda trabalha.
+
+No hardware informado pelo responsável (i5-12400F, 16 GB de RAM, GTX 1650 de 4 GB e cerca de 51 GB livres), preserva a configuração existente em CPU: dois threads internos, um entre operações, lote unitário e recusa se houver menos de 3 GiB de RAM física livre. Não usa GPU, não amplia pesos/dependências e não altera o cache existente. Esses dados de hardware não representam uma nova medição de recursos ou desempenho.
+
+Os testes da 6.6 usam o cliente e a busca reais com tokenizer/provedor/SQL simulados; bloqueiam importação nativa durante o bootstrap e verificam limites, perfil, erros, deadlines, cancelamento, cache, concorrência e drenagem. Inferência real + PostgreSQL juntos e relevância em português permanecem pendentes de homologação própria autorizada.
 
 ## Inspeção do estado anterior à 6.4
 
@@ -181,8 +220,6 @@ A busca híbrida futura pode combinar rankings textual e vetorial por Reciprocal
 
 ## Próxima entrega mínima recomendada
 
-Validar a nova consulta 6.5 em PostgreSQL descartável explicitamente autorizado, com preflight, identidade e cleanup existentes. Comparar ranking de vetores sintéticos conhecidos, filtros, empates, limite e exclusão de gerações/fontes obsoletas, sem tocar o principal.
+Homologar a composição 6.6 com E5 local e PostgreSQL descartável na mesma execução, somente com autorização própria, preflight e cleanup existentes. Reutilizar os pesos verificados e textos sintéticos; não tocar o principal. Avaliar relevância em português sem presumir qualidade pelos testes de contrato. HNSW, busca híbrida, endpoints novos e RAG ficam para entregas próprias. Entradas acima de 512 tokens continuam recusadas até uma subdivisão rastreável ser autorizada.
 
-Próxima implementação mínima: orquestração interna explícita de pergunta textual → `EmbeddingClient.embedQuery` → `KnowledgeSemanticSearchService.search`, com ciclo de vida controlado do E5, timeout/cancelamento e demonstração sintética ponta a ponta. Não carregar o modelo no bootstrap global. Avaliar relevância em português sem presumir qualidade pelos testes de contrato. HNSW, busca híbrida, endpoints novos e RAG ficam para entregas próprias. Entradas acima de 512 tokens continuam recusadas até uma subdivisão rastreável ser autorizada.
-
-Resultados e comandos das Etapas 6.1 a 6.5 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).
+Resultados e comandos das Etapas 6.1 a 6.6 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).

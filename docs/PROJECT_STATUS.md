@@ -1,5 +1,29 @@
 # Estado do projeto
 
+## Atualização em 28/11/2026 — Etapa 6.6: orquestração textual interna
+
+Partida confirmada em `main`, HEAD `7885fab2b3bd0a0adb61acc06e7003696c93a06c`, Git limpo e `AGENTS.md` da raiz/servidor preservados. As homologações 6.4 e 6.5 são evidências operacionais anteriores desta sessão. Na 6.5, 14 cenários passaram antes da interrupção por uma asserção inadequada do roteiro temporário sobre `pg_control_system()`. A rodada complementar autorizada corrigiu a prova de privilégios, recusou `SET ROLE` administrativo/migrador e SELECT protegido com `42501`, confirmou leitura da visão e exclusão de gerações obsoletas após atualização/substituição/soft delete. Nenhum dos 14 cenários foi repetido nessa conclusão. Evidências locais ignoradas pelo Git: `.cache/operational-65-0bd228568e134d50a8c956b498d5daac/` e `.cache/operational-65-pending-c27e52ee0b5c4ca5b9087c44b8da3664/`. Cleanup integral e principal preservado nas duas rodadas.
+
+Implementado `KnowledgeRetrievalService`, provider interno singleton exportado pelo módulo existente. Compõe pergunta textual → cliente E5 local → busca semântica, preservando o objeto completo de embedQuery e os trechos/metadados retornados. Valida pergunta de até 4.096 unidades UTF-16, formato, opções, limite padrão 10/máximo 20 e filtro existente. Mantém orçamento exato de 512 tokens sem truncamento. Erros fixos distinguem validação, configuração, carga, embeddings, excesso de tokens, banco, deadline/cancelamento e ciclo de vida; `[]` é sucesso sem resultados.
+
+Diretório absoluto dos pesos é configurado explicitamente uma vez, sem I/O; importação nativa e carga ocorrem somente na primeira pergunta válida. Reutiliza o modelo, rejeita operações sobrepostas com `BUSY`, não cria fila e não lê configuração/credenciais do ambiente. Deadline padrão dez segundos, de 1 a 60.000 ms, cobre carga/tokenização/inferência/espera SQL. Propaga AbortSignal ao carregador/cliente, impede SQL após cancelamento anterior e descarta respostas tardias. `close()`/`onModuleDestroy()` são terminais e aguardam drenagem/liberação; liberação incerta impede nova carga. Inferência nativa e SQL já submetido não são interrompidos à força; o singleton permanece ocupado enquanto encerram. Sem nova dependência, download, pesos, endpoint, migração, índice, autenticação, frontend ou infraestrutura.
+
+Os 55 testes novos usam cliente/busca reais com tokenizer/provedor/SQL simulados e bloqueiam o import nativo durante bootstrap. Cobrem entrada, UTF-16/tokens, filtros/limites, preservação de perfil/revisões, resultados/vazio, erros sanitizados, deadline em carga/tokenização/inferência/SQL, cancelamento, concorrência, cache, fechamento idempotente, resultado tardio e falha de liberação.
+
+| Local / comando | Resultado nesta implementação |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/knowledge/knowledge-retrieval.service.spec.ts src/knowledge/embedding-client.spec.ts src/knowledge/local-e5.spec.ts src/knowledge/knowledge-semantic-search.service.spec.ts --maxWorkers=1` | 198 testes aprovados em quatro arquivos, incluindo os 55 novos |
+| `server/`: `npm.cmd test -- --maxWorkers=1 --reporter=default --reporter=json --outputFile=../.cache/etapa-6.6/backend-tests.json` | Uma execução completa: 1.228 testes em 29 arquivos, sem skips/falhas, 260,63 s |
+| Raiz: `npm.cmd test` | Uma execução completa: 162 testes aprovados, sem skips/falhas; Chrome/Vue/workers com transporte sintético |
+| `server/`: `tsc.cmd --noEmit --incremental false`; raiz: `tsc.cmd -p tsconfig.node.json --noEmit --incremental false` | Ambos aprovados com executáveis locais |
+| Ambos: `npm.cmd run build` e `npm.cmd run lint` | Aprovados; build da raiz inclui vue-tsc |
+| Três arquivos TypeScript novos/alterados: Prettier `--check` | Aprovado |
+| Diff/documentação | Revisão de escopo, arquivos novos, whitespace e links locais |
+
+Suítes executadas fora do sandbox pelas restrições conhecidas de processos/Chrome, sem enfraquecer isolamento. O lint inicial identificou a regex intencional de recusa a controles; adicionada anotação localizada de `no-control-regex`, preservando a validação. Permanecem avisos preexistentes de SAX/stream no build frontend e PDF.js legado nos testes Node. Não houve falha de teste nem repetição da suíte completa. O relatório JSON de backend permanece em `.cache/etapa-6.6/`, ignorado pelo Git.
+
+Nenhum Docker, PostgreSQL, migração, inferência real, leitura de credenciais principais ou download foi executado na implementação 6.6. Hardware (i5-12400F, 16 GB, GTX 1650 de 4 GB, aproximadamente 51 GB livres) foi informado pelo responsável, sem nova medição. Preservadas CPU/lote unitário/threads e guarda de RAM do adaptador. Próximo passo: homologação conjunta E5/PostgreSQL descartável, com textos sintéticos e autorização própria; não confundir composição testada offline com qualidade semântica ou validação operacional ponta a ponta. Contrato e limitações em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md).
+
 ## Atualização em 28/11/2026 — Etapa 6.5: recuperação interna por cosseno
 
 Partida confirmada em `main`, HEAD `5b79499293fd5dd75d85cf4261a5dd5e469aadfc`, Git limpo e `AGENTS.md` da raiz/servidor preservados. Inspecionados visão publicada, tabelas/vetores, invalidação/soft delete, grants, contrato/cliente de embeddings e perfil E5 local. A homologação operacional 6.4 anterior está registrada abaixo; sua autorização de rodada única já foi consumida, portanto não foi iniciada nova infraestrutura para validar a consulta 6.5.

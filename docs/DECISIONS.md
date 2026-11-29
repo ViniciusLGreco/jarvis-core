@@ -93,7 +93,13 @@ Implementação inicialmente testada offline e depois homologada em PostgreSQL 1
 
 Escolhida consulta interna exata sobre a visão publicada, sem nova migração/índice/grant, endpoint ou infraestrutura. Aceita diretamente `EmbeddingClient.embedQuery`, exige o perfil E5 completo e valida vetor float32 finito de 384 dimensões e norma unitária sem normalizar novamente. A consulta filtra metadados vetoriais e chunking compatíveis, exclui fontes removidas, vincula todos os parâmetros e retorna trechos com score `1 - distância cosseno`. Limite padrão 10/máximo 20 e sourceType opcional preservam uma entrega pequena; empates por UUID/posição/geração têm ordem estável. Não agrupa por conhecimento nem impõe score mínimo.
 
-O provider não importa o runtime nativo ou carrega modelos no bootstrap. Tokenização, prefixos e inferência continuam no adaptador existente. Testes offline conferem SQL, parâmetros, resultados simulados e composição com embedQuery simulado; a consulta ainda precisa de homologação real própria. Não se reutiliza a autorização de uma rodada operacional 6.4 já encerrada. Próxima composição interna explícita pergunta → embedding → resultados fica para entrega própria; sem RAG ou interface.
+O provider não importa o runtime nativo ou carrega modelos no bootstrap. Tokenização, prefixos e inferência continuam no adaptador existente. Testes offline conferem SQL, parâmetros, resultados simulados e composição com embedQuery simulado. A homologação operacional posterior da 6.5 foi concluída em descartável no HEAD `7885fab`, combinando os 14 cenários aprovados com a rodada restrita de privilégios/versões obsoletas, sem inferência E5 nem aplicação no principal. Evidências em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md); cada rodada teve autorização própria.
+
+## Orquestração textual interna — Etapa 6.6
+
+`KnowledgeRetrievalService` é um singleton interno do módulo existente. O consumidor configura uma vez o diretório absoluto dos pesos locais; a primeira consulta válida importa/carrega E5 e as seguintes reutilizam a sessão. A configuração e o bootstrap não fazem I/O de modelo. Escolhida operação exclusiva, com recusa `BUSY` e sem fila, para respeitar a sessão unitária e evitar cargas concorrentes. `close()`/destruição do módulo encerram a instância e aguardam trabalho pendente antes da liberação; liberação incerta torna a instância terminal.
+
+Perguntas têm teto explícito de 4.096 unidades UTF-16, adicional ao orçamento exato de 512 tokens. Limites/filtros existentes são encaminhados com o resultado completo de embedQuery. Um deadline de 1 a 60.000 ms, padrão dez segundos, cobre as etapas e propaga cancelamento ao carregador/cliente. Inferência nativa ou SQL já submetido podem continuar; respostas tardias são descartadas e a admissão continua bloqueada até drenagem/liberação. Não há novo cancelamento no protocolo PostgreSQL ou terminação forçada. Testes com adaptadores/SQL simulados verificam essas fronteiras; homologação real conjunta é uma etapa posterior autorizada. Sem novas dependências, pesos, serviços, HTTP, frontend ou RAG.
 
 ## Propostas ainda não implementadas
 
@@ -101,7 +107,7 @@ O provider não importa o runtime nativo ou carrega modelos no bootstrap. Tokeni
 - Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
-- Ampliação da ingestão além dos formatos atuais, validação operacional da recuperação 6.5, comando explícito de geração, composição de pergunta textual e RAG com avaliação e indicação de fontes.
+- Ampliação da ingestão além dos formatos atuais, homologação conjunta E5/PostgreSQL da 6.6, comando explícito de geração e RAG com avaliação e indicação de fontes.
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 

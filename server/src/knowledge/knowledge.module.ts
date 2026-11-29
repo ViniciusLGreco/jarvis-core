@@ -6,6 +6,7 @@ import { KnowledgeController } from './knowledge.controller.js';
 import { KnowledgeService } from './knowledge.service.js';
 import { KnowledgeEmbeddingsService } from './knowledge-embeddings.service.js';
 import { KnowledgeSemanticSearchService } from './knowledge-semantic-search.service.js';
+import { KnowledgeRetrievalService } from './knowledge-retrieval.service.js';
 
 @Module({
   imports: [TypeOrmModule.forFeature([KnowledgeSource])],
@@ -14,11 +15,13 @@ import { KnowledgeSemanticSearchService } from './knowledge-semantic-search.serv
     KnowledgeService,
     KnowledgeEmbeddingsService,
     KnowledgeSemanticSearchService,
+    KnowledgeRetrievalService,
   ],
   exports: [
     KnowledgeService,
     KnowledgeEmbeddingsService,
     KnowledgeSemanticSearchService,
+    KnowledgeRetrievalService,
   ],
 })
 export class KnowledgeModule {}
