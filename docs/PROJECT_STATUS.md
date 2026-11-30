@@ -1,6 +1,34 @@
 # Estado do projeto
 
+## Encerramento documental em 30/11/2026 — Etapa 6.7 homologada no escopo sintético
+
+Partida documental confirmada em `main`, HEAD `15428c3674979638a9c894e3f5b80c515b0b70bf`, Git limpo e instruções da raiz/servidor preservadas. O registro abaixo consolida a rodada operacional anterior; não representa uma nova execução. Evidência sanitizada consultada: `.cache/operational-67-fef4730ae9154949b8517dfcf5de3e52/report.json`, ignorada pelo Git.
+
+**Homologação sintética: 16/16 cenários e verificação adicional de invalidação aprovados**, em 22 verificações totais, no HEAD `15428c3`. Validado HTTP autenticado → cadastro/atualização → fila → chunker → E5 local real → pgvector descartável → publicação completa → recuperação semântica. Ambiente da rodada: Docker Linux 29.9.2 e PostgreSQL 17.11/pgvector 0.8.7, credenciais sintéticas e papéis separados; migrações existentes aplicadas exclusivamente no descartável. Sem documentos pessoais, downloads, serviços externos, teste de carga ou retry automático.
+
+| Verificação operacional anterior | Resultado e limite |
+| --- | --- |
+| Cadastro, fila e recursos | HTTP 201 sem aguardar a conclusão ONNX; um worker, até 32 pendências e uma sessão simultânea |
+| Overflow | `QUEUE_FULL` preservou o cadastro HTTP 201 e o conhecimento persistido |
+| Consistência e recuperação | Trechos/hashes/ordem/offsets/perfil preservados; publicação completa e recuperação de conhecimento novo; atualização, PATCH idêntico, revisão concorrente e soft delete aprovados |
+| Falhas controladas | Inferência/invalidação injetadas; rejeição PostgreSQL `P0001` na segunda inserção com rollback integral; cadastros preservados, sem publicação parcial |
+| Invalidação após falha | `EMBEDDING_FAILED` e `invalidationFailed=true`; geração `preparing` permaneceu invisível, sem retry automático |
+| Reinício simulado | Recriação de Nest/worker/modelo no mesmo processo confirmou perda de pendências e preservação dos dados; não comprova recuperação após reinício real ou interrupção abrupta |
+| Timeout/cancelamento | Prazo existente de 60 s com conclusão nativa retida por controle diagnóstico; drenagem segura e cinco sessões sequenciais liberadas |
+| Tempo e memória | Validação: 66,21 s; RAM livre antes do provisionamento: 5,44 GiB; mínimo observado: 4,74 GiB; pico observado de RSS do validador: 624,99 MiB; nenhuma guarda falhou |
+| Cleanup | Identidade/exclusividade comprovadas, descartável e credenciais removidos, processos encerrados e portas 55467/65487/49157 livres |
+
+Não houve falha operacional inesperada. A preparação do roteiro temporário corrigiu a entrada de importação de `@nestjs/config` antes de criar recursos ou iniciar a rodada; isso não repetiu a homologação. As medições de RAM/RSS são amostrais, não representam consumo total do Docker ou pico absoluto garantido. O timeout controlado não é benchmark de inferência; ranking em corpus sintético pequeno não comprova qualidade semântica geral nem capacidade em uso contínuo. A fila continua volátil, sem backfill, recuperação automática de pendências ou coordenação entre processos. Uma geração `preparing` invisível pode permanecer após falha de invalidação.
+
+`jarvis-core-postgres-1`, `jarvis-core_default` e `jarvis-core_postgres_data` foram integralmente preservados; o container principal continuou parado. Nenhuma operação ou migração foi executada no PostgreSQL principal. A rodada terminou com Git limpo, sem mudança versionada, commit, push ou política persistente.
+
+**Próxima entrega planejada: Etapa 6.8, reconciliação de conhecimentos sem indexação válida após reinicialização**, preferencialmente usando fontes/gerações já persistidas no PostgreSQL. Propor descoberta paginada de fontes ativas sem geração válida, processamento idempotente com retomada e revalidação de revisão/hash/perfil, preservando worker e guardas existentes. Eventual persistência de progresso/tentativas e evolução de schema dependem de desenho e autorização próprios; nada disso está implementado. Validar reinício real do processo e retomada em descartável. Plano em [KNOWLEDGE_INDEXING.md](KNOWLEDGE_INDEXING.md#próxima-entrega-planejada).
+
+**Ativação em ambiente de uso contínuo permanece pendente de decisão e validação.** A homologação sintética não autoriza ativar o principal nem aplicar migrações nele. Este encerramento altera apenas `KNOWLEDGE_INDEXING.md`, `PROJECT_STATUS.md` e `ROADMAP.md`; as verificações são documentais: escopo, consistência com a evidência, links locais e diff. Não foram executados Docker, PostgreSQL, inferência, builds ou suítes nesta tarefa documental.
+
 ## Atualização em 30/11/2026 — Etapa 6.7: indexação automática implementada
+
+Registro histórico da implementação, anterior à homologação operacional consolidada acima; suas pendências operacionais devem ser lidas nessa sequência temporal.
 
 Partida confirmada em `main`, HEAD `2f3fba387f45b555a473d914a8e6547e86c594c3`, Git limpo e `AGENTS.md` da raiz/servidor preservados. Inspecionados CRUD, contratos Zod, chunker Unicode, cliente/tokenizer E5, persistência, revisão exata, publicação/invalidação e soft delete. A homologação operacional 6.6 anterior está registrada abaixo; não foi repetida para implementar a automação.
 

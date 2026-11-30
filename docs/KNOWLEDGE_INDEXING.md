@@ -44,10 +44,28 @@ O deadline limita a espera do orquestrador, mas não mata ONNX ou cancela SQL j�
 
 A fila, estados e cache não são persistentes. Reinício perde notificações ainda não concluídas, e não há varredura de backlog no bootstrap, garantia de entrega ou coordenação entre múltiplos processos. A entrega adota um processo local e aceita indexação eventual sem garantia de recuperação automática. Após erro, fila cheia ou reinício, uma nova atualização (inclusive PATCH idêntico) ou `enqueue` interno solicita outra tentativa. Avaliar fila persistente/backfill exige etapa própria se essas limitações deixarem de ser aceitáveis.
 
-## Evidências e próxima homologação
+## Evidências e homologação operacional
 
 A homologação integrada 6.6 anterior passou 15/15 cenários com PostgreSQL 17.11/pgvector 0.8.7, E5 real e cleanup integral, preservando o principal. Evidência sanitizada local ignorada: `.cache/operational-66-resume-211b80aaf7ef42758b4f6ecf0f53cdd1/report.json`. Ela não cobre a automação nova.
 
 Os testes 6.7 compõem CRUD, cliente de embeddings, chunker e persistência existentes com tokenizer/ONNX e SQL simulados. A fixture transacional da 6.4 foi extraída para `server/test/support/knowledge-embeddings.ts` e reutilizada, sem reconstruir validadores operacionais. Resultados finais e comandos em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
-Próxima homologação, com autorização própria: API autenticada → cadastro/atualização → fila → E5 real → pgvector descartável → geração publicada/recuperação; incluir revisão concorrente, soft delete, reinício/fila perdida, falhas e recursos. Reutilizar preflight, diagnósticos, pesos e cleanup existentes; exigir 5 GiB antes de provisionar e preservar a guarda de 3 GiB. Não executar essa rodada automaticamente nem usar o principal.
+Em 30/11/2026, no HEAD `15428c3`, a homologação sintética da 6.7 aprovou **16/16 cenários e a verificação adicional de invalidação**, totalizando 22 verificações. O fluxo HTTP autenticado → cadastro/atualização → fila → chunker → E5 real → PostgreSQL 17.11/pgvector 0.8.7 descartável → publicação → recuperação semântica foi validado. Houve uma rodada operacional, sem retry automático, reutilizando procedimentos e diagnósticos das etapas anteriores. Evidência sanitizada local ignorada pelo Git: `.cache/operational-67-fef4730ae9154949b8517dfcf5de3e52/report.json`.
+
+Confirmados um worker, até 32 IDs pendentes e uma sessão E5 simultânea. O overflow produziu `QUEUE_FULL` e preservou o cadastro HTTP 201. Passaram preservação de trechos/hashes/ordem/offsets, publicação integral, nova publicação após atualização, PATCH idêntico sem inferência/geração desnecessária, rejeição de revisão obsoleta e exclusão de soft delete da recuperação. A resposta de cadastro foi recebida enquanto a conclusão da chamada ONNX estava retida por controle diagnóstico.
+
+Falhas de inferência e de transporte na invalidação foram injetadas nos adaptadores; a falha de persistência foi uma rejeição PostgreSQL real (`P0001`) na segunda inserção de trecho, com rollback integral. Nenhuma publicação parcial ficou visível e os cadastros foram preservados. A invalidação falha manteve `EMBEDDING_FAILED` e `invalidationFailed=true`, deixando uma geração `preparing` invisível. Timeout de 60 segundos, cancelamento e drenagem/liberação passaram; cinco sessões sequenciais foram liberadas, com máximo simultâneo de uma. Não houve falha operacional inesperada.
+
+O reinício foi simulado por encerramento e recriação de Nest/worker/modelo **no mesmo processo**, mantendo o banco real descartável. Confirmou perda de pendências e preservação dos conhecimentos gravados, sem backfill automático. Não comprova recuperação após reinício real do processo/sistema ou interrupção abrupta; essa validação continua pendente.
+
+A validação durou 66,21 s, incluindo o timeout com conclusão nativa controladamente retida; não é benchmark de latência ONNX. RAM livre imediatamente antes do provisionamento: 5,44 GiB; mínimo observado: 4,74 GiB; pico observado de RSS do validador: 624,99 MiB. As leituras são amostrais, não representam pico absoluto garantido nem consumo total do Docker e não atestam capacidade em uso contínuo. O corpus pequeno e sintético não estabelece qualidade semântica geral ou capacidade sob carga.
+
+Cleanup comprovou identidade/exclusividade e removeu somente os recursos e credenciais descartáveis, com portas livres e processos encerrados. `jarvis-core-postgres-1`, `jarvis-core_default` e `jarvis-core_postgres_data` permaneceram inalterados; o container principal continuou parado. Não houve aplicação de migrações ou operação no PostgreSQL principal. **Ativação em ambiente de uso contínuo permanece pendente de decisão e validação**, com destino e instalação das migrações autorizados separadamente.
+
+## Próxima entrega planejada
+
+**Etapa 6.8 — reconciliação de conhecimentos sem indexação válida após reinicialização: proposta, ainda não implementada.** Preferir a persistência PostgreSQL existente como fonte de verdade: localizar fontes ativas sem geração publicada compatível com revisão/hash/perfil/política atuais, incluindo perdas de notificação, overflow e gerações `preparing` abandonadas. Reutilizar o fluxo de indexação/publicação e seus limites; não ressuscitar gerações invalidadas nem expor lotes incompletos.
+
+Planejar uma execução explicitamente acionada, paginada e idempotente, com retomada e revalidação de mudanças/soft delete antes da publicação. Avaliar se progresso e tentativas precisam ser registrados no próprio PostgreSQL; schema, migrações, grants e política de novas tentativas dependerão da implementação autorizada. Não há decisão de introduzir fila externa ou retry automático. A fila atual continua volátil e sem reconciliação automática no bootstrap.
+
+Critério de validação proposto: reinício real de processo em ambiente descartável, descoberta de fontes pendentes, retomada sem duplicação de gerações válidas, concorrência com atualização/exclusão, falhas e guarda de recursos. Essa entrega exige autorização própria e não autoriza ativação em uso contínuo ou mudanças no principal.
