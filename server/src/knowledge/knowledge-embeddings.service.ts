@@ -18,6 +18,8 @@ const optionsSchema = z
   .strictObject({
     maxChunkSize: z.int().min(1).default(1_000),
     overlap: z.int().min(0).default(150),
+    maxContentBytes: z.int().min(1).max(65_536).optional(),
+    maxChunks: z.int().min(1).max(384).optional(),
   })
   .refine((value) => value.overlap < value.maxChunkSize);
 const chunkSchema = z.strictObject({
@@ -70,6 +72,8 @@ export type KnowledgeEmbeddingErrorCode =
   | 'INCOMPLETE_GENERATION'
   | 'INCOMPATIBLE_MODEL'
   | 'INVALID_VECTOR'
+  | 'CONTENT_LIMIT_EXCEEDED'
+  | 'ABORTED'
   | 'PERSISTENCE_FAILED';
 
 /** Fixed diagnostics; never retain SQL errors, content, credentials or vectors. */
@@ -145,17 +149,32 @@ function requireGenerationProfile(generation: Generation): void {
 export class KnowledgeEmbeddingsService {
   constructor(private readonly dataSource: DataSource) {}
 
-  async prepare(knowledgeSourceId: unknown, options: unknown = {}) {
+  async prepare(
+    knowledgeSourceId: unknown,
+    options: unknown = {},
+    signal?: AbortSignal,
+  ) {
     const id = uuid.safeParse(knowledgeSourceId);
     const parsedOptions = optionsSchema.safeParse(options);
     if (!id.success || !parsedOptions.success)
       throw new KnowledgeEmbeddingError('INVALID_INPUT');
     return this.safe(() =>
       this.dataSource.transaction(async (manager) => {
+        this.checkAbort(signal);
         const source = await this.lockSource(manager, id.data);
+        this.checkAbort(signal);
         if (source.deleted)
           throw new KnowledgeEmbeddingError('SOURCE_UNAVAILABLE');
-        const chunks = this.chunks(source, parsedOptions.data);
+        const { maxChunkSize, overlap, maxContentBytes, maxChunks } =
+          parsedOptions.data;
+        if (
+          maxContentBytes &&
+          Buffer.byteLength(source.content, 'utf8') > maxContentBytes
+        )
+          throw new KnowledgeEmbeddingError('CONTENT_LIMIT_EXCEEDED');
+        const chunks = this.chunks(source, { maxChunkSize, overlap });
+        if (maxChunks && chunks.length > maxChunks)
+          throw new KnowledgeEmbeddingError('CONTENT_LIMIT_EXCEEDED');
         const generationId = randomUUID();
         await manager.query(
           `/* embeddings:prepare */ INSERT INTO app.knowledge_embedding_generations
@@ -181,22 +200,34 @@ export class KnowledgeEmbeddingsService {
             chunks.length,
           ],
         );
-        return { generationId, model: LOCAL_E5_MODEL, chunks };
+        this.checkAbort(signal);
+        return {
+          generationId,
+          model: LOCAL_E5_MODEL,
+          chunks,
+          sourceHash: knowledgeContentHash(source.content),
+        };
       }),
     );
   }
 
   /** All chunks are validated before the first INSERT. A failure rolls back the batch. */
-  async publish(generationId: unknown, batch: unknown): Promise<void> {
+  async publish(
+    generationId: unknown,
+    batch: unknown,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const id = uuid.safeParse(generationId);
     if (!id.success || !Array.isArray(batch))
       throw new KnowledgeEmbeddingError('INVALID_INPUT');
     await this.safe(() =>
       this.dataSource.transaction(async (manager) => {
+        this.checkAbort(signal);
         const { generation, source } = await this.lockGeneration(
           manager,
           id.data,
         );
+        this.checkAbort(signal);
         if (
           generation.state !== 'preparing' ||
           source.deleted ||
@@ -236,6 +267,7 @@ export class KnowledgeEmbeddingsService {
           };
         });
         for (const { chunk, tokenCount, vector } of rows) {
+          this.checkAbort(signal);
           await manager.query(
             `/* embeddings:chunk */ INSERT INTO app.knowledge_embedding_chunks
           (generation_id, position, start_offset, end_offset, content, content_hash, token_count, embedding)
@@ -253,6 +285,7 @@ export class KnowledgeEmbeddingsService {
           );
         }
         // Serialize publishers on the source lock. The winner invalidates older candidates.
+        this.checkAbort(signal);
         await manager.query(
           `/* embeddings:supersede */ UPDATE app.knowledge_embedding_generations
         SET state = 'invalidated' WHERE knowledge_source_id = $1 AND id <> $2 AND state IN ('preparing','published')`,
@@ -263,6 +296,7 @@ export class KnowledgeEmbeddingsService {
         SET state = 'published' WHERE id = $1 AND state = 'preparing'`,
           [id.data],
         );
+        this.checkAbort(signal);
       }),
     );
   }
@@ -349,6 +383,10 @@ export class KnowledgeEmbeddingsService {
     } catch {
       throw new KnowledgeEmbeddingError('INVALID_INPUT');
     }
+  }
+
+  private checkAbort(signal?: AbortSignal): void {
+    if (signal?.aborted) throw new KnowledgeEmbeddingError('ABORTED');
   }
 
   private async lockSource(manager: EntityManager, id: string) {

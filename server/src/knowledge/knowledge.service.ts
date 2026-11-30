@@ -1,8 +1,15 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { isDeepStrictEqual } from 'node:util';
 import { IsNull, Repository } from 'typeorm';
 
 import { KnowledgeSource } from './entities/knowledge-source.entity.js';
+import { KnowledgeIndexingService } from './knowledge-indexing.service.js';
 
 import type {
   CreateKnowledgeSourceInput,
@@ -27,6 +34,12 @@ export class KnowledgeService {
   constructor(
     @InjectRepository(KnowledgeSource)
     private readonly repository: Repository<KnowledgeSource>,
+    @Optional()
+    @Inject(KnowledgeIndexingService)
+    private readonly indexing?: Pick<
+      KnowledgeIndexingService,
+      'enqueue' | 'cancel'
+    >,
   ) {}
 
   async create(input: CreateKnowledgeSourceInput): Promise<KnowledgeSource> {
@@ -35,7 +48,9 @@ export class KnowledgeService {
       sourceUrl: input.sourceUrl ?? null,
     });
 
-    return this.repository.save(knowledgeSource);
+    const saved = await this.repository.save(knowledgeSource);
+    this.indexing?.enqueue(saved);
+    return saved;
   }
 
   async findAll(query: ListKnowledgeSourcesQuery): Promise<{
@@ -126,7 +141,7 @@ export class KnowledgeService {
     id: KnowledgeSourceId,
     input: UpdateKnowledgeSourceInput,
   ): Promise<KnowledgeSource> {
-    return this.repository.manager.transaction(async (manager) => {
+    const saved = await this.repository.manager.transaction(async (manager) => {
       const transactionalRepository = manager.getRepository(KnowledgeSource);
 
       const source = await transactionalRepository.findOne({
@@ -143,10 +158,19 @@ export class KnowledgeService {
         throw new NotFoundException(`Knowledge source "${id}" not found.`);
       }
 
+      // Do not advance revisions or invalidate generations for an identical PATCH.
+      if (
+        Object.entries(input).every(([key, value]) =>
+          isDeepStrictEqual(source[key as keyof KnowledgeSource], value),
+        )
+      )
+        return source;
       Object.assign(source, input);
 
       return transactionalRepository.save(source);
     });
+    this.indexing?.enqueue(saved);
+    return saved;
   }
   async remove(id: KnowledgeSourceId): Promise<void> {
     const result = await this.repository.softDelete({
@@ -157,5 +181,6 @@ export class KnowledgeService {
     if (!result.affected) {
       throw new NotFoundException(`Knowledge source "${id}" not found.`);
     }
+    this.indexing?.cancel(id);
   }
 }

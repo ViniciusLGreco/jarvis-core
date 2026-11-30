@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
-import type { EmbeddingClient } from './embedding-client.js';
+import type { EmbeddingClient, EmbeddingResult } from './embedding-client.js';
 import { EmbeddingError } from './embedding-contract.js';
 import { KNOWLEDGE_SOURCE_TYPES } from './entities/knowledge-source.entity.js';
 import {
@@ -40,7 +40,8 @@ const directorySchema = z
   .refine((directory) => !directory.includes('\0') && isAbsolute(directory));
 
 export interface RetrievalQueryModel {
-  readonly client: Pick<EmbeddingClient, 'embedQuery'>;
+  readonly client: Pick<EmbeddingClient, 'embedQuery'> &
+    Partial<Pick<EmbeddingClient, 'embedDocument'>>;
   close(): Promise<void>;
 }
 export type RetrievalModelLoader = (
@@ -48,6 +49,21 @@ export type RetrievalModelLoader = (
   signal: AbortSignal,
 ) => Promise<RetrievalQueryModel>;
 export const RETRIEVAL_MODEL_LOADER = Symbol('retrieval-model-loader');
+const operationOptionsSchema = optionsSchema.pick({
+  timeoutMs: true,
+  signal: true,
+});
+export interface DocumentIndexingContext {
+  readonly signal: AbortSignal;
+  check(this: void): void;
+  embedDocument(this: void, text: string): Promise<EmbeddingResult>;
+}
+interface ModelOperationContext {
+  readonly signal: AbortSignal;
+  check(this: void): void;
+  remaining(this: void): number;
+  model(this: void): Promise<RetrievalQueryModel>;
+}
 const loadLocalModel: RetrievalModelLoader = async (directory, signal) => {
   const { createLocalE5 } = await import('./local-e5.js');
   return createLocalE5(directory, signal);
@@ -80,7 +96,7 @@ export class KnowledgeRetrievalError extends Error {
 export class KnowledgeRetrievalService implements OnModuleDestroy {
   private directory?: string;
   private model?: RetrievalQueryModel;
-  private active?: Promise<SemanticKnowledgeMatch[]>;
+  private active?: Promise<unknown>;
   private cancelActive?: () => void;
   private releasing?: Promise<void>;
   private closing?: Promise<void>;
@@ -114,7 +130,84 @@ export class KnowledgeRetrievalService implements OnModuleDestroy {
     if (!input.success) throw new KnowledgeRetrievalError('INVALID_QUESTION');
     const parsed = optionsSchema.safeParse(options);
     if (!parsed.success) throw new KnowledgeRetrievalError('INVALID_OPTIONS');
-    const { signal, timeoutMs, limit, sourceType } = parsed.data;
+    const { limit, sourceType } = parsed.data;
+    return this.runOperation(async ({ model, signal, check, remaining }) => {
+      const resource = await model();
+      let embedding;
+      try {
+        embedding = await resource.client.embedQuery(input.data, {
+          signal,
+          timeoutMs: remaining(),
+        });
+      } catch (error) {
+        check();
+        throw error instanceof EmbeddingError
+          ? error
+          : new KnowledgeRetrievalError('EMBEDDING_FAILED');
+      }
+      check();
+      let matches: SemanticKnowledgeMatch[];
+      try {
+        matches = await this.semantic.search(embedding, { limit, sourceType });
+      } catch (error) {
+        check();
+        if (
+          error instanceof SemanticSearchError &&
+          error.code !== 'DATABASE_FAILED'
+        )
+          throw new KnowledgeRetrievalError('EMBEDDING_FAILED');
+        throw new KnowledgeRetrievalError('DATABASE_FAILED');
+      }
+      check();
+      return matches;
+    }, parsed.data);
+  }
+
+  /** Share the same session/admission with retrieval; load only on first embedding. */
+  withDocuments<T>(
+    operation: (context: DocumentIndexingContext) => Promise<T>,
+    options: unknown = {},
+  ): Promise<T> {
+    const parsed = operationOptionsSchema.safeParse(options);
+    if (!parsed.success)
+      return Promise.reject(new KnowledgeRetrievalError('INVALID_OPTIONS'));
+    return this.runOperation(
+      async (context) =>
+        operation({
+          signal: context.signal,
+          check: context.check,
+          embedDocument: async (text) => {
+            const resource = await context.model();
+            if (!resource.client.embedDocument)
+              throw new KnowledgeRetrievalError('MODEL_FAILED');
+            try {
+              const result = await resource.client.embedDocument(text, {
+                signal: context.signal,
+                timeoutMs: context.remaining(),
+              });
+              context.check();
+              return result;
+            } catch (error) {
+              context.check();
+              throw error instanceof EmbeddingError
+                ? error
+                : new KnowledgeRetrievalError('EMBEDDING_FAILED');
+            }
+          },
+        }),
+      parsed.data,
+    );
+  }
+
+  /** Wait for work that may still drain after a caller's timeout/cancellation. */
+  async whenIdle(): Promise<void> {
+    await this.active?.catch(() => {});
+  }
+
+  private async runOperation<T>(
+    work: (context: ModelOperationContext) => Promise<T>,
+    { signal, timeoutMs }: z.infer<typeof operationOptionsSchema>,
+  ): Promise<T> {
     if (signal?.aborted) throw new KnowledgeRetrievalError('ABORTED');
     if (this.closed) throw new KnowledgeRetrievalError('CLOSED');
     if (!this.directory) throw new KnowledgeRetrievalError('NOT_CONFIGURED');
@@ -143,55 +236,43 @@ export class KnowledgeRetrievalService implements OnModuleDestroy {
     const timer = setTimeout(() => stop('TIMEOUT'), timeoutMs);
     this.cancelActive = () => stop('CLOSED');
 
-    const run = async (): Promise<SemanticKnowledgeMatch[]> => {
+    const run = async (): Promise<T> => {
       try {
         check();
-        if (!this.model) {
-          try {
-            this.model = await this.loadModel(directory, controller.signal);
-          } catch {
+        const result = await work({
+          signal: controller.signal,
+          check,
+          remaining: () => Math.max(1, Math.ceil(expires - performance.now())),
+          model: async () => {
             check();
-            throw new KnowledgeRetrievalError('MODEL_FAILED');
-          }
-        }
-        check();
-        let embedding;
-        try {
-          embedding = await this.model.client.embedQuery(input.data, {
-            signal: controller.signal,
-            timeoutMs: Math.max(1, Math.ceil(expires - performance.now())),
-          });
-        } catch (error) {
-          check();
-          if (error instanceof EmbeddingError) {
-            if (error.code === 'TIMEOUT' || error.code === 'ABORTED') {
-              stop(error.code);
-              check();
+            if (!this.model) {
+              try {
+                this.model = await this.loadModel(directory, controller.signal);
+              } catch {
+                check();
+                throw new KnowledgeRetrievalError('MODEL_FAILED');
+              }
             }
-            if (error.code === 'TOKEN_LIMIT_EXCEEDED')
-              throw new KnowledgeRetrievalError('TOKEN_LIMIT_EXCEEDED');
+            check();
+            return this.model;
+          },
+        });
+        check();
+        return result;
+      } catch (error) {
+        check();
+        if (error instanceof EmbeddingError) {
+          if (error.code === 'TIMEOUT' || error.code === 'ABORTED') {
+            stop(error.code);
+            check();
           }
-          throw new KnowledgeRetrievalError('EMBEDDING_FAILED');
+          throw new KnowledgeRetrievalError(
+            error.code === 'TOKEN_LIMIT_EXCEEDED'
+              ? 'TOKEN_LIMIT_EXCEEDED'
+              : 'EMBEDDING_FAILED',
+          );
         }
-        check();
-        let matches: SemanticKnowledgeMatch[];
-        try {
-          // Forward the complete embedQuery object, without copying its profile.
-          matches = await this.semantic.search(embedding, {
-            limit,
-            sourceType,
-          });
-        } catch (error) {
-          check();
-          if (
-            error instanceof SemanticSearchError &&
-            error.code !== 'DATABASE_FAILED'
-          )
-            throw new KnowledgeRetrievalError('EMBEDDING_FAILED');
-          throw new KnowledgeRetrievalError('DATABASE_FAILED');
-        }
-        check();
-        return matches;
+        throw error;
       } finally {
         // embedQuery may settle before native inference. close() drains it.
         if (controller.signal.aborted) await this.releaseModel();

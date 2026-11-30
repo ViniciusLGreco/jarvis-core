@@ -188,7 +188,7 @@ O prazo limita a espera do chamador, com verificações de tempo monotônico ent
 
 No hardware informado pelo responsável (i5-12400F, 16 GB de RAM, GTX 1650 de 4 GB e cerca de 51 GB livres), preserva a configuração existente em CPU: dois threads internos, um entre operações, lote unitário e recusa se houver menos de 3 GiB de RAM física livre. Não usa GPU, não amplia pesos/dependências e não altera o cache existente. Esses dados de hardware não representam uma nova medição de recursos ou desempenho.
 
-Os testes da 6.6 usam o cliente e a busca reais com tokenizer/provedor/SQL simulados; bloqueiam importação nativa durante o bootstrap e verificam limites, perfil, erros, deadlines, cancelamento, cache, concorrência e drenagem. Inferência real + PostgreSQL juntos e relevância em português permanecem pendentes de homologação própria autorizada.
+Os testes iniciais da 6.6 usam o cliente e a busca reais com tokenizer/provedor/SQL simulados; bloqueiam importação nativa durante o bootstrap e verificam limites, perfil, erros, deadlines, cancelamento, cache, concorrência e drenagem. A homologação posterior conjunta passou 15/15 cenários com E5 real e PostgreSQL descartável; referências em [estado](PROJECT_STATUS.md). O pequeno corpus sintético não comprova qualidade semântica geral em português. A automação 6.7 tem validação operacional própria pendente, descrita em [KNOWLEDGE_INDEXING.md](KNOWLEDGE_INDEXING.md).
 
 ## Inspeção do estado anterior à 6.4
 
@@ -220,6 +220,8 @@ A busca híbrida futura pode combinar rankings textual e vetorial por Reciprocal
 
 ## Próxima entrega mínima recomendada
 
-Homologar a composição 6.6 com E5 local e PostgreSQL descartável na mesma execução, somente com autorização própria, preflight e cleanup existentes. Reutilizar os pesos verificados e textos sintéticos; não tocar o principal. Avaliar relevância em português sem presumir qualidade pelos testes de contrato. HNSW, busca híbrida, endpoints novos e RAG ficam para entregas próprias. Entradas acima de 512 tokens continuam recusadas até uma subdivisão rastreável ser autorizada.
+A composição 6.6 foi posteriormente homologada com E5 real e PostgreSQL descartável: 15/15 cenários, cleanup e principal preservado. A Etapa 6.7 implementa a indexação automática após cadastro/atualização, com fila volátil limitada e compartilhamento da sessão/admissão 6.6; seu contrato atual está em [KNOWLEDGE_INDEXING.md](KNOWLEDGE_INDEXING.md). As descrições anteriores de geração manual/ausência de integração representam as respectivas entregas históricas.
+
+Próxima validação: homologar a automação 6.7 em descartável com autorização própria, preflight e cleanup existentes. Reutilizar os pesos verificados e textos sintéticos; não tocar o principal. Avaliar relevância em português sem presumir qualidade pelos testes de contrato. HNSW, busca híbrida, endpoints novos e RAG ficam para entregas próprias. Entradas acima de 512 tokens continuam recusadas até uma subdivisão rastreável ser autorizada.
 
 Resultados e comandos das Etapas 6.1 a 6.6 estão em [PROJECT_STATUS.md](PROJECT_STATUS.md); arquitetura e decisões em [ARCHITECTURE.md](ARCHITECTURE.md) e [DECISIONS.md](DECISIONS.md).

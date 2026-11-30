@@ -19,7 +19,8 @@ Planejamento não representa funcionalidade disponível nem autorização para i
 | 6.3 | Adaptador E5 local em CPU | Implementado com ONNX/tokenizer fixos, pooling/L2 e demonstração real sintética em Windows/Node 26; sem banco ou endpoints. Evidências e recursos em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md) |
 | 6.4 | Persistência versionada no pgvector | Homologada em PostgreSQL 17.11/pgvector 0.8.7 descartável: migrações, publicação/invalidação, papéis, falhas e concorrência aprovados; cleanup concluído e principal preservado |
 | 6.5 | Recuperação semântica mínima | Homologada em PostgreSQL descartável no HEAD `7885fab`: 14 cenários iniciais e rodada complementar de privilégios/versões obsoletas; principal preservado; sem HNSW, híbrida ou RAG |
-| 6.6 | Pergunta textual e recuperação interna | Implementada composição pergunta → embedQuery → busca, com E5 sob demanda, cache, exclusividade, deadline/cancelamento e liberação; testes com adaptadores/SQL simulados; homologação conjunta pendente; sem bootstrap global ou novos endpoints |
+| 6.6 | Pergunta textual e recuperação interna | Homologada em descartável com E5 real: 15/15 cenários, cleanup e principal preservado; sem novos endpoints |
+| 6.7 | Indexação automática de conhecimentos | Implementada após cadastro/commit de atualização: fila volátil limitada, sessão E5 compartilhada, publicação completa e falhas independentes do HTTP; ativação explícita; homologação operacional própria pendente. [Contrato](KNOWLEDGE_INDEXING.md) |
 | 7 | Integração com LLM e RAG | Respostas com fontes, tratamento de ausência de evidências e avaliação de qualidade |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 
@@ -35,4 +36,4 @@ A Etapa 3.11 está em andamento. A revisão e os testes simulados da 3.11.4A est
 - Automatizar validações por CI após isolamento dos recursos de teste.
 - Definir observabilidade, redação e controle do envio de dados.
 
-E5 local e o schema `vector(384)` foram escolhidos nas 6.3/6.4; persistência e consulta 6.5 homologadas em descartáveis. A composição textual 6.6 exige homologação conjunta própria, sem repetir automaticamente as rodadas anteriores. Não foram confirmados fornecedor de LLM, serviço de observabilidade ou plataforma de implantação. A referência a NestJS Observe em documentação não implica adoção. Etapas posteriores exigem nova autorização.
+E5 local e o schema `vector(384)` foram escolhidos nas 6.3/6.4; persistência, consulta 6.5 e composição textual 6.6 homologadas em descartáveis. A automação 6.7 exige homologação própria, sem repetir automaticamente as rodadas anteriores. Não foram confirmados fornecedor de LLM, serviço de observabilidade ou plataforma de implantação. A referência a NestJS Observe em documentação não implica adoção. Etapas posteriores exigem nova autorização.

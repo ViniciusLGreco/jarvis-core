@@ -1,5 +1,7 @@
 ﻿import { environmentSchema } from './env.schema.js';
 
+import { resolve } from 'node:path';
+
 const validEnvironment = {
   API_AUTH_TOKEN_FILE: '../secrets/jarvis_api_token.txt',
   DATABASE_HOST: '127.0.0.1',
@@ -10,6 +12,30 @@ const validEnvironment = {
 };
 
 describe('environmentSchema', () => {
+  it('keeps indexing disabled by default and accepts an explicit absolute local directory', () => {
+    expect(
+      environmentSchema.parse(validEnvironment).KNOWLEDGE_E5_MODEL_DIRECTORY,
+    ).toBeUndefined();
+    const directory = resolve('synthetic-model');
+    expect(
+      environmentSchema.parse({
+        ...validEnvironment,
+        KNOWLEDGE_E5_MODEL_DIRECTORY: directory,
+      }).KNOWLEDGE_E5_MODEL_DIRECTORY,
+    ).toBe(directory);
+  });
+
+  it.each(['', 'relative/model', 'model\npath', '\0', 1])(
+    'rejects invalid indexing model configuration %#',
+    (directory) => {
+      expect(() =>
+        environmentSchema.parse({
+          ...validEnvironment,
+          KNOWLEDGE_E5_MODEL_DIRECTORY: directory,
+        }),
+      ).toThrow();
+    },
+  );
   it.each([undefined, '', ' ', 'token\nfile', 'token\0file'])(
     'rejects an absent or malformed API credential path: %j',
     (path) => {

@@ -99,7 +99,15 @@ O provider não importa o runtime nativo ou carrega modelos no bootstrap. Tokeni
 
 `KnowledgeRetrievalService` é um singleton interno do módulo existente. O consumidor configura uma vez o diretório absoluto dos pesos locais; a primeira consulta válida importa/carrega E5 e as seguintes reutilizam a sessão. A configuração e o bootstrap não fazem I/O de modelo. Escolhida operação exclusiva, com recusa `BUSY` e sem fila, para respeitar a sessão unitária e evitar cargas concorrentes. `close()`/destruição do módulo encerram a instância e aguardam trabalho pendente antes da liberação; liberação incerta torna a instância terminal.
 
-Perguntas têm teto explícito de 4.096 unidades UTF-16, adicional ao orçamento exato de 512 tokens. Limites/filtros existentes são encaminhados com o resultado completo de embedQuery. Um deadline de 1 a 60.000 ms, padrão dez segundos, cobre as etapas e propaga cancelamento ao carregador/cliente. Inferência nativa ou SQL já submetido podem continuar; respostas tardias são descartadas e a admissão continua bloqueada até drenagem/liberação. Não há novo cancelamento no protocolo PostgreSQL ou terminação forçada. Testes com adaptadores/SQL simulados verificam essas fronteiras; homologação real conjunta é uma etapa posterior autorizada. Sem novas dependências, pesos, serviços, HTTP, frontend ou RAG.
+Perguntas têm teto explícito de 4.096 unidades UTF-16, adicional ao orçamento exato de 512 tokens. Limites/filtros existentes são encaminhados com o resultado completo de embedQuery. Um deadline de 1 a 60.000 ms, padrão dez segundos, cobre as etapas e propaga cancelamento ao carregador/cliente. Inferência nativa ou SQL já submetido podem continuar; respostas tardias são descartadas e a admissão continua bloqueada até drenagem/liberação. Não há novo cancelamento no protocolo PostgreSQL ou terminação forçada. Testes com adaptadores/SQL simulados verificaram inicialmente essas fronteiras; a rodada operacional posterior passou 15/15 cenários com E5 real e PostgreSQL descartável, conforme [estado](PROJECT_STATUS.md). Sem novas dependências, pesos, serviços, HTTP, frontend ou RAG.
+
+## Indexação automática — Etapa 6.7
+
+Escolhida fila interna volátil limitada a 32 IDs, um worker, disparada após confirmação do cadastro/atualização. Mantém contratos HTTP, não aguarda ONNX e não mantém transações de CRUD durante inferência. A variável opcional `KNOWLEDGE_E5_MODEL_DIRECTORY` ativa o fluxo com pesos locais existentes; ausente, nenhum trabalho é iniciado. O banco precisa receber as migrações por procedimento independente antes da ativação, sem autodetecção/migração no bootstrap.
+
+Reutilizados chunker, `embedDocument` e preparação/publicação 6.4. Sessão/admissão E5 são compartilhadas com recuperação 6.6, evitando dois modelos simultâneos. Limites de 64 KiB, 384 trechos, janela de 256 grafemas/sobreposição 32 e deadline de 60 s reduzem custo. Tokens continuam exatos, sem truncamento ou subdivisão automática. Geração atual compatível é ignorada; PATCH idêntico não grava; um lote validado em memória permite republicar metadados sem inferência repetida. Não há persistência de fila, retries automáticos, varredura de backlog ou coordenação multiprocesso. Perda após reinício é aceita para esta entrega local e requer novo evento explícito. Falhas preservam o Knowledge e não expõem geração parcial; exclusão lógica cancela trabalho e mantém as proteções da visão/trigger. Detalhes e limitações de drenagem/COMMIT em [KNOWLEDGE_INDEXING.md](KNOWLEDGE_INDEXING.md).
+
+A homologação 6.6 anterior passou 15/15 cenários com E5 real e PostgreSQL descartável; isso não homologa a automação nova. A 6.7 é validada com adaptadores/SQL simulados e exige homologação operacional própria antes de ativação no destino autorizado. Sem dependências, migrações ou permissões novas.
 
 ## Propostas ainda não implementadas
 
@@ -107,7 +115,7 @@ Perguntas têm teto explícito de 4.096 unidades UTF-16, adicional ao orçamento
 - Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
-- Ampliação da ingestão além dos formatos atuais, homologação conjunta E5/PostgreSQL da 6.6, comando explícito de geração e RAG com avaliação e indicação de fontes.
+- Ampliação da ingestão além dos formatos atuais, homologação operacional da indexação automática 6.7 e RAG com avaliação e indicação de fontes.
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 

@@ -16,12 +16,13 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | `DatabaseModule` | Conexão TypeORM; leitura da senha por arquivo |
 | `HealthModule` | Resposta estática de saúde |
 | `KnowledgeModule` | Controller HTTP, serviço e repositório de fontes |
-| `knowledge/text-chunker.ts` | Função pura de divisão por grafemas, com vínculo/ordem/offsets; sem integração ao CRUD ou persistência |
-| `knowledge/embedding-contract.ts`, `embedding-token-budget.ts` e `embedding-client.ts` | Contrato de embeddings, orçamento por IDs do tokenizer exato e geração validada por adaptadores; sem runtime/modelo ou integração ao CRUD |
-| `knowledge/local-e5.ts` e `scripts/validate-local-embeddings.mjs` | Adaptador local CPU para E5 quantizado, artefatos/revisão verificados, tokenizer exato e demonstração sintética explícita; sem integração ao CRUD |
+| `knowledge/text-chunker.ts` | Função pura de divisão por grafemas, com vínculo/ordem/offsets; reutilizada pela persistência e pela indexação 6.7 |
+| `knowledge/embedding-contract.ts`, `embedding-token-budget.ts` e `embedding-client.ts` | Contrato, orçamento por IDs do tokenizer exato e geração validada por adaptadores; usados pela recuperação e indexação, sem carga nativa própria |
+| `knowledge/local-e5.ts` e `scripts/validate-local-embeddings.mjs` | Adaptador local CPU para E5 quantizado, artefatos/revisão verificados, tokenizer exato e demonstração sintética explícita; usado sob demanda pelo singleton compartilhado |
 | `knowledge/knowledge-embeddings.service.ts` e migração `1795867200000` | Operações internas de preparação/publicação/invalidação e leitura da visão publicada; duas tabelas versionadas com `vector(384)`, grants e triggers. Homologadas em PostgreSQL descartável na 6.4, sem aplicação no principal |
 | `knowledge/knowledge-semantic-search.service.ts` | Recuperação interna exata por cosseno sobre a visão publicada, resultado de embedQuery/perfil validado, limite/filtro e desempate determinístico; 6.5 homologada em PostgreSQL descartável |
 | `knowledge/knowledge-retrieval.service.ts` | Orquestra pergunta → E5 local → busca, com configuração explícita de diretório, carga sob demanda, cache por singleton, operação exclusiva, deadline/cancelamento e liberação controlada; sem carga no bootstrap |
+| `knowledge/knowledge-indexing.service.ts` | Indexação 6.7 após gravação/commit, fila volátil de IDs limitada, prepare → embedDocument → publish, compartilhando sessão/admissão com recuperação; ativação explícita e falhas independentes do HTTP |
 | `database/migration-options.ts` | Fábrica de opções explícitas, sem carregar ambiente, ler credenciais ou conectar |
 | `database/data-source.ts` | Adaptador CLI independente; carrega ambiente e senha, delegando opções à fábrica |
 | `compose.provision.yaml` | Serviço PostgreSQL exclusivo para instalações novas, com parâmetros obrigatórios |
@@ -87,6 +88,6 @@ O procedimento central, incluindo as diferenças para uma instalação existente
 
 ## Arquitetura futura
 
-A Etapa 6.1 implementa fragmentação pura e a 6.2 adiciona contrato/orçamento por tokenizer exato. A 6.3 implementa E5 ONNX local de 384 dimensões, validado com textos sintéticos. Persistência 6.4 e recuperação por cosseno 6.5 foram homologadas em PostgreSQL descartável, preservando o principal. A 6.6 compõe pergunta → embedQuery → resultados em um singleton interno; carrega/reutiliza o modelo somente após configuração explícita e pergunta válida, limita concorrência e controla drenagem/liberação. Cancelamento não termina inferência nativa ou SQL já em curso. Não há inferência no bootstrap, automação no CRUD ou fila. Contratos HTTP/entidade Knowledge foram preservados. Detalhes em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md). Próximo passo: homologar E5 e PostgreSQL juntos em descartável autorizado. Busca textual em português, RAG, memórias/agentes e fornecedor de LLM continuam etapas próprias.
+A Etapa 6.1 implementa fragmentação pura e a 6.2 adiciona contrato/orçamento por tokenizer exato. A 6.3 implementa E5 ONNX local de 384 dimensões. Persistência 6.4, consulta 6.5 e composição textual 6.6 foram homologadas em PostgreSQL descartável, preservando o principal; a 6.6 passou 15/15 cenários com E5 real. A 6.7 agenda indexação após cadastro/atualização, com ativação explícita, fila volátil limitada e a mesma sessão/admissão exclusiva da recuperação. Não há inferência no bootstrap ou durante transações do CRUD. Cancelamento não termina ONNX/SQL já em curso; há drenagem antes de liberar. Contratos HTTP/entidade foram preservados. Detalhes em [SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md) e [KNOWLEDGE_INDEXING.md](KNOWLEDGE_INDEXING.md). Próximo passo: homologar a automação 6.7 em descartável autorizado. Busca em português, RAG, memórias/agentes e fornecedor de LLM continuam etapas próprias.
 
 As lacunas de segurança e operação estão em [SECURITY.md](SECURITY.md); evidências e pendências em [PROJECT_STATUS.md](PROJECT_STATUS.md).

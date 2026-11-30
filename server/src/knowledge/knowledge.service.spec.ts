@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { KnowledgeSource } from './entities/knowledge-source.entity.js';
 import { KnowledgeService } from './knowledge.service.js';
+import { KnowledgeIndexingService } from './knowledge-indexing.service.js';
 
 import type {
   CreateKnowledgeSourceInput,
@@ -35,6 +36,10 @@ function makeKnowledgeSource(
 
 describe('KnowledgeService', () => {
   let service: KnowledgeService;
+  let indexing: {
+    enqueue: ReturnType<typeof vi.fn>;
+    cancel: ReturnType<typeof vi.fn>;
+  };
 
   let repository: {
     create: ReturnType<typeof vi.fn>;
@@ -53,6 +58,7 @@ describe('KnowledgeService', () => {
   };
 
   beforeEach(async () => {
+    indexing = { enqueue: vi.fn(), cancel: vi.fn() };
     transactionalRepository = {
       findOne: vi.fn(),
       save: vi.fn(),
@@ -80,6 +86,7 @@ describe('KnowledgeService', () => {
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
         KnowledgeService,
+        { provide: KnowledgeIndexingService, useValue: indexing },
         {
           provide: getRepositoryToken(KnowledgeSource),
           useValue: repository,
@@ -114,6 +121,7 @@ describe('KnowledgeService', () => {
 
       expect(repository.save).toHaveBeenCalledWith(source);
       expect(result).toBe(source);
+      expect(indexing.enqueue).toHaveBeenCalledWith(source);
     });
 
     it('should preserve a provided source URL', async () => {
@@ -142,6 +150,7 @@ describe('KnowledgeService', () => {
       await expect(service.create(input)).rejects.toThrow(
         'Database unavailable',
       );
+      expect(indexing.enqueue).not.toHaveBeenCalled();
     });
   });
 
@@ -246,6 +255,53 @@ describe('KnowledgeService', () => {
   describe('update', () => {
     const id: KnowledgeSourceId = '0e791ac1-adc5-4bf4-853e-15d235d21d46';
 
+    it('enqueues only after a successful transaction commit', async () => {
+      const source = makeKnowledgeSource();
+      transactionalRepository.findOne.mockResolvedValue(source);
+      transactionalRepository.save.mockResolvedValue(source);
+      repository.manager.transaction.mockImplementationOnce(
+        async (callback) => {
+          const result = await callback({
+            getRepository: () => transactionalRepository,
+          });
+          expect(indexing.enqueue).not.toHaveBeenCalled();
+          return result;
+        },
+      );
+      await service.update(id, { content: 'Conteúdo novo.' });
+      expect(indexing.enqueue).toHaveBeenCalledWith(source);
+    });
+
+    it('does not enqueue if commit fails after save', async () => {
+      const source = makeKnowledgeSource();
+      transactionalRepository.findOne.mockResolvedValue(source);
+      transactionalRepository.save.mockResolvedValue(source);
+      repository.manager.transaction.mockImplementationOnce(
+        async (callback) => {
+          await callback({ getRepository: () => transactionalRepository });
+          throw new Error('Synthetic commit failure');
+        },
+      );
+      await expect(service.update(id, { content: 'Novo.' })).rejects.toThrow(
+        'Synthetic commit failure',
+      );
+      expect(indexing.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('does not save/invalidate an identical PATCH, while allowing an indexing retry event', async () => {
+      const source = makeKnowledgeSource();
+      transactionalRepository.findOne.mockResolvedValue(source);
+      expect(
+        await service.update(id, {
+          content: source.content,
+          metadata: { ...source.metadata },
+          tags: [...source.tags],
+        }),
+      ).toBe(source);
+      expect(transactionalRepository.save).not.toHaveBeenCalled();
+      expect(indexing.enqueue).toHaveBeenCalledWith(source);
+    });
+
     it('should update a source inside a transaction', async () => {
       const source = makeKnowledgeSource();
 
@@ -310,6 +366,7 @@ describe('KnowledgeService', () => {
       });
 
       await expect(service.remove(id)).resolves.toBeUndefined();
+      expect(indexing.cancel).toHaveBeenCalledWith(id);
 
       expect(repository.softDelete).toHaveBeenCalledWith({
         id,
@@ -325,6 +382,7 @@ describe('KnowledgeService', () => {
       await expect(service.remove(id)).rejects.toBeInstanceOf(
         NotFoundException,
       );
+      expect(indexing.cancel).not.toHaveBeenCalled();
     });
   });
 });

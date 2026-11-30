@@ -1,11 +1,19 @@
 ﻿import { z } from 'zod';
 
+import { isAbsolute } from 'node:path';
+
 export const environmentSchema = z.looseObject({
   NODE_ENV: z
     .enum(['development', 'test', 'production'])
     .default('development'),
 
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  KNOWLEDGE_E5_MODEL_DIRECTORY: z
+    .string()
+    .min(1)
+    .max(4_096)
+    .refine((value) => isAbsolute(value) && !/[\0\r\n]/.test(value))
+    .optional(),
 
   API_AUTH_TOKEN_FILE: z
     .string()
