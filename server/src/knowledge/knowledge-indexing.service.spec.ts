@@ -86,10 +86,18 @@ describe('Automatic knowledge indexing — real contracts, simulated ONNX and SQ
   it('publishes a complete Unicode generation using stored content and one tokenization per chunk', async () => {
     const f = fixture();
     expect(f.index.enqueue(source)).toEqual({ state: 'queued' });
+    expect(f.index.hasWork(sourceId)).toBe(true);
+    expect(f.index.availability()).toEqual({
+      configured: true,
+      closed: false,
+      capacity: 31,
+    });
     expect(f.loader).not.toHaveBeenCalled();
     expect(f.db.calls).toEqual([]);
     await f.index.whenIdle();
     expect(f.index.status(sourceId)).toEqual({ state: 'published' });
+    expect(f.index.hasWork(sourceId)).toBe(false);
+    expect(f.index.availability().capacity).toBe(32);
     const published = await f.db.service.findPublished(sourceId);
     expect(published.length).toBeGreaterThan(1);
     expect(f.embed).toHaveBeenCalledTimes(published.length);
@@ -424,6 +432,11 @@ describe('Automatic knowledge indexing — real contracts, simulated ONNX and SQ
     expect(f.index.close()).toBe(closing);
     await closing;
     expect(f.index.enqueue(source).code).toBe('CLOSED');
+    expect(f.index.availability()).toEqual({
+      configured: true,
+      closed: true,
+      capacity: 0,
+    });
   });
 
   it('waits for active native work before shutdown releases the shared session', async () => {

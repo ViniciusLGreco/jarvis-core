@@ -10,6 +10,14 @@ import { LOCAL_E5_MODEL } from './local-e5-profile.js';
 import { chunkKnowledgeText, TEXT_CHUNKING_VERSION } from './text-chunker.js';
 
 const uuid = z.uuid();
+const pendingOptionsSchema = z
+  .strictObject({
+    after: uuid.optional(),
+    limit: z.int().min(1).max(32).default(8),
+    maxChunkSize: z.int().min(1),
+    overlap: z.int().min(0),
+  })
+  .refine((value) => value.overlap < value.maxChunkSize);
 const hashSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const revision = z
   .string()
@@ -148,6 +156,55 @@ function requireGenerationProfile(generation: Generation): void {
 @Injectable()
 export class KnowledgeEmbeddingsService {
   constructor(private readonly dataSource: DataSource) {}
+
+  /** Metadata-only keyset discovery. Existing publication guards guarantee completeness. */
+  async findPending(options: unknown): Promise<{ id: string }[]> {
+    const parsed = pendingOptionsSchema.safeParse(options);
+    if (!parsed.success) throw new KnowledgeEmbeddingError('INVALID_INPUT');
+    const { limit, maxChunkSize, overlap } = parsed.data;
+    const after = parsed.data.after?.toLowerCase();
+    return this.safe(async () => {
+      const raw: unknown = await this.dataSource.query(
+        `/* embeddings:pending */ SELECT s.id FROM app.knowledge_sources s
+        WHERE s.deleted_at IS NULL AND ($1::uuid IS NULL OR s.id > $1::uuid)
+          AND NOT EXISTS (
+            SELECT 1 FROM app.knowledge_embedding_generations g
+            WHERE g.knowledge_source_id = s.id AND g.state = 'published'
+              AND g.source_updated_at = s.updated_at
+              AND g.source_hash = pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(s.content, 'UTF8')), 'hex')
+              AND g.model_id = $2 AND g.model_revision = $3 AND g.tokenizer_revision = $4
+              AND g.preprocessing_version = $5 AND g.dimensions = $6 AND g.max_input_tokens = $7
+              AND g.chunking_version = $8 AND g.chunking_runtime = $9
+              AND g.max_chunk_size = $10 AND g.overlap = $11)
+        ORDER BY s.id ASC LIMIT $12`,
+        [
+          after ?? null,
+          LOCAL_E5_MODEL.modelId,
+          LOCAL_E5_MODEL.revision,
+          LOCAL_E5_MODEL.tokenizerRevision,
+          LOCAL_E5_MODEL.preprocessingVersion,
+          LOCAL_E5_MODEL.dimensions,
+          LOCAL_E5_MODEL.maxInputTokens,
+          TEXT_CHUNKING_VERSION,
+          chunkingRuntime,
+          maxChunkSize,
+          overlap,
+          limit,
+        ],
+      );
+      const rows = z
+        .array(z.strictObject({ id: uuid.transform((id) => id.toLowerCase()) }))
+        .max(limit)
+        .parse(raw);
+      let previous = after;
+      for (const row of rows) {
+        if (previous && row.id <= previous)
+          throw new KnowledgeEmbeddingError('PERSISTENCE_FAILED');
+        previous = row.id;
+      }
+      return rows;
+    });
+  }
 
   async prepare(
     knowledgeSourceId: unknown,

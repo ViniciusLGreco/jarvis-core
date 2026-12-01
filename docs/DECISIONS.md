@@ -107,7 +107,15 @@ Escolhida fila interna volátil limitada a 32 IDs, um worker, disparada após co
 
 Reutilizados chunker, `embedDocument` e preparação/publicação 6.4. Sessão/admissão E5 são compartilhadas com recuperação 6.6, evitando dois modelos simultâneos. Limites de 64 KiB, 384 trechos, janela de 256 grafemas/sobreposição 32 e deadline de 60 s reduzem custo. Tokens continuam exatos, sem truncamento ou subdivisão automática. Geração atual compatível é ignorada; PATCH idêntico não grava; um lote validado em memória permite republicar metadados sem inferência repetida. Não há persistência de fila, retries automáticos, varredura de backlog ou coordenação multiprocesso. Perda após reinício é aceita para esta entrega local e requer novo evento explícito. Falhas preservam o Knowledge e não expõem geração parcial; exclusão lógica cancela trabalho e mantém as proteções da visão/trigger. Detalhes e limitações de drenagem/COMMIT em [KNOWLEDGE_INDEXING.md](KNOWLEDGE_INDEXING.md).
 
-A homologação 6.6 anterior passou 15/15 cenários com E5 real e PostgreSQL descartável; isso não homologa a automação nova. A 6.7 é validada com adaptadores/SQL simulados e exige homologação operacional própria antes de ativação no destino autorizado. Sem dependências, migrações ou permissões novas.
+A homologação 6.6 anterior passou 15/15 cenários com E5 real e PostgreSQL descartável. A 6.7 foi posteriormente homologada em escopo sintético com 16/16 cenários e verificação adicional de invalidação, mantendo ativação em uso contínuo pendente. Evidências e limites em [PROJECT_STATUS.md](PROJECT_STATUS.md). Sem dependências, migrações ou permissões novas.
+
+## Reconciliação automática — Etapa 6.8
+
+As tabelas de fontes/gerações existentes permitem identificar ausência de publicação válida por estado, revisão exata, hash e perfil/política. Escolhida consulta somente de UUIDs com `NOT EXISTS`, páginas de oito IDs crescentes e parâmetros, sem OFFSET, SELECT direto dos trechos ou novos grants. Evitada migração: publicação válida é o progresso durável, e um cursor persistente não é necessário para correção.
+
+Cursor em RAM avança após observar o trabalho na fila; passagem concluída e reinício começam do início, ignorando gerações já válidas. Falha de consulta conserva o cursor para continuidade. Novas fontes/alterações atrás do cursor aparecem em passagem posterior. A varredura é agendada após inicialização sem bloquear bootstrap, verifica a configuração E5 e repete cinco minutos após concluir/parar. Falhas de um conhecimento não são repetidas na mesma passagem e não impedem os seguintes. Não há checkpoint/tabela/fila externa nova.
+
+Reutilizados worker único, fila de 32 IDs e sessão E5 existente. Aguardam-se capacidade e conclusão sem perder um ID por `QUEUE_FULL`. Leituras têm espera de dez segundos, sem presumir cancelamento SQL; uma leitura pendente impede outra descoberta simultânea. Uma trava no processo cobre também instâncias/contextos Nest independentes e só é liberada depois de terminar eventual leitura pendente. Shutdown aborta esperas e o ID admitido pela reconciliação; a liberação nativa continua no proprietário existente. Não há coordenação entre processos ou expurgo de gerações derivadas. Testes offline com contratos/SQL/ONNX simulados não homologam reinício real ou desempenho. Ativação contínua e homologação operacional da 6.8 permanecem pendentes. Contrato em [KNOWLEDGE_INDEXING.md](KNOWLEDGE_INDEXING.md#reconciliação-automática--etapa-68).
 
 ## Propostas ainda não implementadas
 
@@ -115,7 +123,7 @@ A homologação 6.6 anterior passou 15/15 cenários com E5 real e PostgreSQL des
 - Evolução do acesso além do proprietário único, proteção de rede, limites, redação de logs, retenção e recuperação.
 - Contratos explícitos de resposta para reduzir acoplamento à entidade.
 - Busca textual em português após consulta a `pg_catalog.pg_ts_config`; o relato de falha em `to_regconfig` está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
-- Ampliação da ingestão além dos formatos atuais, homologação operacional da indexação automática 6.7 e RAG com avaliação e indicação de fontes.
+- Ampliação da ingestão além dos formatos atuais, homologação operacional da reconciliação 6.8 com reinício real e RAG com avaliação e indicação de fontes.
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 

@@ -1,4 +1,4 @@
-# Indexação automática — Etapa 6.7
+# Indexação e reconciliação automáticas — Etapas 6.7 e 6.8
 
 ## Fluxo implementado
 
@@ -36,13 +36,13 @@ O cache compara hash e texto/offsets de cada trecho e reaplica toda a validaçã
 
 ## Falhas e recuperação
 
-Falhas de carga, inferência, orçamento, banco, revisão, timeout ou cancelamento preservam o Knowledge e produzem estado interno com código fixo. O log contém somente o código, sem UUID, perguntas, conteúdo, vetores, caminhos, credenciais ou causa bruta. Após drenar trabalho pendente, uma geração preparada é invalidada. Se essa invalidação também falhar, `invalidationFailed` registra a limitação; uma geração `preparing` continua invisível. Não há retry automático, Redis, serviço externo ou exclusão física.
+Falhas de carga, inferência, orçamento, banco, revisão, timeout ou cancelamento preservam o Knowledge e produzem estado interno com código fixo. O log contém somente o código, sem UUID, perguntas, conteúdo, vetores, caminhos, credenciais ou causa bruta. Após drenar trabalho pendente, uma geração preparada é invalidada. Se essa invalidação também falhar, `invalidationFailed` registra a limitação; uma geração `preparing` continua invisível. O worker não repete automaticamente o trabalho falho; a reconciliação 6.8 pode redescobrir a fonte em uma varredura posterior. Não há Redis, serviço externo ou exclusão física.
 
 `remove` cancela a notificação/ativo somente após o soft delete confirmar. A trigger e a visão existentes protegem igualmente exclusões/alterações feitas por outra conexão, mesmo sem esse cancelamento local.
 
 O deadline limita a espera do orquestrador, mas não mata ONNX ou cancela SQL já submetido. O sinal é verificado entre operações de publicação e antes de encerrar a transação para provocar rollback quando a interrupção é observada. Uma transação já confirmada antes do cancelamento contém um lote completo; cancelamento não oferece atomicidade com o instante de COMMIT. A admissão permanece bloqueada enquanto trabalho pendente drena, e a invalidação é tentada depois. Um driver/nativo que nunca retorne pode manter esse slot e o shutdown aguardando; o cadastro continua independente. Não se força terminação nem se aloca sessão substituta enquanto a anterior existir. Falha de liberação torna o singleton terminal.
 
-A fila, estados e cache não são persistentes. Reinício perde notificações ainda não concluídas, e não há varredura de backlog no bootstrap, garantia de entrega ou coordenação entre múltiplos processos. A entrega adota um processo local e aceita indexação eventual sem garantia de recuperação automática. Após erro, fila cheia ou reinício, uma nova atualização (inclusive PATCH idêntico) ou `enqueue` interno solicita outra tentativa. Avaliar fila persistente/backfill exige etapa própria se essas limitações deixarem de ser aceitáveis.
+A fila, estados e cache não são persistentes. A 6.7 isoladamente perde notificações no reinício e depende de nova atualização (inclusive PATCH idêntico) ou `enqueue` interno para outra tentativa. A 6.8 acrescenta a redescoberta automática das fontes pendentes no PostgreSQL, descrita abaixo; não persiste a fila nem oferece coordenação entre processos.
 
 ## Evidências e homologação operacional
 
@@ -62,10 +62,34 @@ A validação durou 66,21 s, incluindo o timeout com conclusão nativa controlad
 
 Cleanup comprovou identidade/exclusividade e removeu somente os recursos e credenciais descartáveis, com portas livres e processos encerrados. `jarvis-core-postgres-1`, `jarvis-core_default` e `jarvis-core_postgres_data` permaneceram inalterados; o container principal continuou parado. Não houve aplicação de migrações ou operação no PostgreSQL principal. **Ativação em ambiente de uso contínuo permanece pendente de decisão e validação**, com destino e instalação das migrações autorizados separadamente.
 
-## Próxima entrega planejada
+## Reconciliação automática — Etapa 6.8
 
-**Etapa 6.8 — reconciliação de conhecimentos sem indexação válida após reinicialização: proposta, ainda não implementada.** Preferir a persistência PostgreSQL existente como fonte de verdade: localizar fontes ativas sem geração publicada compatível com revisão/hash/perfil/política atuais, incluindo perdas de notificação, overflow e gerações `preparing` abandonadas. Reutilizar o fluxo de indexação/publicação e seus limites; não ressuscitar gerações invalidadas nem expor lotes incompletos.
+Implementado `KnowledgeReconciliationService`, singleton interno registrado no `KnowledgeModule`. `onApplicationBootstrap` agenda uma varredura para o próximo turno do event loop e retorna sem esperar banco/modelo. A ausência de configuração E5 produz `not_configured`/`NOT_CONFIGURED`, sem consulta PostgreSQL ou carga ONNX. A mesma configuração explícita da 6.7 habilita a reconciliação; não foi ativada localmente nesta implementação.
 
-Planejar uma execução explicitamente acionada, paginada e idempotente, com retomada e revalidação de mudanças/soft delete antes da publicação. Avaliar se progresso e tentativas precisam ser registrados no próprio PostgreSQL; schema, migrações, grants e política de novas tentativas dependerão da implementação autorizada. Não há decisão de introduzir fila externa ou retry automático. A fila atual continua volátil e sem reconciliação automática no bootstrap.
+### Descoberta sem migração
 
-Critério de validação proposto: reinício real de processo em ambiente descartável, descoberta de fontes pendentes, retomada sem duplicação de gerações válidas, concorrência com atualização/exclusão, falhas e guarda de recursos. Essa entrega exige autorização própria e não autoriza ativação em uso contínuo ou mudanças no principal.
+`KnowledgeEmbeddingsService.findPending` retorna somente UUIDs de fontes ativas para as quais não existe geração `published` compatível. Compara `source_updated_at` com a revisão exata do banco, SHA-256 do conteúdo em UTF-8, modelo/revisão/tokenizer/preprocessing, dimensões/contexto e versão/runtime/política de chunking. Sem geração, geração somente `preparing`/invalidada, publicação obsoleta, overflow e notificações perdidas entram na descoberta. Soft delete e geração atual compatível ficam fora. Um perfil/runtime antigo recusado por `findPublished` não impede preparar uma substituição; erros SQL continuam sendo falhas.
+
+A consulta usa as tabelas existentes e seus grants de leitura, sem SELECT direto dos trechos, vetores, novas tabelas, migrações ou permissões. Os triggers existentes garantem que o estado publicado só resulte de lote completo e protegem a publicação contra alteração concorrente. A descoberta é somente leitura, sem transação/bloqueio mantido durante inferência. A execução SQL, seu plano e custo ainda exigem homologação operacional da 6.8.
+
+### Cursor, capacidade e retomada
+
+Páginas de oito UUIDs ordenadas por `s.id ASC`, com `s.id > after` e `LIMIT` parametrizados; não há OFFSET. Opções e respostas são validadas com Zod, incluindo tamanho, UUIDs, ordem estrita e ausência de duplicatas na página. Uma única página permanece em memória.
+
+Para cada ID, o serviço aguarda trabalho já existente ou a capacidade da fila 6.7. Polling cancelável de 250 ms não consulta o banco nem repete inferência; `QUEUE_FULL` mantém o mesmo ID e o cursor até a admissão. Depois de admitir, aguarda a conclusão no worker existente e registra sucesso, indisponibilidade, falha ou resultado adiado. O cursor só avança após essa observação. Falha de um conhecimento avança para os seguintes, sem retry desse ID na mesma passagem. Estados evictados não viram confirmação persistente: são adiados e a próxima descoberta consulta novamente a verdade do banco.
+
+Cursor e contadores são voláteis. Uma falha de descoberta mantém o último cursor para continuar em tentativa posterior; passagem concluída zera o cursor. Reinício de processo sempre começa do início e o PostgreSQL exclui publicações já válidas, inclusive as concluídas antes de um crash. IDs novos/alterados atrás do cursor são cobertos na próxima passagem. Não é necessário checkpoint persistente para correção: publicação válida, não posição do cursor, é o critério de conclusão. Essa estratégia não adiciona garantia de entrega da fila.
+
+### Cadência, falhas e encerramento
+
+Após cada passagem, ausência de configuração ou falha de descoberta, a próxima tentativa é agendada cinco minutos depois. Falhas de conhecimentos podem ser redescobertas nessa próxima passagem; não há retry imediato ou limite persistente de tentativas por fonte. Conteúdo inválido mantém seu código específico; falhas operacionais potencialmente transitórias aparecem como `MODEL_FAILED`, `EMBEDDING_FAILED`, `PERSISTENCE_FAILED`, `TIMEOUT` ou `BUSY`, e fonte removida como `SOURCE_UNAVAILABLE`. O worker continua usando uma sessão E5 CPU sob demanda, cache e guarda de 3 GiB, com fila de 32 IDs. Não há outro worker/modelo.
+
+A espera pela leitura tem prazo de dez segundos. SQL já submetido não é cancelado pelo protocolo; enquanto essa leitura não terminar, o serviço não inicia outra descoberta e ignora seu resultado tardio. Shutdown cancela timers/esperas e o ID admitido pela reconciliação, sem admitir novos trabalhos. A drenagem/liberação nativa permanece responsabilidade do indexador e singleton compartilhados; o limite anterior para driver/ONNX que nunca terminem permanece aplicável. Estado `CLOSED` é terminal para o agendamento automático, exigindo recriação do processo/componentes.
+
+`reconcile()` permite acionamento interno e compartilha a mesma Promise quando já há passagem ativa. Uma trava local ao processo também impede passagens de instâncias/contextos Nest distintos: concorrentes recebem `BUSY` e aguardam a próxima cadência. Uma leitura SQL ainda pendente mantém essa trava mesmo depois de timeout ou encerramento do componente, até efetivamente terminar. `state()` fornece cursor, fase e contadores sem conteúdo/vetores; logs usam somente códigos fixos. Não há endpoint novo ou coordenação distribuída: múltiplos processos de backend podem descobrir/admitir a mesma fonte, desperdiçar inferência ou disputar publicação. Triggers/transações continuam protegendo consistência, sem garantir um único reconciliador entre processos. Gerações derivadas mantêm a retenção existente, sem expurgo; falhas recorrentes podem gerar novas gerações invalidadas. Medir custo de varredura/retentativas e uso de disco faz parte da homologação pendente.
+
+### Validação e próxima homologação
+
+Testes offline verificam contrato SQL e metadados simulados, paginação, capacidade, idempotência, falhas, shutdown, reconfiguração e recriação de instâncias sobre a mesma persistência simulada. Também compõem reconciliador, fila, cliente de embeddings e publicação existentes com ONNX/SQL simulados. Isso não comprova execução PostgreSQL, recuperação de um backend realmente reiniciado, plano/custo ou uso contínuo. Resultados e comandos em [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
+Próxima homologação, com autorização própria: reinício real de processo em descartável com fontes pendentes/gerações válidas, descoberta automática sem duplicação desnecessária, atualização/soft delete concorrentes, fila cheia, falhas, recursos e cleanup existentes. Nenhum Docker, PostgreSQL ou ONNX real foi executado na implementação 6.8. A ativação em ambiente de uso contínuo continua pendente de decisão e validação; não aplicar automaticamente migrações ou operar no principal.

@@ -109,6 +109,18 @@ export class KnowledgeIndexingService implements OnModuleDestroy {
     return this.statuses.get(id);
   }
 
+  availability() {
+    return {
+      configured: this.enabled,
+      closed: this.closed,
+      capacity: this.closed ? 0 : INDEXING_LIMITS.pending - this.pending.size,
+    };
+  }
+
+  hasWork(id: string): boolean {
+    return this.active?.id === id || this.pending.has(id);
+  }
+
   cancel(id: string): void {
     this.pending.delete(id);
     if (this.cached?.id === id) this.cached = undefined;
@@ -165,7 +177,21 @@ export class KnowledgeIndexingService implements OnModuleDestroy {
     try {
       const state = await this.models.withDocuments(
         async (context) => {
-          const current = await this.embeddings.findPublished(id);
+          let current: Awaited<
+            ReturnType<KnowledgeEmbeddingsService['findPublished']>
+          >;
+          try {
+            current = await this.embeddings.findPublished(id);
+          } catch (error) {
+            // An old runtime/profile is pending too; do not let its read block replacement.
+            if (
+              error instanceof KnowledgeEmbeddingError &&
+              (error.code === 'STALE_GENERATION' ||
+                error.code === 'INCOMPATIBLE_MODEL')
+            )
+              current = [];
+            else throw error;
+          }
           context.check();
           if (
             current.length &&

@@ -86,6 +86,36 @@ export function fixture(content = 'Ação 😀 e informação em português.') {
       );
     const generation = working.generations.find((g) => g.id === p[0]);
     switch (tag) {
+      case 'pending': {
+        // Models discovery metadata only; it does not execute the PostgreSQL query.
+        const source = working.source;
+        if (
+          !source ||
+          source.deleted ||
+          (typeof p[0] === 'string' && source.id <= p[0])
+        )
+          return [];
+        const valid = working.generations.some(
+          (g) =>
+            g.knowledgeSourceId === source.id &&
+            g.state === 'published' &&
+            g.sourceRevision === source.sourceRevision &&
+            g.sourceHash === knowledgeContentHash(source.content) &&
+            [
+              g.modelId,
+              g.modelRevision,
+              g.tokenizerRevision,
+              g.preprocessingVersion,
+              g.dimensions,
+              g.maxInputTokens,
+              g.chunkingVersion,
+              g.chunkingRuntime,
+              g.maxChunkSize,
+              g.overlap,
+            ].every((value, index) => value === p[index + 1]),
+        );
+        return valid ? [] : [{ id: source.id }];
+      }
       case 'source':
         return working.source?.id === p[0] ? [working.source] : [];
       case 'lookup':
