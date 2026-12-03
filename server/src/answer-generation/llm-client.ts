@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { assessAnswerReferences } from './answer-references.js';
 import {
   GenerationError,
   llmRequestSchema,
@@ -110,6 +112,15 @@ export class LlmClient {
         const output = llmResultSchema.safeParse(result);
         if (!output.success || !this.matchesIdentity(output.data.provider))
           throw new GenerationError('INVALID_RESPONSE');
+        if (
+          output.data.references !== undefined &&
+          !isDeepStrictEqual(
+            output.data.references,
+            assessAnswerReferences(output.data.text, parsed.data.prompt),
+          )
+        )
+          throw new GenerationError('INVALID_RESPONSE');
+        check();
         return { ...output.data, purpose };
       })
       .finally(() => {

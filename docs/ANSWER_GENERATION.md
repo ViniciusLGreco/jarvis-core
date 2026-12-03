@@ -13,7 +13,11 @@ O consumidor interno reutiliza `KnowledgeRetrievalService.search(question, optio
 - `timeoutMs`: inteiro obrigatório de 1 a 60.000;
 - `signal`: `AbortSignal` opcional, substituído pelo cliente por um sinal interno que combina prazo e cancelamento.
 
-`LlmResult` contém texto, identidade exata do provedor/modelo, conclusão (`completed`, `output_limit`, `refused`) e consumo opcional. Contadores de entrada/saída/total só são aceitos como inteiros não negativos e consistentes quando fornecidos; campos ausentes continuam ausentes. Nenhum tokenizer LLM foi implementado e nenhum consumo é estimado. `maxOutputTokens` é configuração para um futuro adaptador, não uma contagem executada nesta etapa.
+O montador também conserva `prompt.retrievedReferences`: referências estruturadas dos resultados recebidos, antes de limiar, deduplicação e orçamento. Esse campo é opcional para compatibilidade com prompts diretos antigos; ausência significa proveniência da recuperação não informada, sem inferi-la a partir dos trechos selecionados. Quando presente, cada intervalo disponibilizado deve estar contido em um intervalo recuperado da mesma fonte, geração e índice. O manifesto não integra o orçamento do contexto nem é enviado pelo Ollama: permanece no backend.
+
+`LlmResult` contém texto, identidade exata do provedor/modelo, conclusão (`completed`, `output_limit`, `refused`) e consumo opcional. Contadores de entrada/saída/total só são aceitos como inteiros não negativos e consistentes quando fornecidos; campos ausentes continuam ausentes. Nenhum tokenizer LLM foi implementado e nenhum consumo é estimado. `maxOutputTokens` é o teto solicitado ao adaptador, sujeito a seus limites, sem representar pré-contagem da entrada.
+
+A extensão opcional `LlmResult.references` registra a avaliação de referências. O Ollama sempre a produz; outros provedores conservam suas instruções e podem continuar retornando o contrato anterior. Ausência dessa extensão não significa resposta verificada. `completion: completed` indica término da geração, sem atestar fatos ou citações.
 
 `LlmClient` valida entrada e saída com schemas Zod estritos, recusa identidade divergente e devolve erros de código fixo sem causas nativas ou dados recebidos. `generate` retorna `purpose: production`; `simulate` retorna `purpose: simulation`. Um provedor de simulação é recusado por `generate` antes da chamada. Os componentes não são registrados no Nest ou no bootstrap: sua composição exige um consumidor interno explícito. O teste de composição utiliza o serviço de recuperação e o cliente de embeddings existentes, com adaptadores offline.
 
@@ -53,7 +57,7 @@ Falhas operacionais são `PROVIDER_FAILED`, `TIMEOUT`, `ABORTED` ou `BUSY`. Viol
 
 Testes direcionados cobrem entrada/saída, simulação, contexto vazio/múltiplo, proveniência/deduplicação, orçamento UTF-8, isolamento de instruções, falhas, prazo, cancelamento, drenagem, liberação de listeners/timers e ausência de chamadas de rede nos caminhos exercitados. Resultados e validações completas desta etapa estão em [PROJECT_STATUS.md](PROJECT_STATUS.md). Nenhuma homologação anterior ou E2E com banco foi repetida.
 
-Próximo incremento após a correção 7.2: homologar o adaptador com `jarvis-qwen3:teste`, dados sintéticos, recursos e qualidade observados. Ollama `0.40.19` instalado e inferência via CLI desse modelo foram informados pelo responsável; não equivalem à homologação do adaptador e não foram repetidos nesta correção. O provedor simulado continua excluído da composição de produção; endpoints e frontend são etapas separadas. Provedores remotos permanecem fora do escopo.
+Próximo incremento após a correção de referências 7.2: retomar a homologação com `jarvis-qwen3:teste`, dados sintéticos, recursos e qualidade observados. A rodada anterior confirmou geração real pelo adaptador com fatos sintéticos corretos, mas omitiu os UUIDs de fontes solicitados e foi encerrada com `RESPONSE_REFERENCES_OMITTED`. O registro dessa rodada foi inspecionado; não houve nova inferência real nesta correção. O provedor simulado continua excluído da composição de produção; endpoints e frontend são etapas separadas. Provedores remotos permanecem fora do escopo.
 
 ## Adaptador Ollama local — Etapa 7.2
 
@@ -69,6 +73,27 @@ Próximo incremento após a correção 7.2: homologar o adaptador com `jarvis-qw
 | `maxOutputTokens` | Teto local de 1 a 512, padrão 256, estritamente menor que a janela; pedidos acima desse teto são recusados, sem ajuste silencioso |
 
 Os campos externos são estritos: não há configuração de URL base, path, headers, credenciais, ferramentas ou proxy. Prazo de 1 a 60.000 ms e `AbortSignal` vêm do contrato 7.1. Temperatura continua entre 0 e 0,3. A API recebe `stream: false`, `think: false`, `seed: 0` e `keep_alive: 0`; isso não garante determinismo ou capacidade do hardware, e o daemon controla a execução/liberação do modelo.
+
+### Referências e resposta não verificada
+
+Na rodada real anterior, fonte, geração, índice e offsets estavam presentes nos dois trechos enviados, com texto intacto. A pergunta pedia UUIDs por frase; o sistema comum dizia usar apenas referências presentes, sem fixar marcador obrigatório ou devolver estado de ausência. O modelo respondeu os fatos sem os UUIDs. A hipótese é descumprimento da instrução de citação; a única inferência não identifica a causa interna do modelo nem demonstra perda de metadados no adaptador.
+
+Somente o adaptador Ollama acrescenta uma instrução fixa de saída à mensagem `system`: responder em português e colocar marcadores como `[R1]` junto das afirmações baseadas nos trechos. Na mensagem `user`, cada trecho selecionado recebe `citationId: R1`, `R2` etc., mantendo referência completa e texto como dados não confiáveis. Os aliases são rótulos sequenciais restritos àquela resposta, sem substituir UUIDs ou criar novas fontes. O sistema comum dos outros provedores não foi modificado. Bytes de instruções e aliases entram no limite de mensagens completas.
+
+`references` é construído no backend e contém:
+
+| Campo | Significado |
+| --- | --- |
+| `retrieved` | Referências originais recebidas da recuperação, inclusive resultados excluídos; omitido quando o manifesto não foi informado |
+| `provided` | Mapa de `citationId` para a referência exata dos trechos disponibilizados, inclusive offsets após remoção de sobreposição |
+| `cited` | Somente marcadores efetivamente encontrados no texto de resposta e resolvidos no mapa disponibilizado, sem duplicatas |
+| `unresolved` | Rótulos emitidos no formato `[R…]`/`[r…]` que não correspondem ao mapa, sem inventar metadados para eles |
+| `status` | `no_evidence`: nenhum trecho disponibilizado, com precedência; nos demais casos, `invalid`: há rótulo desconhecido; `missing`: nenhum marcador reconhecido; `present`: há marcador resolvido sem desconhecidos |
+| `support` | Sempre `unverified`: reconhecimento de marcador não comprova suporte de uma afirmação |
+
+Uma fonte recuperada ou disponibilizada não se torna citada por estar no contexto. UUID solto, citações em outros formatos ou metadados extras produzidos pelo modelo não são usados para atribuição automática. O reconhecimento é simples e limitado a 1.024 ocorrências; não há parser de afirmações, avaliação de cobertura por frase, checagem semântica ou classificação de fatos. Uma resposta parcialmente fundamentada, uma afirmação falsa com marcador válido e até um marcador citado como exemplo continuam `support: unverified`. A revisão deve conferir cada afirmação com o texto do trecho correspondente; `present` não aprova a qualidade factual.
+
+O texto gerado é devolvido sem reescrita ou citações acrescentadas. Manifesto, mapa e referências citadas são cópias estruturadas dos dados validados do backend, independentes do texto. O cliente reconstrói a avaliação a partir do texto e do prompt e recusa uma avaliação recebida que invente citações, estados ou offsets. Isso valida consistência, sem autenticar a origem da recuperação nem reconsultar revisões no banco. Contexto vazio continua recusado pelo Ollama antes de qualquer HTTP; o montador e a avaliação pura conseguem representar ausência de evidência sem criar fontes.
 
 ### Rede e confiança no daemon
 
@@ -91,7 +116,7 @@ Mantém-se o orçamento do contexto 7.1 e acrescenta-se o teto de bytes de todas
 
 Os contadores `prompt_eval_count` e `eval_count` informados pelo Ollama tornam-se `usage.inputTokens` e `usage.outputTokens`, respectivamente. São medições retornadas **depois** da execução; não permitem decidir orçamento previamente. Contadores ausentes continuam ausentes e não se inventa `totalTokens`. `done: true` e `done_reason: stop/length` mapeiam para `completed/output_limit`; saída parcial, motivo desconhecido, identidade inesperada e contadores inválidos são recusados. `think: false` permanece fixo somente no adaptador Ollama, sem acrescentar opção ao contrato comum. A resposta exige `message.content` válido e não vazio; `message.thinking` nunca é promovido a resposta final. Conteúdo com delimitadores `<think>`/`</think>`, inclusive raciocínio incompleto, é recusado, sem tentar separar ou aproveitar uma resposta parcial. Campos auxiliares, inclusive thinking e métricas de duração, não entram na resposta da aplicação. Isso não classifica semanticamente raciocínio sem delimitadores.
 
-Instruções confiáveis são uma mensagem `system` própria. Outra mensagem `user` contém JSON com campos separados `question` e `retrievedContext`; o contexto preserva `trust: untrusted`, trechos e referências da 7.1. Conteúdo documental nunca é promovido a system. O adaptador não acrescenta fontes ou fatos ao texto do modelo; a qualidade/aderência de uma resposta real e suas afirmações ainda precisam de avaliação com o modelo escolhido. Não há execução de ferramentas. Contexto vazio gera `NO_RELEVANT_CONTEXT` antes de qualquer HTTP, sem apresentar uma resposta fixa como se tivesse sido gerada pelo modelo.
+Instruções confiáveis são uma mensagem `system` própria. Outra mensagem `user` contém JSON com campos separados `question` e `retrievedContext`; o contexto preserva `trust: untrusted`, trechos e referências da 7.1, com os aliases de citação do Ollama. Conteúdo documental nunca é promovido a system. O adaptador não acrescenta fontes ou fatos ao texto do modelo; a qualidade/aderência de uma resposta real e suas afirmações ainda precisam de avaliação com o modelo escolhido. Não há execução de ferramentas. Contexto vazio gera `NO_RELEVANT_CONTEXT` antes de qualquer HTTP, sem apresentar uma resposta fixa como se tivesse sido gerada pelo modelo.
 
 ### Falhas e validação
 
@@ -101,6 +126,8 @@ Um único prazo cobre inspeção, geração e leitura completa da resposta, incl
 
 ### Próxima homologação mínima
 
-Em rodada própria, usar o daemon já instalado e `jarvis-qwen3:teste`, sem pull, alteração de configuração ou bootstrap Nest/banco. Compor `prepareRagContext` → `LlmClient` → `OllamaLlmProvider` somente com pergunta/evidência sintéticas em português e referência conhecida. Configuração inicial explícita: `host: '127.0.0.1'`, `port: 11434`, `model: 'jarvis-qwen3:teste'`, `contextWindowTokens: 2048`, `maxPromptBytes: 4096`, `maxOutputTokens: 256`; pedido com `timeoutMs: 60000`. O próprio adaptador deve recusar versão/cloud/inventário/metadados incompatíveis antes de transmitir o contexto; não relaxar essas verificações para concluir o teste.
+Em rodada própria, usar o daemon já instalado e `jarvis-qwen3:teste`, sem pull, alteração de configuração ou bootstrap Nest/banco. Confirmar Git/HEAD e executar o preflight temporário com o novo HEAD esperado: RAM livre por `node:os.freemem()`/`totalmem()` em GiB e piso de 3 GiB, listeners da porta 11434 exclusivamente em `127.0.0.1`/`::1` por `netstat` ou `Get-NetTCPConnection`, versão exata, `/api/status` com cloud desabilitado e identidade/metadados locais do modelo. Registro de ambiente ou conexão bem-sucedida a loopback não substituem essas comprovações. Interromper sem contexto se alguma condição não puder ser confirmada.
 
-Conferir resposta final em português, fidelidade à evidência/referência e contadores realmente retornados; observar duração e recursos sem registrar conteúdo sensível. Complementar com geração limitada, excesso de janela recusado sem truncamento e cancelamento em curso. Inferência via CLI não valida esses caminhos do adaptador. Essa homologação permanece pendente e não instala ou baixa modelos.
+Compor `prepareRagContext` → `LlmClient` → `OllamaLlmProvider` somente com pergunta/evidência sintéticas em português e referência conhecida. Configuração inicial explícita: `host: '127.0.0.1'`, `port: 11434`, `model: 'jarvis-qwen3:teste'`, `contextWindowTokens: 2048`, `maxPromptBytes: 4096`, `maxOutputTokens: 256`; pedido com `timeoutMs: 60000`. O próprio adaptador deve recusar versão/cloud/inventário/metadados incompatíveis antes de transmitir o contexto; não relaxar essas verificações para concluir o teste. Ajustar a verificação do roteiro para esperar o contexto com `citationId` e a extensão `references`, sem reutilizar a comparação antiga de payload como se ainda fosse idêntico.
+
+Conferir resposta final em português, contadores realmente retornados e `references`: marcadores explícitos resolvidos apenas contra `provided`, sem desconhecidos; manifesto/geração/offsets devem corresponder ao preparo. Depois, conferir cada afirmação com os trechos sintéticos: `support: unverified` permanece mesmo com `status: present`, até revisão externa. Omissão deve produzir `status: missing` e `cited: []`, nunca citações acrescentadas pelo roteiro. Observar duração, RAM e liberação automática em `/api/ps`. Em uma única rodada, complementar com geração limitada, excesso de entrada recusado sem truncamento, timeout e cancelamento em curso; interromper na primeira falha sem retry. Inferência via CLI não valida esses caminhos do adaptador. A nova homologação permanece pendente e não instala ou baixa modelos.

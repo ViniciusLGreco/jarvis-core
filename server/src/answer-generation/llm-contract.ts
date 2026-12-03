@@ -54,6 +54,14 @@ export const ragPromptSchema = z
     }),
     question: z.strictObject({ role: z.literal('user'), text: questionSchema }),
     context: contextDataSchema,
+    // Backend provenance before relevance/budget selection; never model output.
+    retrievedReferences: z
+      .array(referenceSchema)
+      .max(20)
+      .refine((items) =>
+        items.every((item) => item.endOffset > item.startOffset),
+      )
+      .optional(),
     budget: z.strictObject({
       unit: z.literal('utf8-bytes'),
       maxBytes: z.int().min(256).max(65_536),
@@ -64,6 +72,20 @@ export const ragPromptSchema = z
     ({ context, budget }) =>
       budget.usedBytes === contextBytes(context) &&
       budget.usedBytes <= budget.maxBytes,
+  )
+  .refine(
+    ({ context, retrievedReferences }) =>
+      retrievedReferences === undefined ||
+      context.excerpts.every(({ reference }) =>
+        retrievedReferences.some(
+          (retrieved) =>
+            retrieved.knowledgeSourceId === reference.knowledgeSourceId &&
+            retrieved.generationId === reference.generationId &&
+            retrieved.index === reference.index &&
+            retrieved.startOffset <= reference.startOffset &&
+            retrieved.endOffset >= reference.endOffset,
+        ),
+      ),
   );
 export type RagPrompt = z.infer<typeof ragPromptSchema>;
 
@@ -105,11 +127,26 @@ const usageSchema = z
           outputTokens === undefined ||
           totalTokens === inputTokens + outputTokens)),
   );
+export const providedReferenceSchema = z.strictObject({
+  citationId: z.string().regex(/^R[1-9][0-9]{0,2}$/),
+  reference: referenceSchema,
+});
+export const answerReferencesSchema = z.strictObject({
+  status: z.enum(['missing', 'invalid', 'present', 'no_evidence']),
+  // A recognized marker does not verify any claim or semantic source relation.
+  support: z.literal('unverified'),
+  retrieved: z.array(referenceSchema).max(20).optional(),
+  provided: z.array(providedReferenceSchema).max(400),
+  cited: z.array(providedReferenceSchema).max(400),
+  unresolved: z.array(z.string().max(80)).max(1_024),
+});
+export type AnswerReferences = z.infer<typeof answerReferencesSchema>;
 export const llmResultSchema = z.strictObject({
   text: validTextSchema.max(65_536),
   provider: providerIdentitySchema,
   completion: z.enum(['completed', 'output_limit', 'refused']),
   usage: usageSchema.optional(),
+  references: answerReferencesSchema.optional(),
 });
 export type LlmResult = z.infer<typeof llmResultSchema>;
 export type ProductionLlmResult = LlmResult & { purpose: 'production' };

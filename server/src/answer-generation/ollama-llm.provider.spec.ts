@@ -1,10 +1,12 @@
 import { createServer, globalAgent, type ServerResponse } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LlmClient } from './llm-client.js';
+import { assessAnswerReferences } from './answer-references.js';
 import { llmRequestSchema, RAG_SYSTEM_INSTRUCTIONS } from './llm-contract.js';
 import {
   createOllamaProvider,
   MAX_OLLAMA_RESPONSE_BYTES,
+  OLLAMA_CITATION_INSTRUCTIONS,
   OllamaLlmProvider,
   SUPPORTED_OLLAMA_VERSION,
 } from './ollama-llm.provider.js';
@@ -157,6 +159,10 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
         completion: 'completed',
         usage: { inputTokens: 100, outputTokens: 12 },
         purpose: 'production',
+        references: assessAnswerReferences(
+          reply().message.content,
+          input.prompt,
+        ),
       });
       expect(global).not.toHaveBeenCalled();
       expect(f.calls.map((call) => call.path)).toEqual([
@@ -177,12 +183,23 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
         shift: false,
         keep_alive: 0,
         messages: [
-          { role: 'system', content: RAG_SYSTEM_INSTRUCTIONS },
+          {
+            role: 'system',
+            content: RAG_SYSTEM_INSTRUCTIONS + OLLAMA_CITATION_INSTRUCTIONS,
+          },
           {
             role: 'user',
             content: JSON.stringify({
               question: input.prompt.question.text,
-              retrievedContext: input.prompt.context,
+              retrievedContext: {
+                ...input.prompt.context,
+                excerpts: input.prompt.context.excerpts.map(
+                  (excerpt, index) => ({
+                    ...excerpt,
+                    citationId: `R${index + 1}`,
+                  }),
+                ),
+              },
             }),
           },
         ],
@@ -200,6 +217,72 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     expect(createOllamaProvider(config)).toBeInstanceOf(OllamaLlmProvider);
     expect(() => createOllamaProvider(null)).toThrow('INVALID_PROVIDER');
   });
+
+  it.each([
+    {
+      content: 'Texto sem citação.',
+      status: 'missing',
+      cited: 0,
+      unresolved: [],
+    },
+    { content: 'Evidência [R1].', status: 'present', cited: 1, unresolved: [] },
+    {
+      content: 'Evidência [R999].',
+      status: 'invalid',
+      cited: 0,
+      unresolved: ['R999'],
+    },
+    {
+      content: 'Evidência [R1] [R1].',
+      status: 'present',
+      cited: 1,
+      unresolved: [],
+    },
+    {
+      content: 'Evidência [R1]. Outra afirmação sem suporte.',
+      status: 'present',
+      cited: 1,
+      unresolved: [],
+    },
+  ])(
+    'returns an independent, unverified reference assessment for $status: $content',
+    async ({ content, status, cited, unresolved }) => {
+      const f = await fixture(
+        respondAt('/api/chat', {
+          ...reply(),
+          message: { role: 'assistant', content },
+          // Untrusted extra model output cannot supply backend provenance.
+          references: {
+            status: 'present',
+            support: 'verified',
+            cited: ['invented'],
+          },
+        }),
+      );
+      const output = await f.client.generate(request());
+      expect(output.text).toBe(content);
+      expect(output.references).toEqual(
+        assessAnswerReferences(content, prompt()),
+      );
+      expect(output.references).toMatchObject({
+        status,
+        support: 'unverified',
+        unresolved,
+      });
+      expect(output.references?.cited).toHaveLength(cited);
+      expect(output.references?.provided[0]).toEqual({
+        citationId: 'R1',
+        reference: prompt().context.excerpts[0].reference,
+      });
+      const wire = f.calls.find((call) => call.path === '/api/chat')?.body;
+      expect(JSON.stringify(wire)).not.toContain('retrievedReferences');
+      expect(
+        (
+          wire?.messages as Array<{ role: string; content: string }> | undefined
+        )?.[0]?.content,
+      ).toBe(RAG_SYSTEM_INSTRUCTIONS + OLLAMA_CITATION_INSTRUCTIONS);
+    },
+  );
 
   it.each([
     'jarvis-qwen3:teste',

@@ -133,6 +133,15 @@ export function prepareRagContext(
     system: { role: 'system', text: RAG_SYSTEM_INSTRUCTIONS },
     question: { role: 'user', text: input.data },
     context,
+    retrievedReferences: matches.data.map(
+      ({ knowledgeSourceId, generationId, index, startOffset, endOffset }) => ({
+        knowledgeSourceId,
+        generationId,
+        index,
+        startOffset,
+        endOffset,
+      }),
+    ),
     budget: {
       unit: 'utf8-bytes',
       maxBytes: settings.data.maxContextBytes,
