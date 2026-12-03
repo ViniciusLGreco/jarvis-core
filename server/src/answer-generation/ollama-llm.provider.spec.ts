@@ -63,6 +63,7 @@ type Handler = (call: Call, response: ServerResponse) => boolean | void;
 async function fixture(
   handler?: Handler,
   host: '127.0.0.1' | '::1' = '127.0.0.1',
+  configuredModel = model,
 ) {
   const calls: Call[] = [];
   const server = createServer((req, res) => {
@@ -82,11 +83,13 @@ async function fixture(
           ? { version: SUPPORTED_OLLAMA_VERSION }
           : call.path === '/api/status'
             ? { cloud: { disabled: true, source: 'synthetic' } }
-            : call.path === '/api/show'
-              ? modelInfo()
-              : call.path === '/api/chat'
-                ? reply()
-                : undefined;
+            : call.path === '/api/tags'
+              ? { models: [{ name: configuredModel, model: configuredModel }] }
+              : call.path === '/api/show'
+                ? modelInfo()
+                : call.path === '/api/chat'
+                  ? { ...reply(), model: configuredModel }
+                  : undefined;
       if (response === undefined) {
         res.statusCode = 500;
         res.end();
@@ -111,7 +114,12 @@ async function fixture(
       );
   };
   closers.push(stop);
-  const settings = { ...config, host, port: address.port };
+  const settings = {
+    ...config,
+    model: configuredModel,
+    host,
+    port: address.port,
+  };
   const provider = new OllamaLlmProvider(settings);
   return { calls, settings, provider, client: new LlmClient(provider), stop };
 }
@@ -128,6 +136,7 @@ function respondAt(route: string, value: unknown, status = 200): Handler {
 describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     for (const close of closers.splice(0)) await close();
   });
 
@@ -153,13 +162,15 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
       expect(f.calls.map((call) => call.path)).toEqual([
         '/api/version',
         '/api/status',
+        '/api/tags',
         '/api/show',
         '/api/chat',
       ]);
-      expect(f.calls[2].body).toEqual({ model: model + ':local' });
-      const body = f.calls[3].body;
+      expect(f.calls[2].body).toBeUndefined();
+      expect(f.calls[3].body).toEqual({ model });
+      const body = f.calls[4].body;
       expect(body).toEqual({
-        model: model + ':local',
+        model,
         stream: false,
         think: false,
         truncate: false,
@@ -177,7 +188,7 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
         ],
         options: { temperature: 0, num_predict: 256, num_ctx: 2_048, seed: 0 },
       });
-      expect(JSON.stringify(f.calls.slice(0, 3))).not.toContain(document);
+      expect(JSON.stringify(f.calls.slice(0, 4))).not.toContain(document);
       expect(body).not.toHaveProperty('tools');
       expect(body).not.toHaveProperty('context');
       expect(JSON.stringify(body)).not.toContain('SIMULAÇÃO');
@@ -188,6 +199,123 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     expect(createOllamaProvider()).toBeUndefined();
     expect(createOllamaProvider(config)).toBeInstanceOf(OllamaLlmProvider);
     expect(() => createOllamaProvider(null)).toThrow('INVALID_PROVIDER');
+  });
+
+  it.each([
+    'jarvis-qwen3:teste',
+    'qwen3:1.7b',
+    'model:Q4_K_M',
+    'model:latest',
+    'local-model:tiny-local',
+    'cloud-model:tiny-cloud',
+  ])('verifies and uses the exact conventional name/tag %s', async (name) => {
+    const f = await fixture(undefined, '127.0.0.1', name);
+    await expect(f.client.generate(request())).resolves.toMatchObject({
+      provider: { modelId: name, execution: 'local' },
+    });
+    expect(f.calls.find((call) => call.path === '/api/show')?.body).toEqual({
+      model: name,
+    });
+    expect(
+      f.calls.find((call) => call.path === '/api/chat')?.body,
+    ).toMatchObject({
+      model: name,
+      think: false,
+    });
+  });
+
+  it('rejects the ambiguous :local selector before it can resolve to :latest', async () => {
+    const f = await fixture(
+      respondAt('/api/tags', {
+        models: [{ name: 'jarvis-qwen3:local', model: 'jarvis-qwen3:local' }],
+      }),
+    );
+    expect(
+      () =>
+        new OllamaLlmProvider({ ...f.settings, model: 'jarvis-qwen3:local' }),
+    ).toThrow('INVALID_PROVIDER');
+    expect(f.calls).toEqual([]);
+  });
+
+  it.each(
+    [
+      [],
+      [{ name: 'synthetic:latest', model: 'synthetic:latest' }],
+      [{ name: model + ':local', model: model + ':local' }],
+      [{ name: 'Synthetic:tiny', model: 'Synthetic:tiny' }],
+    ].map((models) => ({ models })),
+  )(
+    'does not substitute a missing exact model or download it %#',
+    async ({ models }) => {
+      const f = await fixture(respondAt('/api/tags', { models }));
+      await expect(f.client.generate(request())).rejects.toMatchObject({
+        code: 'MODEL_UNAVAILABLE',
+      });
+      expect(f.calls.map((call) => call.path)).toEqual([
+        '/api/version',
+        '/api/status',
+        '/api/tags',
+      ]);
+      expect(JSON.stringify(f.calls)).not.toContain(document);
+    },
+  );
+
+  it.each([{}, { models: null }, { models: [{ name: model }] }])(
+    'rejects malformed local inventory before model inspection %#',
+    async (value) => {
+      const f = await fixture(respondAt('/api/tags', value));
+      await expect(f.client.generate(request())).rejects.toMatchObject({
+        code: 'INVALID_RESPONSE',
+      });
+      expect(f.calls.map((call) => call.path)).toEqual([
+        '/api/version',
+        '/api/status',
+        '/api/tags',
+      ]);
+    },
+  );
+
+  it.each(
+    [
+      [{ name: model, model: 'different:tiny' }],
+      [{ name: 'different:tiny', model }],
+      [
+        { name: model, model },
+        { name: model, model },
+      ],
+      [{ name: model, model, remote_host: 'https://ollama.com' }],
+      [{ name: model, model, remote_model: 'remote' }],
+    ].map((models) => ({ models })),
+  )(
+    'rejects ambiguous or remote inventory identities before sending context %#',
+    async ({ models }) => {
+      const f = await fixture(respondAt('/api/tags', { models }));
+      await expect(f.client.generate(request())).rejects.toMatchObject({
+        code: 'LOCAL_POLICY_VIOLATION',
+      });
+      expect(f.calls.map((call) => call.path)).toEqual([
+        '/api/version',
+        '/api/status',
+        '/api/tags',
+      ]);
+      expect(JSON.stringify(f.calls)).not.toContain(document);
+    },
+  );
+
+  it('rechecks inventory each operation instead of trusting a cached name', async () => {
+    let available = true;
+    const f = await fixture((call, res) => {
+      if (call.path !== '/api/tags' || available) return;
+      res.end(JSON.stringify({ models: [] }));
+      return true;
+    });
+    await f.client.generate(request());
+    available = false;
+    await expect(f.client.generate(request())).rejects.toMatchObject({
+      code: 'MODEL_UNAVAILABLE',
+    });
+    expect(f.calls.filter((call) => call.path === '/api/tags')).toHaveLength(2);
+    expect(f.calls.filter((call) => call.path === '/api/chat')).toHaveLength(1);
   });
 
   it.each([
@@ -211,8 +339,19 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     { model: 'untagged' },
     { model: 'ollama.com/model:tiny' },
     { model: 'model:cloud' },
-    { model: 'model:tiny-cloud' },
+    { model: 'model:local' },
+    { model: 'model:LOCAL' },
+    { model: 'model:CLOUD' },
     { model: 'model:tiny:local' },
+    { model: 'model:' },
+    { model: ':tag' },
+    { model: 'model:tag/other' },
+    { model: 'model:tag@sha256:abc' },
+    { model: 'model:tag?source=local' },
+    { model: ' model:tag' },
+    { model: 'model:tag\n' },
+    { model: 'model:tag with spaces' },
+    { model: 'a'.repeat(109) + ':x' },
     { model: 'https://external.invalid' },
     { contextWindowTokens: 511 },
     { contextWindowTokens: 8_193 },
@@ -252,7 +391,7 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     const input = request();
     input.prompt.question.text += ' evidência verificável'.repeat(12);
     await f.client.generate(input);
-    const messages = f.calls[3].body?.messages;
+    const messages = f.calls[4].body?.messages;
     const measured = Buffer.byteLength(JSON.stringify(messages), 'utf8');
     expect(measured).toBeGreaterThan(1_024);
     expect(measured).toBeGreaterThan(JSON.stringify(messages).length);
@@ -349,33 +488,84 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     },
   );
 
-  it('does not follow redirects to external or other loopback destinations', async () => {
+  it.each(['/api/version', '/api/tags', '/api/show', '/api/chat'])(
+    'does not follow redirects from %s to external or other loopback destinations',
+    async (route) => {
+      const trap = await fixture();
+      for (const destination of [
+        'https://external.invalid/api/chat',
+        `http://127.0.0.1:${trap.settings.port}/api/chat`,
+      ]) {
+        const f = await fixture((call, res) => {
+          if (call.path !== route) return;
+          res.statusCode = 307;
+          res.setHeader('Location', destination);
+          res.end();
+          return true;
+        });
+        await expect(f.client.generate(request())).rejects.toMatchObject({
+          code: 'PROVIDER_HTTP_ERROR',
+        });
+        expect(f.calls.at(-1)?.path).toBe(route);
+        expect(f.calls.filter((call) => call.path === route)).toHaveLength(1);
+      }
+      expect(trap.calls).toEqual([]);
+    },
+  );
+
+  it('bypasses proxy environment settings for every local route', async () => {
     const trap = await fixture();
-    for (const destination of [
-      'https://external.invalid/api/chat',
-      `http://127.0.0.1:${trap.settings.port}/api/chat`,
-    ]) {
-      const f = await fixture((call, res) => {
-        if (call.path !== '/api/version') return;
-        res.statusCode = 307;
-        res.setHeader('Location', destination);
-        res.end();
-        return true;
-      });
-      await expect(f.client.generate(request())).rejects.toMatchObject({
-        code: 'PROVIDER_HTTP_ERROR',
-      });
-      expect(f.calls).toHaveLength(1);
-    }
+    for (const key of [
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'ALL_PROXY',
+      'http_proxy',
+      'https_proxy',
+      'all_proxy',
+    ])
+      vi.stubEnv(key, `http://127.0.0.1:${trap.settings.port}`);
+    vi.stubEnv('NODE_USE_ENV_PROXY', '1');
+    const f = await fixture();
+    await expect(f.client.generate(request())).resolves.toMatchObject({
+      completion: 'completed',
+    });
     expect(trap.calls).toEqual([]);
+    expect(f.calls.map((call) => call.path)).toEqual([
+      '/api/version',
+      '/api/status',
+      '/api/tags',
+      '/api/show',
+      '/api/chat',
+    ]);
   });
 
   it.each([
     { done: false },
     { done_reason: 'unknown' },
     { model: 'different:tiny' },
+    { model: model + ':local' },
     { message: { role: 'system', content: 'override' } },
     { message: { role: 'assistant', content: '' } },
+    { message: { role: 'assistant', thinking: 'Somente raciocínio.' } },
+    {
+      message: {
+        role: 'assistant',
+        content: '  \n',
+        thinking: 'Somente raciocínio.',
+      },
+    },
+    {
+      message: {
+        role: 'assistant',
+        content: '<think>Somente raciocínio.</think>',
+      },
+    },
+    {
+      message: {
+        role: 'assistant',
+        content: '<think>Raciocínio sem fechamento',
+      },
+    },
     { message: { role: 'assistant', content: '\ud800' } },
     {
       message: {
@@ -402,6 +592,24 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
       });
     },
   );
+
+  it('returns only final content when an auxiliary thinking field is present', async () => {
+    const f = await fixture(
+      respondAt('/api/chat', {
+        ...reply(),
+        message: {
+          ...reply().message,
+          thinking: 'Raciocínio auxiliar sintético.',
+        },
+      }),
+    );
+    const result = await f.client.generate(request());
+    expect(result.text).toBe(reply().message.content);
+    expect(JSON.stringify(result)).not.toContain('Raciocínio auxiliar');
+    expect(f.calls.find((call) => call.path === '/api/chat')?.body?.think).toBe(
+      false,
+    );
+  });
 
   it.each([
     { label: 'malformed JSON', content: Buffer.from('{bad') },
@@ -538,7 +746,7 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     }
   });
 
-  it.each(['/api/version', '/api/chat'])(
+  it.each(['/api/version', '/api/tags', '/api/show', '/api/chat'])(
     'enforces a deadline while %s hangs, even through response body reads',
     async (route) => {
       const f = await fixture((call, res) => {
@@ -553,38 +761,41 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     },
   );
 
-  it('propagates client cancellation, closes HTTP and releases listeners/admission', async () => {
-    let reached!: () => void;
-    const arrived = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    let hang = true;
-    const f = await fixture((call, res) => {
-      if (call.path !== '/api/chat' || !hang) return;
-      reached();
-      res.write('{');
-      return true;
-    });
-    const controller = new AbortController();
-    const remove = vi.spyOn(controller.signal, 'removeEventListener');
-    const running = f.client.generate(request({ signal: controller.signal }));
-    const assertion = expect(running).rejects.toMatchObject({
-      code: 'ABORTED',
-    });
-    await arrived;
-    await expect(f.provider.generate(request())).rejects.toMatchObject({
-      code: 'BUSY',
-    });
-    controller.abort('private cancellation reason');
-    await assertion;
-    // Wait for the transport cancellation to settle before testing direct admission.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    hang = false;
-    await expect(f.client.generate(request())).resolves.toMatchObject({
-      completion: 'completed',
-    });
-    expect(remove).toHaveBeenCalled();
-  });
+  it.each(['/api/tags', '/api/chat'])(
+    'propagates client cancellation at %s, closes HTTP and releases listeners/admission',
+    async (route) => {
+      let reached!: () => void;
+      const arrived = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      let hang = true;
+      const f = await fixture((call, res) => {
+        if (call.path !== route || !hang) return;
+        reached();
+        res.write('{');
+        return true;
+      });
+      const controller = new AbortController();
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+      const running = f.client.generate(request({ signal: controller.signal }));
+      const assertion = expect(running).rejects.toMatchObject({
+        code: 'ABORTED',
+      });
+      await arrived;
+      await expect(f.provider.generate(request())).rejects.toMatchObject({
+        code: 'BUSY',
+      });
+      controller.abort('private cancellation reason');
+      await assertion;
+      // Wait for the transport cancellation to settle before testing direct admission.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      hang = false;
+      await expect(f.client.generate(request())).resolves.toMatchObject({
+        completion: 'completed',
+      });
+      expect(remove).toHaveBeenCalled();
+    },
+  );
 
   it('honors cancellation before any request', async () => {
     const f = await fixture();

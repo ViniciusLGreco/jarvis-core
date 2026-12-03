@@ -1,6 +1,6 @@
 # Geração de respostas — Etapas 7.1 e 7.2
 
-Implementação interna em `server/src/answer-generation/`, sem endpoint, consumidor registrado no bootstrap ou alteração do frontend. A 7.1 forneceu contratos/contexto e simulação; a 7.2 acrescenta o adaptador HTTP Ollama exclusivamente local, desabilitado até composição explícita. Nenhum modelo real foi escolhido/carregado nesta rodada. Os componentes não leem ambiente, credenciais ou arquivos; não houve dependência, instalação, download ou telemetria nova.
+Implementação interna em `server/src/answer-generation/`, sem endpoint, consumidor registrado no bootstrap ou alteração do frontend. A 7.1 forneceu contratos/contexto e simulação; a 7.2 acrescenta o adaptador HTTP Ollama exclusivamente local, desabilitado até composição explícita. Nenhuma inferência real foi executada nesta correção. Os componentes não leem ambiente, credenciais ou arquivos; não houve dependência, instalação, download ou telemetria nova.
 
 ## Composição e contrato
 
@@ -53,7 +53,7 @@ Falhas operacionais são `PROVIDER_FAILED`, `TIMEOUT`, `ABORTED` ou `BUSY`. Viol
 
 Testes direcionados cobrem entrada/saída, simulação, contexto vazio/múltiplo, proveniência/deduplicação, orçamento UTF-8, isolamento de instruções, falhas, prazo, cancelamento, drenagem, liberação de listeners/timers e ausência de chamadas de rede nos caminhos exercitados. Resultados e validações completas desta etapa estão em [PROJECT_STATUS.md](PROJECT_STATUS.md). Nenhuma homologação anterior ou E2E com banco foi repetida.
 
-Próximo incremento após a 7.2: selecionar um modelo já disponível localmente e autorizar a primeira validação real de Ollama/modelo com dados sintéticos, recursos e qualidade observados. O provedor simulado continua excluído da composição de produção; endpoints e frontend são etapas separadas. Provedores remotos permanecem fora do escopo.
+Próximo incremento após a correção 7.2: homologar o adaptador com `jarvis-qwen3:teste`, dados sintéticos, recursos e qualidade observados. Ollama `0.40.19` instalado e inferência via CLI desse modelo foram informados pelo responsável; não equivalem à homologação do adaptador e não foram repetidos nesta correção. O provedor simulado continua excluído da composição de produção; endpoints e frontend são etapas separadas. Provedores remotos permanecem fora do escopo.
 
 ## Adaptador Ollama local — Etapa 7.2
 
@@ -61,7 +61,7 @@ Próximo incremento após a 7.2: selecionar um modelo já disponível localmente
 
 | Configuração explícita | Regra |
 | --- | --- |
-| `model` | Obrigatória: nome local simples e tag explícita, por exemplo `nome:tag`; sem URLs, registries, namespaces ou seletores cloud/local fornecidos pelo chamador; até 110 caracteres |
+| `model` | Obrigatória: nome simples e tag convencional explícita, por exemplo `jarvis-qwen3:teste`, `qwen3:1.7b` ou `modelo:Q4_K_M`; letras ASCII, números, pontos, hífens e sublinhados, começando nome/tag por letra ou número; até 110 caracteres no total. Sem URLs, registries, namespaces, espaços ou seletores `:cloud`/`:local` (inclusive variantes de caixa); sem normalização ou sufixo acrescentado |
 | `host` | Somente os literais `127.0.0.1` (padrão) e `::1`; nem `localhost` depende de DNS |
 | `port` | Inteiro entre 1 e 65.535; padrão 11.434 |
 | `contextWindowTokens` | Obrigatório, de 512 a 8.192, inferior ou igual ao máximo informado nos metadados do modelo |
@@ -72,15 +72,16 @@ Os campos externos são estritos: não há configuração de URL base, path, hea
 
 ### Rede e confiança no daemon
 
-Cada chamada usa conexão HTTP dedicada de `node:http`, sem agente global, DNS, autenticação ou redirecionamentos. A lista fechada de rotas é `GET /api/version`, `GET /api/status`, `POST /api/show` e `POST /api/chat`. Não há chamadas de pull, criação, listagem remota, web search, comandos ou instalação. Respostas têm teto de 262.144 bytes e cabeçalhos de 8.192 bytes; exige JSON UTF-8 válido e não aceita conteúdo comprimido ou streaming.
+Cada chamada usa conexão HTTP dedicada de `node:http`, sem agente global, DNS, autenticação ou redirecionamentos. A lista fechada de rotas é `GET /api/version`, `GET /api/status`, `GET /api/tags`, `POST /api/show` e `POST /api/chat`. Não há chamadas de pull, criação, listagem remota, web search, comandos ou instalação. Respostas têm teto de 262.144 bytes e cabeçalhos de 8.192 bytes; exige JSON UTF-8 válido e não aceita conteúdo comprimido ou streaming. A listagem local aceita no máximo 1.024 entradas.
 
 Loopback sozinho não prova inferência local: o Ollama pode encaminhar modelos cloud pela API local, conforme sua [introdução oficial](https://docs.ollama.com/api/introduction). O adaptador verifica, em cada operação e antes de enviar pergunta/documentos:
 
 1. versão exatamente `0.40.19`, base de compatibilidade cujo código publicado foi examinado; versões diferentes são recusadas até revisão, não atualizadas automaticamente;
 2. `/api/status` com `cloud.disabled: true`;
-3. `/api/show` do modelo com sufixo `:local`, sem `remote_host`/`remote_model`, formato GGUF, capacidade `completion`, ausência de conversa embutida e metadados explícitos de arquitetura/janela suficientes.
+3. `/api/tags` com uma única entrada cujo `name` e `model` sejam ambos exatamente o identificador configurado, sem `remote_host`/`remote_model`; ausência gera `MODEL_UNAVAILABLE`, divergência/duplicidade ou indicação remota gera `LOCAL_POLICY_VIOLATION`, antes de show/chat;
+4. `/api/show` com o identificador configurado sem alterações, sem `remote_host`/`remote_model`, formato GGUF, capacidade `completion`, ausência de conversa embutida e metadados explícitos de arquitetura/janela suficientes.
 
-A chamada de chat também usa `nome:tag:local`, evitando encaminhamento de um alias trocado para remoto entre inspeção e geração; respostas com identidade divergente, campos remotos ou tool calls são recusadas. O daemon precisa ser genuíno, confiável e protegido no host: não se atesta um proxy/processo malicioso que falsifique versão/metadados. A [FAQ oficial](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features) documenta desabilitar cloud no servidor, inclusive por `OLLAMA_NO_CLOUD=1`; nenhuma configuração do daemon foi lida ou modificada nesta rodada. Logs e retenção do daemon também exigem revisão antes de dados reais.
+A chamada de chat usa o mesmo identificador exato; respostas com identidade divergente, campos remotos ou tool calls são recusadas. Não há fallback para `:latest`, acréscimo de `:local`, tentativa de outro modelo ou download. O nome/tag, inclusive palavras como `local` em nomes compostos, não prova execução local. Na versão fixada, `:local` é ambíguo como tag e foi relatado pelo responsável como resolvendo para `:latest`; esse seletor é recusado já na configuração. A listagem verifica identidade nominal, sem atestar ou fixar por digest os artefatos entre inspeção e geração. O daemon precisa ser genuíno, confiável e protegido no host: não se atesta um proxy/processo malicioso que falsifique versão/metadados nem mudanças concorrentes de configuração/aliases. A [FAQ oficial](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features) documenta desabilitar cloud no servidor, inclusive por `OLLAMA_NO_CLOUD=1`; nenhuma configuração do daemon foi lida ou modificada nesta rodada. Logs e retenção do daemon também exigem revisão antes de dados reais. Campos da listagem conferidos nos [tipos da versão fixada](https://github.com/ollama/ollama/blob/v0.40.19/api/types.go).
 
 ### Tokens, truncamento e saída
 
@@ -88,7 +89,7 @@ A investigação usou a [API de chat](https://docs.ollama.com/api/chat), o [índ
 
 Mantém-se o orçamento do contexto 7.1 e acrescenta-se o teto de bytes de todas as mensagens. Excesso falha antes do HTTP, preservando integralmente pergunta e referências. `options.num_ctx` configura a janela em tokens e `num_predict` limita a geração; **bytes não são convertidos em tokens e não há garantia de pré-contagem exata**. A versão aceita recebe `truncate: false` e `shift: false`, controles verificados nos [tipos oficiais](https://github.com/ollama/ollama/blob/v0.40.19/api/types.go) e nas rotas da mesma versão: o servidor deve recusar excesso de janela, sem descartar a pergunta, referências ou início do contexto. A compatibilidade real desse comportamento ainda depende da primeira validação do daemon/modelo. Versões antigas que poderiam ignorar campos desconhecidos são recusadas antes do prompt.
 
-Os contadores `prompt_eval_count` e `eval_count` informados pelo Ollama tornam-se `usage.inputTokens` e `usage.outputTokens`, respectivamente. São medições retornadas **depois** da execução; não permitem decidir orçamento previamente. Contadores ausentes continuam ausentes e não se inventa `totalTokens`. `done: true` e `done_reason: stop/length` mapeiam para `completed/output_limit`; saída parcial, motivo desconhecido, identidade inesperada e contadores inválidos são recusados. Campos auxiliares, inclusive thinking e métricas de duração, não entram na resposta da aplicação.
+Os contadores `prompt_eval_count` e `eval_count` informados pelo Ollama tornam-se `usage.inputTokens` e `usage.outputTokens`, respectivamente. São medições retornadas **depois** da execução; não permitem decidir orçamento previamente. Contadores ausentes continuam ausentes e não se inventa `totalTokens`. `done: true` e `done_reason: stop/length` mapeiam para `completed/output_limit`; saída parcial, motivo desconhecido, identidade inesperada e contadores inválidos são recusados. `think: false` permanece fixo somente no adaptador Ollama, sem acrescentar opção ao contrato comum. A resposta exige `message.content` válido e não vazio; `message.thinking` nunca é promovido a resposta final. Conteúdo com delimitadores `<think>`/`</think>`, inclusive raciocínio incompleto, é recusado, sem tentar separar ou aproveitar uma resposta parcial. Campos auxiliares, inclusive thinking e métricas de duração, não entram na resposta da aplicação. Isso não classifica semanticamente raciocínio sem delimitadores.
 
 Instruções confiáveis são uma mensagem `system` própria. Outra mensagem `user` contém JSON com campos separados `question` e `retrievedContext`; o contexto preserva `trust: untrusted`, trechos e referências da 7.1. Conteúdo documental nunca é promovido a system. O adaptador não acrescenta fontes ou fatos ao texto do modelo; a qualidade/aderência de uma resposta real e suas afirmações ainda precisam de avaliação com o modelo escolhido. Não há execução de ferramentas. Contexto vazio gera `NO_RELEVANT_CONTEXT` antes de qualquer HTTP, sem apresentar uma resposta fixa como se tivesse sido gerada pelo modelo.
 
@@ -97,3 +98,9 @@ Instruções confiáveis são uma mensagem `system` própria. Outra mensagem `us
 Além dos códigos 7.1, o contrato inclui `MODEL_UNAVAILABLE`, `SERVER_UNAVAILABLE`, `PROVIDER_HTTP_ERROR`, `INCOMPATIBLE_SERVER`, `LOCAL_POLICY_VIOLATION`, `INPUT_LIMIT_EXCEEDED` e `NO_RELEVANT_CONTEXT`. O cliente preserva somente códigos operacionais permitidos, reconstruindo o erro com mensagem fixa e sem causa/campos do adaptador. Não são registrados prompts, documentos, respostas, URLs, erros HTTP brutos ou motivos externos de cancelamento. Falhas 404 de show/chat não iniciam download; outros erros HTTP não são classificados por leitura de mensagens sensíveis.
 
 Um único prazo cobre inspeção, geração e leitura completa da resposta, inclusive corpo HTTP pendente. Cancelamento/timeout destroem o transporte; timers/listeners são removidos e respostas tardias descartadas. Não há retries ou fila. Isso não garante que o daemon pare imediatamente uma inferência já iniciada; seus recursos pertencem ao servidor local. Os testes usam somente servidores HTTP sintéticos em portas efêmeras dos dois loopbacks, sem Ollama/modelo real ou PostgreSQL. Resultados desta rodada em [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
+### Próxima homologação mínima
+
+Em rodada própria, usar o daemon já instalado e `jarvis-qwen3:teste`, sem pull, alteração de configuração ou bootstrap Nest/banco. Compor `prepareRagContext` → `LlmClient` → `OllamaLlmProvider` somente com pergunta/evidência sintéticas em português e referência conhecida. Configuração inicial explícita: `host: '127.0.0.1'`, `port: 11434`, `model: 'jarvis-qwen3:teste'`, `contextWindowTokens: 2048`, `maxPromptBytes: 4096`, `maxOutputTokens: 256`; pedido com `timeoutMs: 60000`. O próprio adaptador deve recusar versão/cloud/inventário/metadados incompatíveis antes de transmitir o contexto; não relaxar essas verificações para concluir o teste.
+
+Conferir resposta final em português, fidelidade à evidência/referência e contadores realmente retornados; observar duração e recursos sem registrar conteúdo sensível. Complementar com geração limitada, excesso de janela recusado sem truncamento e cancelamento em curso. Inferência via CLI não valida esses caminhos do adaptador. Essa homologação permanece pendente e não instala ou baixa modelos.

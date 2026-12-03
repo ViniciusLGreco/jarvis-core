@@ -18,21 +18,37 @@ const configSchema = z
   .strictObject({
     host: z.enum(['127.0.0.1', '::1']).default('127.0.0.1'),
     port: z.int().min(1).max(65_535).default(11_434),
-    // A local, explicitly tagged name, without registries/paths/source suffixes.
+    // Explicit conventional tag; spelling never proves local execution.
     model: z
       .string()
       .max(110)
-      .regex(/^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/)
-      .refine((model) => !/(?:^|[:._-])(cloud|local)(?:$|[._-])/.test(model)),
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+      // Ollama interprets these as source selectors, not conventional tags.
+      .refine(
+        (model) => model === model.trim() && !/:(cloud|local)$/i.test(model),
+      ),
     contextWindowTokens: z.int().min(512).max(8_192),
     maxPromptBytes: z.int().min(1_024).max(16_384),
     maxOutputTokens: z.int().min(1).max(512).default(256),
   })
   .refine((config) => config.maxOutputTokens < config.contextWindowTokens);
 type Config = z.infer<typeof configSchema>;
-type Route = '/api/version' | '/api/status' | '/api/show' | '/api/chat';
+type Route =
+  '/api/version' | '/api/status' | '/api/tags' | '/api/show' | '/api/chat';
 const counter = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
 const noRemote = z.string().max(0).optional();
+const tagsSchema = z.object({
+  models: z
+    .array(
+      z.object({
+        name: z.string().max(1_024),
+        model: z.string().max(1_024),
+        remote_host: z.string().max(1_024).optional(),
+        remote_model: z.string().max(1_024).optional(),
+      }),
+    )
+    .max(1_024),
+});
 const showSchema = z.object({
   remote_host: noRemote,
   remote_model: noRemote,
@@ -53,7 +69,10 @@ const chatSchema = z.object({
   done_reason: z.enum(['stop', 'length']),
   message: z.object({
     role: z.literal('assistant'),
-    content: validTextSchema.max(65_536),
+    // Never use thinking as a fallback or expose inline reasoning as an answer.
+    content: validTextSchema
+      .max(65_536)
+      .refine((text) => !/<\/?think\s*>/i.test(text)),
     tool_calls: z.array(z.unknown()).max(0).optional(),
     images: z.array(z.unknown()).max(0).optional(),
   }),
@@ -151,7 +170,22 @@ export class OllamaLlmProvider implements LlmProvider {
         .object({ cloud: z.object({ disabled: z.literal(true) }) })
         .safeParse(await call('/api/status'));
       if (!status.success) throw new GenerationError('LOCAL_POLICY_VIOLATION');
-      const wireModel = this.config.model + ':local';
+      const tags = tagsSchema.safeParse(await call('/api/tags'));
+      if (!tags.success) throw new GenerationError('INVALID_RESPONSE');
+      const matches = tags.data.models.filter(
+        (entry) =>
+          entry.name === this.config.model || entry.model === this.config.model,
+      );
+      if (matches.length === 0) throw new GenerationError('MODEL_UNAVAILABLE');
+      if (
+        matches.length !== 1 ||
+        matches[0].name !== this.config.model ||
+        matches[0].model !== this.config.model ||
+        !noRemote.safeParse(matches[0].remote_host).success ||
+        !noRemote.safeParse(matches[0].remote_model).success
+      )
+        throw new GenerationError('LOCAL_POLICY_VIOLATION');
+      const wireModel = this.config.model;
       const model = showSchema.safeParse(
         await call('/api/show', { model: wireModel }),
       );
@@ -190,7 +224,7 @@ export class OllamaLlmProvider implements LlmProvider {
       if (!reply.success) throw new GenerationError('INVALID_RESPONSE');
       const data = reply.data;
       if (
-        ![this.config.model, wireModel].includes(data.model) ||
+        data.model !== wireModel ||
         (data.eval_count !== undefined &&
           data.eval_count > input.settings.maxOutputTokens) ||
         (data.prompt_eval_count !== undefined &&

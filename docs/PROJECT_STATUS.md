@@ -1,5 +1,27 @@
 # Estado do projeto
 
+## Atualização em 02/12/2026 — correção pontual do adaptador Ollama 7.2
+
+Partida confirmada em `main`, HEAD `cffee45`, Git limpo. O responsável informou Ollama `0.40.19` instalado, `jarvis-qwen3:teste` disponível e testado por inferência real via CLI, resposta adequada em português sem Thinking e resolução indevida de `jarvis-qwen3:local` para `:latest`. Essas informações não foram verificadas novamente nesta correção e não constituem homologação do adaptador. Lidos contratos, implementação, testes, ambos os `AGENTS.md` e documentação de arquitetura/decisões/segurança/roadmap.
+
+O adaptador agora aceita nomes simples com tags convencionais explícitas, inclusive `:teste`, `:1.7b` e `:Q4_K_M`, sem acrescentar sufixo ou normalizar o identificador. Seletores ambíguos `:local`/`:cloud`, URLs, namespaces, espaços e tags múltiplas são recusados na configuração. Nome/tag não comprova execução local. Em cada geração, após versão exata e cloud desabilitado, `GET /api/tags` local exige uma única entrada com `name` e `model` exatamente iguais ao configurado e sem indicação remota; só então seguem show/chat com o mesmo identificador. Modelo ausente não dispara download nem fallback, e a identidade da resposta também precisa ser exata.
+
+`think: false` já existia e foi preservado no adaptador, sem alterar o contrato dos demais provedores. A saída exige conteúdo final não vazio; `message.thinking` nunca é promovido a resposta e delimitadores de raciocínio inline são recusados. Permanecem loopback literal IPv4/IPv6, versão `0.40.19`, cloud desabilitado, metadados GGUF/completion locais, proibição de redirects/proxies/downloads, limites de entrada/geração/cabeçalhos/corpo, recusa de truncamento, prazo único/cancelamento, erros sanitizados e bloqueio global de provedores remotos. A verificação é nominal: não fixa artefatos por digest nem atesta um daemon malicioso ou mudanças concorrentes de configuração/modelos.
+
+| Validação executada nesta correção | Resultado |
+| --- | --- |
+| Direcionados em `server/`: `npm.cmd test -- src/answer-generation/ --maxWorkers=1` | Versão final: 205/205 em quatro arquivos, incluindo 128 casos do adaptador; rodada anterior de 204/204 antes de ampliar cancelamento para a inspeção local |
+| Suíte completa backend: `npm.cmd test -- --maxWorkers=1 --reporter=default --reporter=json --outputFile=../.cache/etapa-7.2-correcao/backend-tests-unsandboxed.json` | Fora do sandbox: 1.525/1.525 em 36 arquivos, sem falhas/skips, 271,59 s |
+| Tentativa completa backend no sandbox, mesmo comando com `backend-tests.json` | 1.524/1.525, 276,32 s; único erro `EPERM` em `realpath C:\Users\Pichau` no teste existente de evidências. A repetição completa fora do sandbox passou, inclusive esse teste |
+| Suíte completa raiz: `npm.cmd test` | Fora do sandbox: 162/162, sem falhas/skips, 4,20 s; tentativa no sandbox: 161/162 por `CDP_TIMEOUT_Page.enable` no Chrome. Inclui API sintética local, Vue e workers reais |
+| TypeScript | `server/`: `node_modules/.bin/tsc.cmd --noEmit --incremental false`; raiz: `node_modules/.bin/tsc.cmd -p tsconfig.node.json --noEmit --incremental false`; ambos aprovados; build frontend também executa `vue-tsc -b` |
+| Builds e lint | `npm.cmd run build` e `npm.cmd run lint` aprovados nos dois pacotes. Mantidos avisos conhecidos de SAX/`stream` no build frontend e PDF.js nos testes Node |
+| Revisão | Prettier dos dois arquivos TypeScript, `git diff --check`, escopo/diff, controles preservados e links locais revistos; sem arquivos novos não rastreados |
+
+As regressões exercitam tags convencionais, modelo inexistente, recusa de `:local` antes da resolução para `:latest`, listagem inconsistente/duplicada/remota, troca de disponibilidade entre operações, identidade divergente no chat, Thinking desabilitado, saída somente de raciocínio, ausência de pull/fallback, IPv4/IPv6, redirects/proxies e prazo/cancelamento durante a inspeção e geração. Os servidores são sintéticos e usam portas efêmeras de loopback. Os testes de infraestrutura E2E continuam sendo unitários/simulações: o executor operacional não foi acionado, sem Docker, PostgreSQL ou migrações. Relatórios JSON ignorados em `.cache/etapa-7.2-correcao/` preservam as duas execuções completas do backend.
+
+Nenhum daemon/modelo real foi acessado; sem inferência real do adaptador, download, instalação, alteração de ambiente/credenciais, telemetria ou push. Frontend, dependências/lockfiles, migrações e ambos os `AGENTS.md` preservados; `synchronize` e `migrationsRun` continuam `false`. Documentação/fontes públicas da API consultadas sem enviar conteúdo do projeto. Próximo procedimento mínimo: homologar `LlmClient` + adaptador com `jarvis-qwen3:teste` já disponível, dados sintéticos em português, versão/cloud/inventário/metadados validados pelo próprio adaptador, resposta/referências/contadores, limite de geração, janela sem truncamento e cancelamento observados. Configuração inicial e limites em [ANSWER_GENERATION.md](ANSWER_GENERATION.md#próxima-homologação-mínima). Essa execução real permanece pendente.
+
 ## Atualização em 02/12/2026 — Etapa 7.2: adaptador Ollama local
 
 Partida confirmada em `main`, HEAD real `06e518be3575131878590635dcd37a65e6954941`, Git limpo. Relidos `AGENTS.md` da raiz/servidor, contratos, contexto, timeout/cancelamento, política remota e documentação 7.1, arquitetura/decisões/segurança/roadmap. Nenhuma homologação anterior foi repetida. A tarefa não dependeu de telemetria de produção; Observe não foi instalado/conectado.

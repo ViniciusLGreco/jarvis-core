@@ -91,7 +91,7 @@ O procedimento central, incluindo as diferenças para uma instalação existente
 
 ## Arquitetura futura
 
-A 7.2 adiciona adaptador real para a API Ollama exclusivamente local, ainda sem ativação ou modelo escolhido. Consome o contrato/contexto 7.1; não há endpoints novos, frontend, memória ou ferramentas. A referência abaixo a conectar provedor foi atendida por esse adaptador interno; validação com um modelo local real permanece pendente. Configurações e limites em [ANSWER_GENERATION.md](ANSWER_GENERATION.md#adaptador-ollama-local--etapa-72).
+A 7.2 adiciona adaptador real para a API Ollama exclusivamente local, ainda sem ativação automática. A correção pontual aceita tags convencionais sem acrescentar `:local`, confere a identidade exata pela listagem local antes de show/chat e mantém Thinking desabilitado. Consome o contrato/contexto 7.1; não há endpoints novos, frontend, memória ou ferramentas. A referência abaixo a conectar provedor foi atendida por esse adaptador interno; a homologação real do adaptador com `jarvis-qwen3:teste` permanece pendente, embora disponibilidade/inferência via CLI tenham sido informadas pelo responsável. Configurações e limites em [ANSWER_GENERATION.md](ANSWER_GENERATION.md#adaptador-ollama-local--etapa-72).
 
 A Etapa 7.1 implementa a fundação interna de geração, sem resposta real de IA: contexto com referências e orçamento em bytes, papéis separados, provedor abstrato e simulação determinística. Detalhes, política de envio remoto e limites em [ANSWER_GENERATION.md](ANSWER_GENERATION.md). A referência histórica abaixo a RAG como futuro passa a significar conectar/avaliar um provedor real e integrar um consumidor.
 
