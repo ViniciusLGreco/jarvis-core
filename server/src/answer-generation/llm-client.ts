@@ -45,6 +45,11 @@ export class LlmClient {
     return this.run(request, 'simulation') as Promise<SimulationLlmResult>;
   }
 
+  /** Wait for an adapter still settling after caller timeout/cancellation. */
+  async whenIdle(): Promise<void> {
+    await this.active?.catch(() => {});
+  }
+
   private async run(
     request: unknown,
     purpose: 'production' | 'simulation',

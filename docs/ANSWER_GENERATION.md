@@ -1,10 +1,10 @@
-# Geração de respostas — Etapas 7.1 e 7.2
+# Geração de respostas — Etapas 7.1 a 7.3
 
-Implementação interna em `server/src/answer-generation/`, sem endpoint, consumidor registrado no bootstrap ou alteração do frontend. A 7.1 forneceu contratos/contexto e simulação; a 7.2 acrescenta o adaptador HTTP Ollama exclusivamente local, desabilitado até composição explícita. Nenhuma inferência real foi executada nesta correção. Os componentes não leem ambiente, credenciais ou arquivos; não houve dependência, instalação, download ou telemetria nova.
+Implementação interna em `server/src/answer-generation/`, sem endpoint, consumidor registrado no bootstrap ou alteração do frontend. A 7.1 forneceu contratos/contexto e simulação; a 7.2 acrescenta o adaptador HTTP Ollama exclusivamente local; a 7.3 compõe recuperação e geração em `RagAnswerService`, somente por configuração explícita. A homologação 7.2 foi concluída na rodada anterior; não houve nova inferência real nesta implementação 7.3. Não foram adicionados leitura de ambiente/credenciais, dependências, instalação, download ou telemetria.
 
 ## Composição e contrato
 
-O consumidor interno reutiliza `KnowledgeRetrievalService.search(question, options)` e entrega seus resultados a `prepareRagContext(question, matches, options)`. A função é pura e não refaz embeddings, busca SQL ou autorização de acesso aos conhecimentos. O chamador deve usar resultados obtidos pelo serviço existente dentro do escopo autorizado; a validação estrutural não autentica a origem de um objeto arbitrário nem reconsulta revisão/soft delete depois da recuperação.
+O consumidor interno 7.3 reutiliza `KnowledgeRetrievalService.search(question, options)` e entrega seus resultados a `prepareRagContext(question, matches, options)`, depois a `LlmClient` com `OllamaLlmProvider`. O montador é puro e não refaz embeddings, busca SQL ou autorização de acesso aos conhecimentos. O chamador deve usar a instância compartilhada existente dentro do escopo autorizado; a validação estrutural não autentica a origem de um objeto arbitrário nem reconsulta revisão/soft delete depois da recuperação.
 
 `LlmProvider` declara identidade (`providerId`, `modelId`, `execution`: `simulation`, `local` ou `remote`) e `generate(LlmRequest)`. A entrada contém:
 
@@ -57,7 +57,57 @@ Falhas operacionais são `PROVIDER_FAILED`, `TIMEOUT`, `ABORTED` ou `BUSY`. Viol
 
 Testes direcionados cobrem entrada/saída, simulação, contexto vazio/múltiplo, proveniência/deduplicação, orçamento UTF-8, isolamento de instruções, falhas, prazo, cancelamento, drenagem, liberação de listeners/timers e ausência de chamadas de rede nos caminhos exercitados. Resultados e validações completas desta etapa estão em [PROJECT_STATUS.md](PROJECT_STATUS.md). Nenhuma homologação anterior ou E2E com banco foi repetida.
 
-Próximo incremento após a correção de referências 7.2: retomar a homologação com `jarvis-qwen3:teste`, dados sintéticos, recursos e qualidade observados. A rodada anterior confirmou geração real pelo adaptador com fatos sintéticos corretos, mas omitiu os UUIDs de fontes solicitados e foi encerrada com `RESPONSE_REFERENCES_OMITTED`. O registro dessa rodada foi inspecionado; não houve nova inferência real nesta correção. O provedor simulado continua excluído da composição de produção; endpoints e frontend são etapas separadas. Provedores remotos permanecem fora do escopo.
+Histórico da correção 7.2: a primeira inferência acertou os fatos, mas omitiu os UUIDs pedidos e foi encerrada como `RESPONSE_REFERENCES_OMITTED`. A homologação posterior do novo contrato retornou `[R1]`/`[R2]` e passou nos cenários sintéticos, incluindo limites e interrupções; o suporte continuou `unverified`. A 7.3 implementa a composição interna com recuperação real existente; sua homologação operacional conjunta permanece pendente. O provedor simulado continua excluído da produção; endpoints e frontend são etapas separadas. Provedores remotos permanecem fora do escopo.
+
+## Orquestração RAG interna — Etapa 7.3
+
+`RagAnswerService` recebe a instância de `KnowledgeRetrievalService` já usada por recuperação/indexação/reconciliação e uma configuração estrita com `ollama`, `maxContextBytes` e `minSimilarity`. Ele não cria nem configura outro E5, não lê ambiente e não é registrado no bootstrap geral. O proprietário da aplicação pode compor uma instância interna sem executar I/O no construtor:
+
+```ts
+const rag = new RagAnswerService(existingRetrieval, {
+  ollama: {
+    host: '127.0.0.1', port: 11434, model: 'jarvis-qwen3:teste',
+    contextWindowTokens: 2048, maxPromptBytes: 4096, maxOutputTokens: 256,
+  },
+  maxContextBytes: 2048,
+  minSimilarity: 0.7,
+});
+const result = await rag.answer('Pergunta dentro do escopo autorizado', {
+  limit: 5, timeoutMs: 60000,
+  settings: { temperature: 0, maxOutputTokens: 256 },
+});
+// No encerramento desta composição: await rag.close().
+// O ciclo de vida do E5 continua pertencendo ao KnowledgeRetrievalService.
+```
+
+`answer(question, options)` valida a pergunta com o contrato 7.1 antes de qualquer trabalho. As opções são estritas: `limit` de 1 a 20 (padrão 10), `sourceType` opcional dos tipos existentes, `timeoutMs` de 1 a 60.000 (padrão 10.000), `signal` opcional e `settings` 7.1. Limite de contexto e limiar são obrigatórios no construtor e preservam os intervalos do montador; o objeto `ollama` passa pela validação original 7.2. Não há entrada para um provedor arbitrário ou remoto. O modelo é explícito e a versão continua fixada em `0.40.19` pelo adaptador.
+
+Fluxo: pergunta → recuperação E5/visão publicada existente → seleção por relevância/deduplicação/bytes → cliente LLM → adaptador local. Vetores não passam pelo orquestrador. Somente os trechos selecionados vão ao modelo; o manifesto de recuperadas fica no backend. Não há histórico, ferramentas, logs de conteúdo, retry, fila, nova consulta de conteúdo ou infraestrutura.
+
+| Resultado | Contrato |
+| --- | --- |
+| `status: no_evidence` | Nada recuperado, nenhum trecho relevante ou nenhum que caiba. Retorna `references` com recuperadas preservadas, `provided/cited` vazios e suporte `unverified`; não tem texto/consumo fabricado nem chama o LLM |
+| `status: generated` | Geração encerrada; preserva `text`, `provider`, `completion`, `purpose: production`, `references` e `usage` realmente retornados. Pode ter citações `missing`/`invalid` e **não** significa suporte factual aprovado |
+| `status: incomplete` | `completion: output_limit`; preserva o texto parcial sem apresentá-lo como resposta completa |
+| `status: refused` | Preserva uma conclusão `refused` do contrato LLM, sem promover o texto a resposta completa |
+
+As referências continuam no contrato 7.2, incluindo fonte, geração, índice e offsets UTF-16 exatos, recuperadas/disponibilizadas/citadas e rótulos desconhecidos. `support: unverified` é preservado mesmo com marcadores válidos. Ausência da avaliação obrigatória do resultado Ollama é falha de geração. Não há correção automática do texto ou acréscimo de fontes. Contadores ausentes continuam ausentes; bytes UTF-8 não são tokens. `num_ctx`, `num_predict`, os tetos de mensagens e a recusa de truncamento permanecem no adaptador; um contexto que caiba no orçamento do montador ainda pode ser recusado pelo teto de mensagens completas, sem ajuste silencioso.
+
+### Prazo, admissão e encerramento da 7.3
+
+Um único deadline monotônico cobre recuperação, montagem e geração. Cada componente recebe o mesmo cancelamento derivado e somente o tempo restante; a geração não ganha um novo prazo completo. Tempo esgotado ou cancelamento retornam `RagAnswerError` com `TIMEOUT`/`ABORTED` e abortam o transporte/espera. Não se promete término instantâneo de ONNX, SQL ou inferência no daemon.
+
+O orquestrador aguarda `retrieval.whenIdle()` antes de passar à geração e `LlmClient.whenIdle()` antes de liberar sua admissão. O cliente LLM recebeu apenas esse método de espera, sem mudar seus controles. Após timeout, a espera pública pode terminar antes da drenagem; `whenIdle()`/`close()` continuam aguardando. A trava no processo por identidade da instância compartilhada impede outro RAG durante todas as fases, inclusive entre composições distintas, sem criar outro E5. A indexação continua usando sua admissão E5 existente, sem uma nova fila ou coordenação distribuída.
+
+`close()` é terminal/idempotente, cancela a operação própria e aguarda sua drenagem; `onModuleDestroy()` delega a ele se o proprietário o registrar explicitamente. O serviço não fecha nem reconfigura a recuperação compartilhada. Liberação do E5, guarda de 3 GiB, CPU/threads e cache continuam nos componentes existentes. Falha da espera de drenagem torna esta composição terminal (`DRAIN_FAILED`), sem readmissão. Esperar drenagem não é autorização para matar processos do usuário ou forçar interrupção nativa.
+
+Falhas de recuperação, inclusive configuração E5 ausente, embeddings/SQL ou metadados inválidos, tornam-se `RETRIEVAL_FAILED`; falhas do cliente/adaptador são `LLM_FAILED`. Também existem `INVALID_QUESTION`, `INVALID_OPTIONS`, `INVALID_CONFIGURATION`, `BUSY` e `CLOSED`. Mensagens são fixas e códigos pertencem a lista fechada; causas nativas, perguntas, documentos, vetores e configurações não são retornados ou registrados. Ausência de evidência é resultado explícito e não uma falha mascarada de geração.
+
+Invalidação/soft delete anteriores à leitura são filtrados pela visão publicada e JOIN à fonte ativa já existentes. A composição não revalida registros durante a geração nem congela a revisão até a resposta: uma alteração posterior à recuperação exige política futura de revalidação, não um novo fato inferido a partir do formato da referência.
+
+### Homologação operacional pendente da 7.3
+
+Validar, em rodada separada autorizada, a cadeia completa com a instância E5 compartilhada, conhecimentos exclusivamente sintéticos em PostgreSQL isolado e o Ollama local já homologado. Confirmar isolamento/credenciais sem expô-las, RAM por Node, listeners loopback, versão/cloud/modelo e orçamentos conservadores antes de enviar contexto. Não há autorização de Docker, banco principal, downloads ou migrações implícita nesta implementação. Medir o prazo total, RAM conjunta E5/Ollama, referências/fatos, ausência de evidência e exclusões, saída incompleta, timeout/cancelamento com SQL/nativo em curso e drenagem antes da readmissão. Conferir liberação no encerramento correto de cada proprietário; não fechar o E5 compartilhado apenas porque um consumidor RAG terminou. Os testes abaixo e em [PROJECT_STATUS.md](PROJECT_STATUS.md) são determinísticos e não substituem essa homologação conjunta.
 
 ## Adaptador Ollama local — Etapa 7.2
 
@@ -130,4 +180,4 @@ Em rodada própria, usar o daemon já instalado e `jarvis-qwen3:teste`, sem pull
 
 Compor `prepareRagContext` → `LlmClient` → `OllamaLlmProvider` somente com pergunta/evidência sintéticas em português e referência conhecida. Configuração inicial explícita: `host: '127.0.0.1'`, `port: 11434`, `model: 'jarvis-qwen3:teste'`, `contextWindowTokens: 2048`, `maxPromptBytes: 4096`, `maxOutputTokens: 256`; pedido com `timeoutMs: 60000`. O próprio adaptador deve recusar versão/cloud/inventário/metadados incompatíveis antes de transmitir o contexto; não relaxar essas verificações para concluir o teste. Ajustar a verificação do roteiro para esperar o contexto com `citationId` e a extensão `references`, sem reutilizar a comparação antiga de payload como se ainda fosse idêntico.
 
-Conferir resposta final em português, contadores realmente retornados e `references`: marcadores explícitos resolvidos apenas contra `provided`, sem desconhecidos; manifesto/geração/offsets devem corresponder ao preparo. Depois, conferir cada afirmação com os trechos sintéticos: `support: unverified` permanece mesmo com `status: present`, até revisão externa. Omissão deve produzir `status: missing` e `cited: []`, nunca citações acrescentadas pelo roteiro. Observar duração, RAM e liberação automática em `/api/ps`. Em uma única rodada, complementar com geração limitada, excesso de entrada recusado sem truncamento, timeout e cancelamento em curso; interromper na primeira falha sem retry. Inferência via CLI não valida esses caminhos do adaptador. A nova homologação permanece pendente e não instala ou baixa modelos.
+Conferir resposta final em português, contadores realmente retornados e `references`: marcadores explícitos resolvidos apenas contra `provided`, sem desconhecidos; manifesto/geração/offsets devem corresponder ao preparo. Depois, conferir cada afirmação com os trechos sintéticos: `support: unverified` permanece mesmo com `status: present`, até revisão externa. Omissão deve produzir `status: missing` e `cited: []`, nunca citações acrescentadas pelo roteiro. Observar duração, RAM e liberação automática em `/api/ps`. Em uma única rodada, complementar com geração limitada, excesso de entrada recusado sem truncamento, timeout e cancelamento em curso; interromper na primeira falha sem retry. Inferência via CLI não valida esses caminhos do adaptador. Esse procedimento 7.2 foi executado com aprovação antes da 7.3; a homologação conjunta descrita na seção 7.3 ainda está pendente. Nenhum procedimento instala ou baixa modelos automaticamente.
