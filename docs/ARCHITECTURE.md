@@ -25,6 +25,7 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | `knowledge/knowledge-indexing.service.ts` | Indexação 6.7 após gravação/commit, fila volátil de IDs limitada, prepare → embedDocument → publish, compartilhando sessão/admissão com recuperação; ativação explícita e falhas independentes do HTTP |
 | `knowledge/knowledge-reconciliation.service.ts` | Reconciliação 6.8 após bootstrap sem bloqueá-lo: descoberta de pendências por UUID em páginas, admissão e conclusão na fila existente, nova varredura a cada cinco minutos e retomada sem checkpoint persistente |
 | `answer-generation/` | Fundação interna 7.1: contrato LLM/Zod, seleção pura de contexto da recuperação existente, cliente com prazo/cancelamento e bloqueio remoto; somente provedor simulado explícito, sem registro no bootstrap ou consumidor de produção |
+| `answer-generation/ollama-llm.provider.ts` | Adaptador 7.2 HTTP local, configuração explícita e desabilitado por padrão; loopback literal, versão/política cloud/modelo verificados, janela/bytes separados e recusa de truncamento; sem daemon ou modelo real executado nesta rodada |
 | `database/migration-options.ts` | Fábrica de opções explícitas, sem carregar ambiente, ler credenciais ou conectar |
 | `database/data-source.ts` | Adaptador CLI independente; carrega ambiente e senha, delegando opções à fábrica |
 | `compose.provision.yaml` | Serviço PostgreSQL exclusivo para instalações novas, com parâmetros obrigatórios |
@@ -89,6 +90,8 @@ Na validação descartável, o PowerShell cria credenciais e diretório com ACL 
 O procedimento central, incluindo as diferenças para uma instalação existente, está em [PROVISIONING.md](PROVISIONING.md). O verificador de catálogos não substitui autenticação real, migrações ou testes de persistência. Os componentes de isolamento E2E foram implementados e validados por simulações na Etapa 3.11.4A; a integração real permanece bloqueada. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
 
 ## Arquitetura futura
+
+A 7.2 adiciona adaptador real para a API Ollama exclusivamente local, ainda sem ativação ou modelo escolhido. Consome o contrato/contexto 7.1; não há endpoints novos, frontend, memória ou ferramentas. A referência abaixo a conectar provedor foi atendida por esse adaptador interno; validação com um modelo local real permanece pendente. Configurações e limites em [ANSWER_GENERATION.md](ANSWER_GENERATION.md#adaptador-ollama-local--etapa-72).
 
 A Etapa 7.1 implementa a fundação interna de geração, sem resposta real de IA: contexto com referências e orçamento em bytes, papéis separados, provedor abstrato e simulação determinística. Detalhes, política de envio remoto e limites em [ANSWER_GENERATION.md](ANSWER_GENERATION.md). A referência histórica abaixo a RAG como futuro passa a significar conectar/avaliar um provedor real e integrar um consumidor.
 

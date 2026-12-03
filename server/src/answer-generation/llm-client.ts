@@ -3,6 +3,7 @@ import {
   llmRequestSchema,
   llmResultSchema,
   providerIdentitySchema,
+  providerFailureCodeSchema,
   type LlmProvider,
   type LlmProviderIdentity,
   type ProductionLlmResult,
@@ -96,8 +97,13 @@ export class LlmClient {
             signal: controller.signal,
             timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
           });
-        } catch {
+        } catch (error) {
           check();
+          if (error instanceof GenerationError) {
+            const code = providerFailureCodeSchema.safeParse(error.code);
+            // Reconstruct fixed diagnostics; never preserve message/cause/fields.
+            if (code.success) throw new GenerationError(code.data);
+          }
           throw new GenerationError('PROVIDER_FAILED');
         }
         check();

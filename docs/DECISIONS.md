@@ -123,6 +123,12 @@ Escolhidos contrato interno por interface/Zod e composição explícita, sem SDK
 
 `LlmClient.generate` recusa simulação; `simulate` exige provedor de simulação e retorna discriminante próprio. Execução remota é sempre recusada antes de entregar dados. Uma futura autorização exige aprovação explícita, destino/modelo, escopo/minimização, retenção/treinamento e revisão de credenciais/transporte. Timeout/cancelamento limitam espera, propagam sinal e descartam respostas tardias, mantendo admissão até o adaptador terminar. Não há retries ou logs de conteúdo. Implementação e limitações em [ANSWER_GENERATION.md](ANSWER_GENERATION.md).
 
+## Adaptador Ollama local — Etapa 7.2
+
+Adotado adaptador interno por `node:http`, sem SDK/dependência nova, daemon ou modelo instalado. A configuração é um objeto explícito; ausente, a fábrica retorna `undefined`. Host aceita somente os literais 127.0.0.1/::1, com rotas fechadas, conexão dedicada e sem redirects. Como o daemon local também pode encaminhar à nuvem, exigem-se status cloud desabilitado, metadados GGUF locais e seleção `:local`. A versão publicada `0.40.19` foi examinada como base de compatibilidade e é a única aceita até revisão; não se afirma que seja a versão instalada no host.
+
+Não foi encontrada pré-tokenização pública confiável nem selecionado tokenizer/modelo real. Escolhidos limite de bytes para mensagens completas, `num_ctx` explícito e `truncate: false`/`shift: false`, sem equiparar bytes a tokens. Consumo captura apenas contadores realmente informados pelo daemon. Erros operacionais novos atravessam o cliente somente por lista permitida e reconstrução sanitizada. Nenhuma ativação, simulação disfarçada, endpoint ou acesso ao banco. Contrato, fontes primárias e limitações em [ANSWER_GENERATION.md](ANSWER_GENERATION.md#adaptador-ollama-local--etapa-72).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
@@ -133,6 +139,6 @@ Escolhidos contrato interno por interface/Zod e composição explícita, sem SDK
 - Integração progressiva do frontend e validações da interface.
 - CI, implantação, backups, restauração e observabilidade com revisão dos dados coletados.
 
-Não há decisão confirmada sobre fornecedor de LLM, serviço de observabilidade ou plataforma de implantação. O schema vetorial 6.4 de 384 dimensões foi homologado exclusivamente em descartável, sem aplicação no principal. O adaptador local adotado na 6.3 não autoriza novos modelos ou fornecedores. A menção a Observe em `server/AGENTS.md` e no README genérico do servidor não representa adoção ou autorização de instalação.
+Ollama local foi escolhido como adaptador na 7.2; nenhum modelo de linguagem específico foi selecionado ou executado. Não há decisão confirmada sobre serviço de observabilidade ou plataforma de implantação. O schema vetorial 6.4 de 384 dimensões foi homologado exclusivamente em descartável, sem aplicação no principal. O adaptador E5 adotado na 6.3 não autoriza novos modelos ou fornecedores. A menção a Observe em `server/AGENTS.md` e no README genérico do servidor não representa adoção ou autorização de instalação.
 
 Ao confirmar uma nova decisão, registrar problema, alternativas relevantes, opção autorizada, consequências e validação. Não promover propostas deste documento a decisões confirmadas sem aprovação correspondente.

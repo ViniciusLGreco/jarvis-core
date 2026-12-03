@@ -1,8 +1,12 @@
 # Segurança e proteção de dados
 
+## Adaptador local — Etapa 7.2
+
+O adaptador Ollama não aceita URL arbitrária: somente IP literal de loopback e porta válida, com rotas fixas, sem DNS, proxy global, credenciais, redirects ou download. Antes de enviar conteúdo, exige versão compatível examinada, cloud desabilitado e metadados de modelo local; show/chat usam seletor `:local`. Ausência de configuração continua desabilitada e o bloqueio global de provedores remotos permanece. Instruções e dados mantêm papéis separados; não há ferramentas ou logs de conteúdo. O daemon local é uma fronteira de confiança: sua identidade, logs, configuração e artefatos devem ser revisados antes da primeira operação real. Nenhum daemon/modelo ou configuração real foi acessado nesta implementação. [Detalhes e limites](ANSWER_GENERATION.md#adaptador-ollama-local--etapa-72).
+
 ## Fundação de geração — Etapa 7.1
 
-Os componentes internos de geração não registram conteúdo nem leem arquivos/segredos, e não há provedor real ou rede implementados. O único provedor fornecido é simulação explícita, recusada no caminho de produção. Documentos recuperados são dados não confiáveis em campo separado, sem poder substituir as instruções fixas do sistema. Isso não atesta resistência de um futuro modelo real a prompt injection ou classificação de segredos presentes em conhecimentos.
+Registro da entrega 7.1: os componentes internos de geração não registravam conteúdo nem liam arquivos/segredos, e ainda não havia provedor real ou rede implementados. O único provedor fornecido era simulação explícita, recusada no caminho de produção. Documentos recuperados são dados não confiáveis em campo separado, sem poder substituir as instruções fixas do sistema. Isso não atesta resistência de um modelo real a prompt injection ou classificação de segredos presentes em conhecimentos.
 
 Envio remoto é recusado antes da chamada ao adaptador. Eventual liberação exige aprovação explícita do responsável, destino/modelo identificados, escopo/minimização, política de retenção/treinamento e revisão de credenciais/transporte. Nenhuma configuração habilita esse envio na 7.1. Contratos, testes e limitações em [ANSWER_GENERATION.md](ANSWER_GENERATION.md).
 

@@ -4,6 +4,7 @@ import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
 import {
+  GenerationError,
   llmRequestSchema,
   llmResultSchema,
   type LlmProvider,
@@ -49,6 +50,25 @@ describe('Provider-independent LLM contract and guarded client', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('preserves allowlisted provider codes while reconstructing fixed safe errors', async () => {
+    const f = fixture();
+    const error = new GenerationError('MODEL_UNAVAILABLE');
+    error.message = 'synthetic private provider body';
+    error.cause = new Error('synthetic private cause');
+    f.generate.mockRejectedValue(error);
+    const caught = await f.client
+      .generate(request())
+      .catch((value: unknown) => value);
+    expect(caught).toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+    expect(caught).not.toBe(error);
+    expect(caught).not.toHaveProperty('cause');
+    expect(String(caught)).not.toContain('synthetic private');
+    f.generate.mockRejectedValue(new GenerationError('INVALID_PROVIDER'));
+    await expect(f.client.generate(request())).rejects.toMatchObject({
+      code: 'PROVIDER_FAILED',
+    });
   });
 
   it('passes separated roles/data, conservative defaults, remaining timeout and a private signal', async () => {

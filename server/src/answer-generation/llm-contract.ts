@@ -84,7 +84,7 @@ export type LlmRequest = z.infer<typeof llmRequestSchema>;
 
 export const providerIdentitySchema = z.strictObject({
   providerId: z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/),
-  modelId: z.string().regex(/^[a-zA-Z0-9._/-]{1,120}$/),
+  modelId: z.string().regex(/^[a-zA-Z0-9._/:-]{1,120}$/),
   execution: z.enum(['simulation', 'local', 'remote']),
 });
 export type LlmProviderIdentity = z.infer<typeof providerIdentitySchema>;
@@ -121,7 +121,22 @@ export interface LlmProvider {
   generate(request: LlmRequest): Promise<LlmResult>;
 }
 
+/** Only these operational codes may cross a trusted adapter boundary. */
+export const providerFailureCodeSchema = z.enum([
+  'MODEL_UNAVAILABLE',
+  'SERVER_UNAVAILABLE',
+  'PROVIDER_HTTP_ERROR',
+  'INCOMPATIBLE_SERVER',
+  'LOCAL_POLICY_VIOLATION',
+  'INPUT_LIMIT_EXCEEDED',
+  'NO_RELEVANT_CONTEXT',
+  'INVALID_RESPONSE',
+  'TIMEOUT',
+  'ABORTED',
+]);
+
 export type GenerationErrorCode =
+  | z.infer<typeof providerFailureCodeSchema>
   | 'INVALID_REQUEST'
   | 'INVALID_CONTEXT'
   | 'INVALID_PROVIDER'
