@@ -1,5 +1,11 @@
 # Segurança e proteção de dados
 
+## Fundação de geração — Etapa 7.1
+
+Os componentes internos de geração não registram conteúdo nem leem arquivos/segredos, e não há provedor real ou rede implementados. O único provedor fornecido é simulação explícita, recusada no caminho de produção. Documentos recuperados são dados não confiáveis em campo separado, sem poder substituir as instruções fixas do sistema. Isso não atesta resistência de um futuro modelo real a prompt injection ou classificação de segredos presentes em conhecimentos.
+
+Envio remoto é recusado antes da chamada ao adaptador. Eventual liberação exige aprovação explícita do responsável, destino/modelo identificados, escopo/minimização, política de retenção/treinamento e revisão de credenciais/transporte. Nenhuma configuração habilita esse envio na 7.1. Contratos, testes e limitações em [ANSWER_GENERATION.md](ANSWER_GENERATION.md).
+
 ## Proteções atuais
 
 - Autenticação Bearer de proprietário único: guard global nega acesso por padrão; somente `GET /api/v1/health` é público. Knowledge exige credencial em todos os métodos, antes da validação e do acesso ao repositório. O contrato dos consumidores autorizados é preservado.

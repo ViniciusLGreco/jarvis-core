@@ -90,6 +90,8 @@ A espera pela leitura tem prazo de dez segundos. SQL já submetido não é cance
 
 ### Validação e próxima homologação
 
+Atualização documental de 02/12/2026: na abertura da 7.1, o responsável informou que a reconciliação após reinício já integra o sistema. Esse é contexto fornecido pelo responsável, sem novo relatório operacional examinado ou repetição da homologação. As pendências abaixo descrevem o estado registrado na implementação 6.8, não uma solicitação de nova execução nesta etapa. Consulte o [registro atual](PROJECT_STATUS.md).
+
 Testes offline verificam contrato SQL e metadados simulados, paginação, capacidade, idempotência, falhas, shutdown, reconfiguração e recriação de instâncias sobre a mesma persistência simulada. Também compõem reconciliador, fila, cliente de embeddings e publicação existentes com ONNX/SQL simulados. Isso não comprova execução PostgreSQL, recuperação de um backend realmente reiniciado, plano/custo ou uso contínuo. Resultados e comandos em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 Próxima homologação, com autorização própria: reinício real de processo em descartável com fontes pendentes/gerações válidas, descoberta automática sem duplicação desnecessária, atualização/soft delete concorrentes, fila cheia, falhas, recursos e cleanup existentes. Nenhum Docker, PostgreSQL ou ONNX real foi executado na implementação 6.8. A ativação em ambiente de uso contínuo continua pendente de decisão e validação; não aplicar automaticamente migrações ou operar no principal.

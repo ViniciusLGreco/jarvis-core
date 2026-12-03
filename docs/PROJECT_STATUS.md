@@ -1,5 +1,35 @@
 # Estado do projeto
 
+## Atualização em 02/12/2026 — Etapa 7.1: fundação interna de geração
+
+Partida confirmada em `main`, HEAD real `1a1a8837a3b7717852cb989033e3b884d9854801`, Git limpo. Lidos `AGENTS.md` da raiz/servidor, arquitetura, decisões, segurança, roadmap e registros 6.8. A implementação/documentação 6.8 já estava versionada; o registro abaixo diferencia o contexto fornecido pelo responsável das evidências operacionais examinadas. Nenhuma homologação anterior foi repetida. Observe não foi instalado/conectado e nenhuma telemetria foi consultada ou enviada.
+
+Implementados em `server/src/answer-generation/` contrato `LlmProvider`/Zod, `LlmClient`, função pura `prepareRagContext` e `SimulatedLlmProvider`. A composição consome diretamente resultados de `KnowledgeRetrievalService.search`, preservando identidade da fonte/geração, índice e offsets UTF-16. Ordem recebida estável, limiar explícito, deduplicação de referências/sobreposições, recusa de proveniência contraditória e orçamento obrigatório em bytes UTF-8 do JSON completo de contexto. Não reutiliza os tokens E5 nem estima tokens LLM. Instruções fixas, pergunta e documentos não confiáveis ficam em campos separados; contexto vazio não recebe referências ou evidências fictícias.
+
+O contrato aceita configurações conservadoras, prazo e sinal; retorna texto, identidade, conclusão e consumo somente quando disponível. Simulação é determinística e marcada no texto/identidade/discriminante, sem eco de conteúdo ou consumo inventado. `generate` recusa esse provedor antes de chamá-lo; apenas `simulate` o aceita. Nenhum componente novo foi registrado no bootstrap ou conectado ao frontend/HTTP. Execução remota é recusada antes de entregar dados, sem flag de liberação. Política futura exige aprovação explícita, destino/modelo, escopo/minimização, retenção/treinamento e revisão de credenciais/transporte. Contrato e limites em [ANSWER_GENERATION.md](ANSWER_GENERATION.md).
+
+Timeout/cancelamento propagam sinal e descartam respostas tardias. A admissão por cliente permanece ocupada enquanto adaptador não cooperativo drena; não há retry, fila ou logs de conteúdo. Erros têm códigos fixos sem causas nativas. A separação estrutural não homologa resistência de um modelo real a prompt injection, classificação de segredos ou qualidade das respostas; o futuro adaptador deverá preservar papéis e validar a janela inteira com tokenizer compatível.
+
+| Validação executada nesta etapa | Resultado e limite |
+| --- | --- |
+| Direcionados: `server/`: `npm.cmd test -- src/answer-generation/ --maxWorkers=1` | 76/76 testes aprovados em três arquivos; contratos, simulação, contexto, referências/deduplicação, limites, falhas, segurança, rede, cancelamento/timeout e composição offline com recuperação existente |
+| Primeira rodada direcionada | 74/75 aprovados; fixture do teste de fronteira tinha menos de 256 bytes, mínimo aceito para o orçamento. Texto sintético ampliado, sem mudar a implementação; a composição foi acrescentada antes da rodada final de 76 testes |
+| Suíte completa backend, uma única execução: `npm.cmd test -- --maxWorkers=1 --reporter=default --reporter=json --outputFile=../.cache/etapa-7.1/backend-tests.json` | 1.395/1.396 aprovados em 35 arquivos, 279,47 s; única falha em teste existente de evidências: `EPERM` do sandbox ao resolver diretório ancestral. Todos os 76 novos passaram nessa rodada |
+| Revalidação isolada backend: `npm.cmd test -- test/unit/functional-evidence.spec.ts --maxWorkers=1` | 18/18 aprovados fora do sandbox; arquivo/contexto sintéticos, sem PostgreSQL; nenhuma mudança de código necessária |
+| Suíte completa raiz, uma única execução: `npm.cmd test` | 161/162 aprovados; teste existente de Chrome falhou em `Page.enable` por timeout de CDP; reexecução apenas desse arquivo no sandbox reproduziu a falha |
+| Revalidação isolada raiz: `node --test tests/document-browser.test.ts` | 1/1 aprovado fora do sandbox, 3,85 s; Chrome/perfil temporário, Vue/workers e API sintética em loopback; sem alteração de frontend/teste |
+| TypeScript | Backend `node_modules/.bin/tsc.cmd --noEmit --incremental false`; raiz `node_modules/.bin/tsc.cmd -p tsconfig.node.json --noEmit --incremental false`; aprovados. Build frontend também inclui `vue-tsc -b` |
+| Builds e lint | `npm.cmd run build` e `npm.cmd run lint` nos dois pacotes aprovados; mantido aviso existente de externalização SAX/stream no build frontend e aviso PDF.js nos testes Node |
+| Revisão | Prettier nos sete arquivos TypeScript novos; diff/whitespace, arquivos não rastreados, imports, escopo e links locais revistos. Frontend, testes existentes, lockfiles, dependências, migrações e ambos os `AGENTS.md` preservados |
+
+As rodadas completas registram as falhas de restrição do sandbox; as revalidações isoladas acima aprovaram os arquivos afetados. Não se afirma uma rodada completa sem falhas nem se repetiu a suíte completa. Evidência JSON da primeira rodada backend em `.cache/etapa-7.1/backend-tests.json`, ignorada pelo Git. Testes unitários da infraestrutura E2E usam suas simulações existentes; o executor E2E com banco não foi acionado.
+
+Nenhuma credencial real foi acessada/adicionada, e nenhum Docker, PostgreSQL real, migração, inferência real, download, serviço ou transmissão externa de contexto foi executado. `synchronize` e `migrationsRun` continuam `false`. Sem endpoints, histórico, memória, ferramentas ou alterações do frontend. Próximo incremento mínimo: escolher um provedor/modelo, implementar um único adaptador com tokenizer/protocolo compatíveis, consumo/conclusão e cancelamento; para destino remoto, implementar autorização verificável e obter aprovação de dados antes do primeiro envio. Começar com transporte simulado e teste sintético autorizado.
+
+## Registro em 02/12/2026 — contexto fornecido para a Etapa 7.1
+
+O responsável informou na abertura da 7.1 que a recuperação semântica está homologada e que a reconciliação após reinício já integra o sistema. Essa informação atualiza o contexto de planejamento da 6.8; os registros abaixo preservam as evidências da implementação anterior. Não foi fornecido relatório operacional adicional da 6.8 nesta solicitação: não se atribuem contagens, ambiente ou resultados de reinício real não examinados. Nenhuma homologação anterior foi reexecutada. Ativação no principal e em uso contínuo não é inferida dessa informação.
+
 ## Atualização em 30/11/2026 — Etapa 6.8: reconciliação automática implementada
 
 Partida confirmada em `main`, HEAD `8b845dd5131444287dd5b3e23926e9f66708c92c`, Git limpo e `AGENTS.md` da raiz/servidor preservados. Inspecionados módulo Knowledge, fila/worker, publicação, triggers, soft delete, hashes/revisões e ciclo E5. O schema e os grants existentes permitem detectar pendências por metadados de fontes/gerações; não foi necessária migração, tabela, índice, permissão ou dependência nova.

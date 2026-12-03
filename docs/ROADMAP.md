@@ -2,6 +2,8 @@
 
 Planejamento não representa funcionalidade disponível nem autorização para implementar. O estado atual está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
+Contexto atualizado em 02/12/2026 pelo responsável: recuperação semântica homologada e reconciliação após reinício existentes. As referências abaixo à próxima homologação da 6.8 são históricas da implementação; não houve nova execução ou relatório operacional examinado na abertura da 7.1. O trabalho autorizado passa à fundação interna de geração de respostas, sem provedor real.
+
 | Etapa | Escopo | Condição proposta de conclusão |
 | --- | --- | --- |
 | 3.9 | Documentação e instruções permanentes | Concluída no commit `ab6a868` |
@@ -23,6 +25,7 @@ Planejamento não representa funcionalidade disponível nem autorização para i
 | 6.7 | Indexação automática de conhecimentos | Homologada em escopo sintético: 16/16 cenários e verificação adicional de invalidação; HTTP → fila → E5 real → pgvector → recuperação validados, principal preservado; ativação em uso contínuo pendente. [Contrato e limites](KNOWLEDGE_INDEXING.md) |
 | 6.8 | Reconciliação após reinicialização | Implementada: descoberta PostgreSQL em páginas por UUID sem OFFSET, fila/worker compartilhados, capacidade respeitada, varredura após bootstrap e a cada cinco minutos; retomada por nova varredura segura, sem novas tabelas; testes offline; homologação de reinício real pendente. [Contrato](KNOWLEDGE_INDEXING.md#reconciliação-automática--etapa-68) |
 | 7 | Integração com LLM e RAG | Respostas com fontes, tratamento de ausência de evidências e avaliação de qualidade |
+| 7.1 | Fundação interna de geração independente de provedor | Contratos LLM/Zod, contexto com referências/deduplicação e orçamento em bytes, cliente com timeout/cancelamento, simulação determinística excluída da produção e bloqueio remoto implementados; sem LLM real. [Contrato e limites](ANSWER_GENERATION.md) |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 
 ## Frentes progressivas

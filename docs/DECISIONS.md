@@ -117,6 +117,12 @@ Cursor em RAM avança após observar o trabalho na fila; passagem concluída e r
 
 Reutilizados worker único, fila de 32 IDs e sessão E5 existente. Aguardam-se capacidade e conclusão sem perder um ID por `QUEUE_FULL`. Leituras têm espera de dez segundos, sem presumir cancelamento SQL; uma leitura pendente impede outra descoberta simultânea. Uma trava no processo cobre também instâncias/contextos Nest independentes e só é liberada depois de terminar eventual leitura pendente. Shutdown aborta esperas e o ID admitido pela reconciliação; a liberação nativa continua no proprietário existente. Não há coordenação entre processos ou expurgo de gerações derivadas. Testes offline com contratos/SQL/ONNX simulados não homologam reinício real ou desempenho. Ativação contínua e homologação operacional da 6.8 permanecem pendentes. Contrato em [KNOWLEDGE_INDEXING.md](KNOWLEDGE_INDEXING.md#reconciliação-automática--etapa-68).
 
+## Fundação LLM/RAG — Etapa 7.1
+
+Escolhidos contrato interno por interface/Zod e composição explícita, sem SDK, provedor real ou registro de simulação no Nest. `prepareRagContext` consome diretamente resultados da recuperação existente, mantém referências verificáveis e separa instruções fixas, pergunta e dados não confiáveis. O orçamento explícito é medido no JSON de contexto em bytes UTF-8, sem reaproveitar tokens E5 ou declarar estimativas exatas. O futuro adaptador terá de validar a janela completa com tokenizer/protocolo do modelo escolhido.
+
+`LlmClient.generate` recusa simulação; `simulate` exige provedor de simulação e retorna discriminante próprio. Execução remota é sempre recusada antes de entregar dados. Uma futura autorização exige aprovação explícita, destino/modelo, escopo/minimização, retenção/treinamento e revisão de credenciais/transporte. Timeout/cancelamento limitam espera, propagam sinal e descartam respostas tardias, mantendo admissão até o adaptador terminar. Não há retries ou logs de conteúdo. Implementação e limitações em [ANSWER_GENERATION.md](ANSWER_GENERATION.md).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
