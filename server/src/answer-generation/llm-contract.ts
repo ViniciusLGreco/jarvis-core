@@ -135,6 +135,13 @@ export const answerReferencesSchema = z.strictObject({
   status: z.enum(['missing', 'invalid', 'present', 'no_evidence']),
   // A recognized marker does not verify any claim or semantic source relation.
   support: z.literal('unverified'),
+  // Optional for older producers; this reports surface markers, not claim coverage.
+  coverage: z
+    .strictObject({
+      status: z.literal('unverified'),
+      uncited: z.array(providedReferenceSchema).max(400),
+    })
+    .optional(),
   retrieved: z.array(referenceSchema).max(20).optional(),
   provided: z.array(providedReferenceSchema).max(400),
   cited: z.array(providedReferenceSchema).max(400),

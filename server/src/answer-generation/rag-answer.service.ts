@@ -172,6 +172,7 @@ export class RagAnswerService implements OnModuleDestroy {
               references: answerReferencesSchema.parse({
                 status: 'no_evidence',
                 support: 'unverified',
+                coverage: { status: 'unverified', uncited: [] },
                 retrieved: prompt.retrievedReferences,
                 provided: [],
                 cited: [],

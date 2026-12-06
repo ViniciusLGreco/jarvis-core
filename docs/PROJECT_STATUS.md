@@ -1,5 +1,30 @@
 # Estado do projeto
 
+## Atualização em 06/12/2026 — Etapa 7.3: instruções e observabilidade da cobertura de referências
+
+Partida confirmada em `main`, HEAD `2b8b60e`, Git limpo; relidos ambos os `AGENTS.md`, montador, instruções Ollama, contratos, cliente, orquestrador e testes. A homologação integrada anterior comprovou publicação E5/pgvector, recuperação e geração real, mas parou em `MAIN_REFERENCES`: somente `R1` (LUME) foi citado, embora a resposta também afirmasse o horário presente em `R2`. Os dois trechos estavam no contexto; `generated`/`present` e `support: unverified` não prometiam cobertura factual. A expressão genérica emitida correspondia ao exemplo anterior de citação, sem comprovar a causa interna da omissão. O relatório anterior permanece ignorado em `.cache/rag73-integrated-2b8b60e/report.json`; nenhuma homologação foi repetida nesta correção.
+
+Reforçada somente a instrução própria do Ollama: citação imediata junto a cada afirmação fundamentada, `citationId` exato, separação de fatos de fontes diferentes, sem atribuição cruzada, citação genérica final, marcadores inventados ou afirmações forçadas para citar fontes irrelevantes. Removido o exemplo genérico anterior. O sistema comum, a separação entre instruções confiáveis e documentos não confiáveis e o montador de contexto foram preservados.
+
+Acrescentado ao contrato o bloco opcional `references.coverage`, com `status: unverified` e `uncited`: diferença literal, por `citationId`, entre trechos disponibilizados e marcadores resolvidos no texto. Preserva identidades, gerações e offsets; não identifica afirmações sem suporte. Uma lista vazia não aprova fatos ou cobertura por afirmação; uma lista não vazia pode corresponder a trechos irrelevantes corretamente ignorados. Estados existentes, texto original, recuperadas/disponibilizadas/citadas e `support: unverified` permanecem. O cliente confere o bloco quando informado, rejeita metadados incoerentes e continua aceitando objetos anteriores sem ele, sem preenchê-lo artificialmente. `no_evidence` do orquestrador inclui o novo bloco vazio e não chama o LLM. Nenhum verificador semântico, citação inserida automaticamente ou exigência de citar todas as fontes foi criado.
+
+Validação direcionada executada: `npm.cmd test -- src/answer-generation/answer-references.spec.ts src/answer-generation/ollama-llm.provider.spec.ts src/answer-generation/rag-answer.service.spec.ts src/answer-generation/llm-client.spec.ts src/answer-generation/rag-context.spec.ts --maxWorkers=1 --reporter=default --reporter=json --outputFile=../.cache/rag73-reference-coverage/targeted-tests.json`: 313/313 em cinco arquivos. Os testes cobrem duas fontes citadas, a lacuna observada com uma só citação, fonte disponível irrelevante, marcador inexistente, duplicatas, ausência de evidência, saída incompleta, texto intacto, instruções documentais maliciosas, cobertura sempre não verificada, metadados adulterados e compatibilidade sem o bloco novo.
+
+Validações finais executadas:
+
+| Verificação | Resultado |
+| --- | --- |
+| Suíte completa backend, uma execução: `npm.cmd test -- --maxWorkers=1 --reporter=default --reporter=json --outputFile=../.cache/rag73-reference-coverage/backend-tests.json` | 1.634/1.634 em 38 arquivos, sem falhas/skips, 268,55 s |
+| TypeScript | Backend: `node_modules/.bin/tsc.cmd --noEmit --incremental false`; raiz: `node_modules/.bin/tsc.cmd -p tsconfig.node.json --noEmit --incremental false`; aprovados; `vue-tsc -b` também aprovado no build |
+| Builds e lint | `npm.cmd run build` e `npm.cmd run lint` aprovados nos dois pacotes; aviso conhecido SAX/`stream` mantido no build frontend |
+| Formatação e revisão | Prettier aprovado nos oito arquivos TypeScript alterados; diff/whitespace, escopo, ausência de arquivos novos não rastreados e links locais/âncoras revistos |
+
+Testes e verificações sujeitos aos bloqueios históricos de realpath foram executados diretamente fora do sandbox, somente com mocks/HTTP sintético e simulações existentes. Não foi executado o runner E2E operacional. A suíte completa executada foi a do backend afetado; a raiz foi validada por TypeScript/build/lint, sem repetir sua suíte de testes. Relatórios JSON permanecem ignorados em `.cache/rag73-reference-coverage/`.
+
+Sem Docker, PostgreSQL, inferência E5/LLM real, downloads, migrações, modelo substituído, novo endpoint/interface, dependências ou configurações persistentes. Ambos os `AGENTS.md`, infraestrutura, frontend e lockfiles preservados. A política de alteração/exclusão durante a geração permanece fora desta correção; nenhum componente de armazenamento ou elegibilidade foi alterado. Sem push.
+
+Revalidação operacional mínima pendente: em rodada própria autorizada, uma geração sintética pelo adaptador/modelo existentes com `R1` contendo o código e `R2` o horário, mantendo preflight, limites e prazo. Conferir cada afirmação com o trecho e o marcador correspondente, além do texto original e da diferença `coverage.uncited`, sempre sem promover `support`/`coverage.status` a verificados. Depois decidir a retomada da homologação integrada ainda pendente; a aprovação determinística não comprova aderência do modelo real. [Contrato](ANSWER_GENERATION.md#referências-e-resposta-não-verificada).
+
 ## Atualização em 06/12/2026 — Etapa 7.3: compatibilidade restrita com Ollama 0.40.21
 
 Partida confirmada em `main`, HEAD `7d691b4`, Git limpo. Relidos ambos os `AGENTS.md`, adaptador, testes, contratos e documentação; reutilizada a análise comparativa anterior das fontes oficiais `0.40.19`/`0.40.21`, sem repetir a pesquisa ou consultar o daemon real. A `0.40.19` já possui homologação operacional com `jarvis-qwen3:teste`; a `0.40.21` passa a ter suporte implementado, ainda pendente de homologação real. A autorização explícita de uma versão não garante equivalência completa de comportamento, inclusive após a mudança de llama.cpp `b12734` → `b12973`.

@@ -264,6 +264,7 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
           references: {
             status: 'present',
             support: 'verified',
+            coverage: { status: 'verified', uncited: [] },
             cited: ['invented'],
           },
         }),
@@ -290,6 +291,49 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
           wire?.messages as Array<{ role: string; content: string }> | undefined
         )?.[0]?.content,
       ).toBe(RAG_SYSTEM_INSTRUCTIONS + OLLAMA_CITATION_INSTRUCTIONS);
+    },
+  );
+
+  it.each([
+    { content: 'Abre às 09h [R2]. A retirada exige LUME [R1].', uncited: [] },
+    { content: 'Abre às 09h e a retirada exige LUME [R1].', uncited: ['R2'] },
+  ])(
+    'preserves the wire response and reports surface coverage: $content',
+    async ({ content, uncited }) => {
+      const input = prepareRagContext(
+        'Quando abre e qual código?',
+        ['A retirada exige LUME.', 'O depósito abre às 09h.'].map(
+          (text, index) => ({
+            knowledgeSourceId: `10000000-0000-4000-8000-00000000000${index + 1}`,
+            generationId: `20000000-0000-4000-8000-00000000000${index + 1}`,
+            sourceType: 'note',
+            index: 0,
+            startOffset: 10,
+            endOffset: 10 + text.length,
+            text,
+            similarity: 0.9,
+          }),
+        ),
+        { maxContextBytes: 2048, minSimilarity: 0.7 },
+      );
+      const f = await fixture(
+        respondAt('/api/chat', {
+          ...reply(),
+          message: { role: 'assistant', content },
+        }),
+      );
+      const output = await f.client.generate(request({ prompt: input }));
+      expect(output.text).toBe(content);
+      expect(output.references).toMatchObject({
+        status: 'present',
+        support: 'unverified',
+        coverage: { status: 'unverified' },
+      });
+      expect(
+        output.references?.coverage?.uncited.map((item) => item.citationId),
+      ).toEqual(uncited);
+      expect(output.references?.provided).toHaveLength(2);
+      expect(output.references?.unresolved).toEqual([]);
     },
   );
 

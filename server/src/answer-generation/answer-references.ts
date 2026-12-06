@@ -46,6 +46,10 @@ export function assessAnswerReferences(
             ? 'missing'
             : 'present',
     support: 'unverified',
+    coverage: {
+      status: 'unverified',
+      uncited: provided.filter((item) => !cited.has(item.citationId)),
+    },
     ...(input.data.retrievedReferences === undefined
       ? {}
       : { retrieved: input.data.retrievedReferences }),

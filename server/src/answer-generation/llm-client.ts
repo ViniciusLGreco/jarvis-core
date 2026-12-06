@@ -117,14 +117,17 @@ export class LlmClient {
         const output = llmResultSchema.safeParse(result);
         if (!output.success || !this.matchesIdentity(output.data.provider))
           throw new GenerationError('INVALID_RESPONSE');
-        if (
-          output.data.references !== undefined &&
-          !isDeepStrictEqual(
-            output.data.references,
-            assessAnswerReferences(output.data.text, parsed.data.prompt),
-          )
-        )
-          throw new GenerationError('INVALID_RESPONSE');
+        if (output.data.references !== undefined) {
+          const expected = assessAnswerReferences(
+            output.data.text,
+            parsed.data.prompt,
+          );
+          // Older producers may omit coverage; supplied metadata must still match.
+          if (output.data.references.coverage === undefined)
+            delete expected.coverage;
+          if (!isDeepStrictEqual(output.data.references, expected))
+            throw new GenerationError('INVALID_RESPONSE');
+        }
         check();
         return { ...output.data, purpose };
       })

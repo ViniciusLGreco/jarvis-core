@@ -170,6 +170,10 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
     expect(output.references.retrieved).toHaveLength(3);
     expect(output.references.provided).toHaveLength(2);
     expect(output.references.cited).toHaveLength(2);
+    expect(output.references.coverage).toEqual({
+      status: 'unverified',
+      uncited: [],
+    });
     expect(output.references.cited[1].reference).toEqual({
       knowledgeSourceId: rows()[1].knowledgeSourceId,
       generationId: rows()[1].generationId,
@@ -211,6 +215,69 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
     },
   );
 
+  it('exposes the observed one-marker gap without rewriting text or verifying claim coverage', async () => {
+    const f = fixture();
+    f.search.mockResolvedValue([rows()[1], rows()[0]]);
+    const text =
+      'Abre às 09h e a retirada exige LUME. Informação do trecho [R1].';
+    f.generate.mockImplementation(async (request) => result(request, text));
+    const output = await f.service.answer('Quando abre e qual código?');
+    expect(output).toMatchObject({
+      status: 'generated',
+      text,
+      references: {
+        status: 'present',
+        support: 'unverified',
+        coverage: {
+          status: 'unverified',
+          uncited: [
+            {
+              citationId: 'R2',
+              reference: {
+                knowledgeSourceId: rows()[0].knowledgeSourceId,
+                generationId: rows()[0].generationId,
+                index: rows()[0].index,
+                startOffset: rows()[0].startOffset,
+                endOffset: rows()[0].endOffset,
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(output.references.cited.map((item) => item.citationId)).toEqual([
+      'R1',
+    ]);
+  });
+
+  it('allows an irrelevant available excerpt to remain uncited', async () => {
+    const f = fixture();
+    f.search.mockResolvedValue(
+      rows().map((row) => ({ ...row, similarity: 0.9 })),
+    );
+    const output = await f.service.answer('Quando abre e qual código?');
+    expect(output.status).toBe('generated');
+    expect(output.references.provided).toHaveLength(3);
+    expect(output.references.coverage).toEqual({
+      status: 'unverified',
+      uncited: [output.references.provided[2]],
+    });
+  });
+
+  it('preserves a legacy reference contract without coverage through RAG', async () => {
+    const f = fixture();
+    f.generate.mockImplementation(async (request) => {
+      const response = result(request);
+      const { coverage: _coverage, ...legacy } = response.references!;
+      return { ...response, references: legacy };
+    });
+    const output = await f.service.answer('?');
+    expect(output.status).toBe('generated');
+    expect(output.references.status).toBe('present');
+    expect(output.references.support).toBe('unverified');
+    expect(output.references).not.toHaveProperty('coverage');
+  });
+
   it.each(['empty', 'irrelevant', 'over-budget'])(
     'returns explicit no_evidence for %s selection without generating or inventing text',
     async (mode) => {
@@ -228,6 +295,7 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
         references: {
           status: 'no_evidence',
           support: 'unverified',
+          coverage: { status: 'unverified', uncited: [] },
           provided: [],
           cited: [],
           unresolved: [],
@@ -283,6 +351,9 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
     });
     expect(output.references.cited).toEqual([]);
     expect(output.references.unresolved).toEqual([]);
+    expect(output.references.coverage?.uncited).toEqual(
+      output.references.provided,
+    );
   });
 
   it.each(['output_limit', 'refused'] as const)(
@@ -301,6 +372,10 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
         text: 'O código',
         usage: { outputTokens: 8 },
         references: { status: 'missing', support: 'unverified' },
+      });
+      expect(output.references.coverage).toEqual({
+        status: 'unverified',
+        uncited: output.references.provided,
       });
     },
   );

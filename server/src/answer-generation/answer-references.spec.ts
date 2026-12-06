@@ -35,6 +35,7 @@ describe('Backend reference assessment without a factual verdict', () => {
     expect(assessment).toEqual({
       status: 'present',
       support: 'unverified',
+      coverage: { status: 'unverified', uncited: [] },
       retrieved: input.retrievedReferences,
       provided: [
         { citationId: 'R1', reference: input.context.excerpts[0].reference },
@@ -53,6 +54,65 @@ describe('Backend reference assessment without a factual verdict', () => {
     expect(assessment.retrieved).toHaveLength(1);
     expect(assessment.cited).toEqual([]);
     expect(assessment.support).toBe('unverified');
+    expect(assessment.coverage).toEqual({
+      status: 'unverified',
+      uncited: assessment.provided,
+    });
+  });
+
+  it.each([
+    {
+      text: 'Abre às 09h [R2]. A retirada exige LUME [R1].',
+      uncited: [],
+    },
+    {
+      text: 'Abre às 09h e a retirada exige LUME. Informação do trecho [R1].',
+      uncited: ['R2'],
+    },
+    {
+      text: 'Abre à meia-noite [R2]. A retirada exige SOL [R1].',
+      uncited: [],
+    },
+  ])(
+    'reports uncited excerpts but never verifies the claims: $text',
+    ({ text, uncited }) => {
+      const input = prepareRagContext(
+        'Quando abre e qual código?',
+        [
+          match('A retirada exige LUME.'),
+          match('O depósito abre às 09h.', {
+            knowledgeSourceId: second,
+            generationId: '20000000-0000-4000-8000-000000000002',
+          }),
+        ],
+        options,
+      );
+      const assessment = assessAnswerReferences(text, input);
+      expect(assessment.status).toBe('present');
+      expect(assessment.support).toBe('unverified');
+      expect(assessment.coverage).toEqual({
+        status: 'unverified',
+        uncited: assessment.provided.filter((item) =>
+          uncited.includes(item.citationId),
+        ),
+      });
+      expect(assessment).not.toHaveProperty('verifiedClaims');
+      expect(assessment.coverage).not.toHaveProperty('complete');
+    },
+  );
+
+  it('reports an available irrelevant excerpt without requiring it to be cited', () => {
+    const input = prepareRagContext(
+      'Quando abre?',
+      [match(), match('A parede é azul.', { knowledgeSourceId: second })],
+      options,
+    );
+    const assessment = assessAnswerReferences('Abre às 09h [R1].', input);
+    expect(assessment.status).toBe('present');
+    expect(assessment.coverage).toEqual({
+      status: 'unverified',
+      uncited: [assessment.provided[1]],
+    });
   });
 
   it.each(['R999', 'R0', 'R01', 'r1', 'Runknown'])(
@@ -65,6 +125,7 @@ describe('Backend reference assessment without a factual verdict', () => {
       expect(assessment.status).toBe('invalid');
       expect(assessment.cited).toEqual([]);
       expect(assessment.unresolved).toEqual([id]);
+      expect(assessment.coverage?.uncited).toEqual(assessment.provided);
     },
   );
 
@@ -123,6 +184,7 @@ describe('Backend reference assessment without a factual verdict', () => {
     expect(assessment.provided).toHaveLength(2);
     expect(assessment.cited).toHaveLength(1);
     expect(assessment.cited[0].citationId).toBe('R1');
+    expect(assessment.coverage?.uncited).toEqual([assessment.provided[1]]);
   });
 
   it.each([
@@ -145,6 +207,7 @@ describe('Backend reference assessment without a factual verdict', () => {
       provided: [],
       cited: [],
       unresolved: ['R1'],
+      coverage: { status: 'unverified', uncited: [] },
     });
   });
 
@@ -159,6 +222,7 @@ describe('Backend reference assessment without a factual verdict', () => {
     expect(assessment.status).toBe('missing');
     expect(assessment.cited).toEqual([]);
     expect(assessment.unresolved).toEqual([]);
+    expect(assessment.coverage?.uncited).toEqual(assessment.provided);
   });
 
   it('preserves full retrieved ranges and exact provided offsets after overlap removal', () => {
@@ -236,7 +300,84 @@ describe('Backend reference assessment without a factual verdict', () => {
       answerReferencesSchema.safeParse({ ...assessment, support: 'verified' })
         .success,
     ).toBe(false);
+    expect(
+      answerReferencesSchema.safeParse({
+        ...assessment,
+        coverage: { status: 'verified', uncited: [] },
+      }).success,
+    ).toBe(false);
   });
+
+  it('accepts a legacy reference object without coverage and preserves its original text', async () => {
+    const input = prompt();
+    const text = 'Abre às 09h [R1].';
+    const { coverage: _coverage, ...legacy } = assessAnswerReferences(
+      text,
+      input,
+    );
+    expect(answerReferencesSchema.parse(legacy)).toEqual(legacy);
+    const identity = {
+      providerId: 'fixture',
+      modelId: 'fixture',
+      execution: 'local' as const,
+    };
+    const client = new LlmClient({
+      identity,
+      generate: vi.fn().mockResolvedValue({
+        text,
+        provider: identity,
+        completion: 'completed',
+        references: legacy,
+      }),
+    });
+    const output = await client.generate({ prompt: input, timeoutMs: 1000 });
+    expect(output.text).toBe(text);
+    expect(output.references).toEqual(legacy);
+    expect(output.references).not.toHaveProperty('coverage');
+  });
+
+  it.each(['hidden', 'forged-offset', 'duplicated'])(
+    'rejects inconsistent uncited metadata supplied by a provider: %s',
+    async (kind) => {
+      const input = prompt();
+      const text = 'Sem citações.';
+      const assessment = assessAnswerReferences(text, input);
+      const uncited =
+        kind === 'hidden'
+          ? []
+          : kind === 'duplicated'
+            ? [assessment.provided[0], assessment.provided[0]]
+            : [
+                {
+                  ...assessment.provided[0],
+                  reference: {
+                    ...assessment.provided[0].reference,
+                    startOffset: 0,
+                  },
+                },
+              ];
+      const identity = {
+        providerId: 'fixture',
+        modelId: 'fixture',
+        execution: 'local' as const,
+      };
+      const client = new LlmClient({
+        identity,
+        generate: vi.fn().mockResolvedValue({
+          text,
+          provider: identity,
+          completion: 'completed',
+          references: {
+            ...assessment,
+            coverage: { status: 'unverified', uncited },
+          },
+        }),
+      });
+      await expect(
+        client.generate({ prompt: input, timeoutMs: 1000 }),
+      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+    },
+  );
 
   it('rejects a provider-supplied assessment that invents citations or source offsets', async () => {
     const input = prompt();
