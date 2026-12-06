@@ -10,6 +10,7 @@ import {
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { KnowledgeModule } from './knowledge/knowledge.module.js';
+import { AnswerGenerationModule } from './answer-generation/answer-generation.module.js';
 
 const bootstrapMode = Symbol('application-bootstrap-mode');
 
@@ -30,6 +31,7 @@ export class AppModule {
         ApiAuthModule.forRuntime(),
         HealthModule,
         KnowledgeModule,
+        AnswerGenerationModule,
       ],
     };
   }
@@ -46,6 +48,7 @@ export class AppModule {
         ApiAuthModule.forE2e(),
         HealthModule,
         KnowledgeModule,
+        AnswerGenerationModule,
       ],
     };
   }

@@ -17,6 +17,8 @@ import { localBridgePlugin } from '../dev/vite-local-bridge.ts'
 import type { ResolvedConfig } from 'vite'
 import { record, list, input } from './support.ts'
 import { readImportFile, importPayload } from '../src/lib/file-import.ts'
+import { chatErrorStatuses } from '../src/lib/chat-contract.ts'
+import { chatAnswer, noEvidence } from './chat-fixtures.ts'
 
 async function fixture(t: TestContext, secure = false) {
   let time = Date.now()
@@ -137,6 +139,208 @@ async function fixture(t: TestContext, secure = false) {
     },
   }
 }
+
+describe('chat through the existing authenticated bridge', () => {
+  it('requires session and CSRF and allows only the fixed POST route', async (t) => {
+    const f = await fixture(t)
+    assert.equal(
+      (await f.call('POST', '/__local/chat/answers', '{"question":"private"}'))
+        .status,
+      401,
+    )
+    const auth = await f.authorize()
+    assert.equal(
+      (await f.call('POST', '/__local/chat/answers', '{"question":"private"}'))
+        .status,
+      403,
+    )
+    for (const path of [
+      '/__local/chat/answers?provider=x',
+      '/__local/chat/answers/extra',
+    ])
+      assert.ok(
+        (
+          await f.call('POST', path, '{"question":"private"}', {
+            'X-Jarvis-CSRF': auth.csrf,
+          })
+        ).status >= 400,
+      )
+    assert.equal((await f.call('GET', '/__local/chat/answers')).status, 405)
+    const invalid = await f.call(
+      'POST',
+      '/__local/chat/answers',
+      '{"question":"ok","provider":"remote"}',
+      { 'X-Jarvis-CSRF': auth.csrf },
+    )
+    assert.equal(invalid.status, 400)
+    assert.equal(f.calls.length, 0)
+    f.respond(async () => Response.json(chatAnswer(false)))
+    const answer = await f.call(
+      'POST',
+      '/__local/chat/answers',
+      '{"question":"Pergunta"}',
+      { 'X-Jarvis-CSRF': auth.csrf },
+    )
+    assert.equal(answer.status, 200)
+    assert.deepEqual(answer.body, chatAnswer(false))
+    assert.equal(f.calls[0]!.url, 'http://127.0.0.1:3000/api/v1/chat/answers')
+    assert.equal(f.calls[0]!.init!.redirect, 'manual')
+    assert.deepEqual(JSON.parse(String(f.calls[0]!.init!.body)), {
+      question: 'Pergunta',
+    })
+    assert.equal(
+      (f.calls[0]!.init!.headers as Record<string, string>).Authorization,
+      'Bearer ' + f.token,
+    )
+    assert.ok(!answer.text.includes(f.token))
+  })
+  it('preserves bounded known errors and rejects arbitrary backend diagnostics', async (t) => {
+    const f = await fixture(t),
+      auth = await f.authorize()
+    for (const [error, status] of Object.entries(chatErrorStatuses)) {
+      f.respond(async () =>
+        Response.json({ error, stack: 'SENSITIVE_STACK' }, { status }),
+      )
+      const response = await f.call(
+        'POST',
+        '/__local/chat/answers',
+        '{"question":"Pergunta"}',
+        { 'X-Jarvis-CSRF': auth.csrf },
+      )
+      assert.equal(response.status, status)
+      assert.deepEqual(response.body, { error })
+    }
+    f.respond(async () =>
+      Response.json({ error: 'SENSITIVE_STACK' }, { status: 500 }),
+    )
+    const response = await f.call(
+      'POST',
+      '/__local/chat/answers',
+      '{"question":"Pergunta"}',
+      { 'X-Jarvis-CSRF': auth.csrf },
+    )
+    assert.deepEqual(response.body, { error: 'BACKEND_UNAVAILABLE' })
+  })
+  it('blocks simultaneous submissions before forwarding and releases its own slot afterward', async (t) => {
+    const f = await fixture(t),
+      auth = await f.authorize()
+    let done!: (value: Response) => void, entered!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    f.respond(() => {
+      entered()
+      return new Promise((resolve) => {
+        done = resolve
+      })
+    })
+    const first = f.call(
+      'POST',
+      '/__local/chat/answers',
+      '{"question":"primeira"}',
+      { 'X-Jarvis-CSRF': auth.csrf },
+    )
+    await started
+    const second = await f.call(
+      'POST',
+      '/__local/chat/answers',
+      '{"question":"segunda"}',
+      { 'X-Jarvis-CSRF': auth.csrf },
+    )
+    assert.equal(second.status, 429)
+    assert.deepEqual(second.body, { error: 'CHAT_BUSY' })
+    assert.equal(f.calls.length, 1)
+    done(Response.json(noEvidence()))
+    assert.equal((await first).status, 200)
+    f.respond(async () => Response.json(noEvidence()))
+    assert.equal(
+      (
+        await f.call(
+          'POST',
+          '/__local/chat/answers',
+          '{"question":"terceira"}',
+          { 'X-Jarvis-CSRF': auth.csrf },
+        )
+      ).status,
+      200,
+    )
+  })
+  it('aborts the backend request on terminal revocation without exposing a late answer', async (t) => {
+    const f = await fixture(t),
+      auth = await f.authorize()
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let signal: AbortSignal | undefined
+    f.respond((_path, init) => {
+      signal = init!.signal as AbortSignal
+      entered()
+      return new Promise((_resolve, reject) =>
+        signal!.addEventListener(
+          'abort',
+          () => reject(new Error('SENSITIVE_NATIVE_CANCEL')),
+          { once: true },
+        ),
+      )
+    })
+    const pending = f.call(
+      'POST',
+      '/__local/chat/answers',
+      '{"question":"private"}',
+      { 'X-Jarvis-CSRF': auth.csrf },
+    )
+    await started
+    f.bridge.revoke()
+    const response = await pending
+    assert.ok(signal!.aborted)
+    assert.equal(response.status, 401)
+    assert.deepEqual(response.body, { error: 'LOCAL_SESSION_REQUIRED' })
+  })
+  it('propagates browser disconnect to the synthetic backend signal', async (t) => {
+    const f = await fixture(t),
+      auth = await f.authorize()
+    let entered!: () => void, cancelled!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const aborted = new Promise<void>((resolve) => {
+      cancelled = resolve
+    })
+    f.respond((_path, init) => {
+      entered()
+      return new Promise((_resolve, reject) =>
+        init!.signal!.addEventListener(
+          'abort',
+          () => {
+            cancelled()
+            reject(new Error('ABORT'))
+          },
+          { once: true },
+        ),
+      )
+    })
+    const req = httpRequest({
+      hostname: '127.0.0.1',
+      port: f.port,
+      path: '/__local/chat/answers',
+      method: 'POST',
+      headers: {
+        Host: '127.0.0.1:5173',
+        Origin: 'http://127.0.0.1:5173',
+        'X-Jarvis-Local': '1',
+        'X-Jarvis-CSRF': auth.csrf,
+        'Content-Type': 'application/json',
+        Cookie: [...f.jar].map(([key, value]) => key + '=' + value).join('; '),
+      },
+    })
+    req.on('error', () => {})
+    req.end('{"question":"cancelar"}')
+    await started
+    req.destroy()
+    await aborted
+  })
+})
 
 describe('authenticated local bridge over loopback HTTP with synthetic upstream', () => {
   it('never authorizes through HTTP alone; terminal approval binds a fresh session to the requesting browser', async (t) => {

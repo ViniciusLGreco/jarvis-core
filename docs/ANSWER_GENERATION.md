@@ -1,4 +1,6 @@
-# Geração de respostas — Etapas 7.1 a 7.3
+# Geração de respostas — Etapas 7.1 a 7.4
+
+A Etapa 7.4 acrescenta o primeiro consumidor HTTP autenticado e a tela Vue de chat, com ativação explícita no servidor e os contratos internos abaixo preservados. A 7.3 foi tecnicamente homologada nos cenários sintéticos executados; cobertura de citações continua não aprovada. O histórico abaixo descreve a composição interna antes desse consumidor. Endpoint, ponte, estados públicos e procedimento real mínimo em [CHAT.md](CHAT.md).
 
 Implementação interna em `server/src/answer-generation/`, sem endpoint, consumidor registrado no bootstrap ou alteração do frontend. A 7.1 forneceu contratos/contexto e simulação; a 7.2 acrescenta o adaptador HTTP Ollama exclusivamente local; a 7.3 compõe recuperação e geração em `RagAnswerService`, somente por configuração explícita. A homologação 7.2 foi concluída na rodada anterior; não houve nova inferência real nesta implementação 7.3. Não foram adicionados leitura de ambiente/credenciais, dependências, instalação, download ou telemetria.
 

@@ -1,0 +1,286 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import { h, createSSRApp, type Component } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { createChatClient, ChatError } from '../src/lib/chat-client.ts'
+import { createChatState } from '../src/lib/chat-state.ts'
+import { parseChatAnswer, parseChatQuestion } from '../src/lib/chat-contract.ts'
+import { chatAnswer, noEvidence } from './chat-fixtures.ts'
+
+const authorized = {
+  state: 'authorized',
+  csrfToken: 'C'.repeat(43),
+  expiresAt: Date.now() + 900_000,
+}
+function fixture() {
+  const calls: { path: string; init?: RequestInit }[] = []
+  let handler: typeof fetch = async (path) =>
+    Response.json(String(path).endsWith('/session') ? authorized : chatAnswer())
+  const client = createChatClient(async (path, init) => {
+    calls.push({ path: String(path), init })
+    return handler(path, init)
+  })
+  return {
+    client,
+    calls,
+    respond(next: typeof fetch) {
+      handler = next
+    },
+  }
+}
+describe('chat browser client and Vue state, synthetic fetch only', () => {
+  it('requires a local authorized session and sends only the question, CSRF and derived cancellation', async () => {
+    const f = fixture()
+    await assert.rejects(
+      f.client.answer('Pergunta', new AbortController().signal),
+      { code: 'LOCAL_SESSION_REQUIRED' },
+    )
+    assert.equal(f.calls.length, 0)
+    await f.client.session()
+    const result = await f.client.answer(
+      'Pergunta',
+      new AbortController().signal,
+    )
+    assert.deepEqual(result, chatAnswer())
+    const call = f.calls.at(-1)!
+    assert.equal(call.path, '/__local/chat/answers')
+    assert.equal(call.init!.method, 'POST')
+    assert.equal(call.init!.credentials, 'same-origin')
+    assert.equal(call.init!.redirect, 'error')
+    assert.equal(call.init!.cache, 'no-store')
+    assert.deepEqual(JSON.parse(String(call.init!.body)), {
+      question: 'Pergunta',
+    })
+    assert.deepEqual(call.init!.headers, {
+      'Content-Type': 'application/json',
+      'X-Jarvis-Local': '1',
+      'X-Jarvis-CSRF': 'C'.repeat(43),
+    })
+    assert.ok(call.init!.signal instanceof AbortSignal)
+    assert.ok(!JSON.stringify(call.init).includes('Bearer'))
+  })
+  it('does not send invalid questions and preserves the original text', async () => {
+    const f = fixture()
+    await f.client.session()
+    for (const value of ['', ' ', '\0', '\ud800', 'x'.repeat(4097)])
+      await assert.rejects(
+        f.client.answer(value, new AbortController().signal),
+        { code: 'CHAT_INVALID_QUESTION' },
+      )
+    assert.equal(f.calls.length, 1)
+    assert.equal(parseChatQuestion({ question: ' a\nb ' }).question, ' a\nb ')
+    assert.throws(() =>
+      parseChatQuestion({ question: 'ok', provider: 'remote' }),
+    )
+    const value = chatAnswer(false)
+    value.text = ' <script>synthetic</script>\n09h '
+    assert.deepEqual(parseChatAnswer(value), value)
+  })
+  it('retains absent legacy coverage instead of inventing it', () => {
+    const result = chatAnswer()
+    delete result.references.coverage
+    assert.equal(parseChatAnswer(result).references.coverage, undefined)
+  })
+  it('validates states, provenance and unverified flags at the browser boundary', () => {
+    for (const change of [
+      { references: { ...chatAnswer().references, support: 'verified' } },
+      {
+        references: {
+          ...chatAnswer().references,
+          coverage: { status: 'verified', uncited: [] },
+        },
+      },
+      {
+        references: {
+          ...chatAnswer().references,
+          provided: [{ citationId: 'R0', reference: {} }],
+        },
+      },
+      { status: 'arbitrary' },
+      { completion: 'output_limit' },
+      { text: '' },
+      { usage: { inputTokens: -1 } },
+    ])
+      assert.throws(() => parseChatAnswer({ ...chatAnswer(), ...change }))
+    assert.deepEqual(parseChatAnswer(noEvidence()), noEvidence())
+    assert.throws(() =>
+      parseChatAnswer({ ...noEvidence(), references: chatAnswer().references }),
+    )
+  })
+  it('keeps turns only in memory, sends questions independently and blocks duplicates', async () => {
+    const f = fixture(),
+      state = createChatState(f.client)
+    await state.refreshSession()
+    state.draft.value = 'primeira'
+    await state.send()
+    assert.equal(state.turns.value[0]!.answer?.status, 'generated')
+    let done!: (value: Response) => void
+    f.respond(
+      () =>
+        new Promise((resolve) => {
+          done = resolve
+        }),
+    )
+    state.draft.value = 'segunda'
+    const pending = state.send()
+    assert.equal(state.pending.value, true)
+    await state.send()
+    done(Response.json(chatAnswer(false)))
+    await pending
+    assert.equal(f.calls.filter((x) => x.init?.method === 'POST').length, 2)
+    assert.deepEqual(JSON.parse(String(f.calls.at(-1)!.init!.body)), {
+      question: 'segunda',
+    })
+    assert.equal(state.turns.value.length, 2)
+    state.clear()
+    assert.deepEqual(state.turns.value, [])
+    state.dispose()
+  })
+  it('cancels the active fetch and displays the drain limitation', async () => {
+    const f = fixture(),
+      state = createChatState(f.client)
+    await state.refreshSession()
+    f.respond(
+      async (_path, init) =>
+        new Promise((_resolve, reject) => {
+          init!.signal!.addEventListener(
+            'abort',
+            () => reject(new Error('RAW_SENSITIVE_CANCEL')),
+            { once: true },
+          )
+        }),
+    )
+    state.draft.value = 'cancelar'
+    const pending = state.send()
+    state.cancel()
+    await pending
+    assert.match(state.turns.value[0]!.error!, /cancelada.*drenagem/)
+    assert.equal(state.pending.value, false)
+    state.dispose()
+  })
+  it('clears personal data and cancels on expired authorization, ignoring late results', async () => {
+    const f = fixture(),
+      state = createChatState(f.client)
+    await state.refreshSession()
+    let done!: (value: Response) => void
+    f.respond(async (path) =>
+      String(path).endsWith('/session')
+        ? Response.json({ error: 'LOCAL_SESSION_REQUIRED' }, { status: 401 })
+        : new Promise((resolve) => {
+            done = resolve
+          }),
+    )
+    state.draft.value = 'private question'
+    const work = state.send()
+    await state.refreshSession()
+    assert.equal(state.session.value, 'unauthorized')
+    assert.deepEqual(state.turns.value, [])
+    done(Response.json(chatAnswer()))
+    await work
+    assert.deepEqual(state.turns.value, [])
+    state.dispose()
+  })
+  it('disposal aborts and discards in-flight personal responses', async () => {
+    const f = fixture(),
+      state = createChatState(f.client)
+    await state.refreshSession()
+    let done!: (value: Response) => void
+    f.respond(
+      () =>
+        new Promise((resolve) => {
+          done = resolve
+        }),
+    )
+    state.draft.value = 'private'
+    const work = state.send()
+    state.dispose()
+    done(Response.json(chatAnswer()))
+    await work
+    assert.deepEqual(state.turns.value, [])
+    assert.equal(state.pending.value, false)
+  })
+  for (const [code, status] of [
+    ['CHAT_TIMEOUT', 504],
+    ['CHAT_BUSY', 429],
+    ['CHAT_FAILED', 502],
+    ['CHAT_CANCELLED', 409],
+    ['CHAT_UNAVAILABLE', 503],
+  ] as const)
+    it('presents sanitized ' + code, async () => {
+      const f = fixture()
+      await f.client.session()
+      f.respond(async () =>
+        Response.json({ error: code, stack: 'PRIVATE_STACK' }, { status }),
+      )
+      await assert.rejects(
+        f.client.answer('Pergunta', new AbortController().signal),
+        (error) =>
+          error instanceof ChatError &&
+          error.code === code &&
+          !error.message.includes('PRIVATE'),
+      )
+    })
+})
+
+it('renders original text, separate source states and all safety notices through real Vue SSR', async (t) => {
+  const server = await createServer({
+    configFile: false,
+    envDir: false,
+    envPrefix: [],
+    plugins: [vue()],
+    logLevel: 'silent',
+    server: { middlewareMode: true },
+  })
+  t.after(() => server.close())
+  const module = await server.ssrLoadModule('/src/components/ChatAnswer.vue')
+  const render = (answer: unknown) =>
+    renderToString(
+      createSSRApp({
+        render: () => h(module.default as Component, { answer }),
+      }),
+    )
+  const missing = await render(chatAnswer(false))
+  for (const text of [
+    'LUME. 09h.',
+    'suporte factual não foi verificado',
+    'snapshot do momento da recuperação',
+    'Citações ausentes',
+    'Disponibilizada · sem citação',
+    'Trechos disponibilizados sem citação: R1, R2',
+    'Geração recuperada',
+  ])
+    assert.ok(missing.includes(text), text)
+  const present = await render(chatAnswer())
+  assert.ok(present.includes('Citada no texto'))
+  assert.ok(present.includes('isso não comprova cobertura factual'))
+  const partial = {
+    ...chatAnswer(false),
+    status: 'incomplete',
+    completion: 'output_limit',
+    text: '<script>alert(1)</script>',
+  }
+  const html = await render(partial)
+  assert.ok(html.includes('Resposta incompleta'))
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+  assert.ok(!html.includes('<script>alert'))
+  assert.ok(
+    (await render(noEvidence())).includes(
+      'Nenhuma resposta foi solicitada ao modelo',
+    ),
+  )
+  assert.ok(
+    (
+      await render({
+        ...chatAnswer(),
+        status: 'refused',
+        completion: 'refused',
+      })
+    ).includes('recusou a resposta'),
+  )
+  const view = await server.ssrLoadModule('/src/components/ChatView.vue')
+  const access = await renderToString(createSSRApp(view.default as Component))
+  assert.ok(access.includes('Verificando sessão local'))
+  assert.ok(!access.includes('<textarea'))
+})

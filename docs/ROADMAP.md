@@ -2,6 +2,8 @@
 
 Planejamento não representa funcionalidade disponível nem autorização para implementar. O estado atual está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
+Atualização 7.4: cenários técnicos 7.3 homologados em descartável; citações permanecem não aprovadas e suporte factual não verificado. Implementado primeiro chat HTTP/Vue sobre a sessão local existente, validado com mocks e sem nova inferência real. [Escopo e teste mínimo](CHAT.md).
+
 Contexto atualizado em 02/12/2026 pelo responsável: recuperação semântica homologada e reconciliação após reinício existentes. As referências abaixo à próxima homologação da 6.8 são históricas da implementação; não houve nova execução ou relatório operacional examinado na abertura da 7.1. O trabalho autorizado passa à fundação interna de geração de respostas, sem provedor real.
 
 Atualização na abertura da 7.3: a 7.2 foi homologada na rodada operacional anterior com Ollama `0.40.19`/`jarvis-qwen3:teste`, inclusive referências, limites, timeout e cancelamento. O trabalho atual compõe os componentes existentes em serviço interno; não habilita endpoint ou conversa e não repete a homologação real nesta implementação.
@@ -29,7 +31,8 @@ Atualização na abertura da 7.3: a 7.2 foi homologada na rodada operacional ant
 | 7 | Integração com LLM e RAG | Respostas com fontes, tratamento de ausência de evidências e avaliação de qualidade |
 | 7.1 | Fundação interna de geração independente de provedor | Contratos LLM/Zod, contexto com referências/deduplicação e orçamento em bytes, cliente com timeout/cancelamento, simulação determinística excluída da produção e bloqueio remoto implementados; sem LLM real. [Contrato e limites](ANSWER_GENERATION.md) |
 | 7.2 | Adaptador LLM local com Ollama | Homologado em rodada sintética após correção das referências: geração real com `[R1]`/`[R2]`, `support: unverified`, limites, timeout/cancelamento e liberação; versão/cloud/modelo locais confirmados. Histórico da primeira omissão preservado no estado. [Contrato e limites](ANSWER_GENERATION.md#adaptador-ollama-local--etapa-72) |
-| 7.3 | Orquestração RAG interna | Pergunta → recuperação E5 compartilhada → contexto → cliente/Ollama; fontes e consumo preservados, ausência de evidências/saída incompleta explícitas, prazo total e drenagem antes da readmissão. Testes determinísticos; homologação conjunta E5/SQL/Ollama pendente. [Contrato](ANSWER_GENERATION.md#orquestração-rag-interna--etapa-73) |
+| 7.3 | Orquestração RAG interna | Cadeia E5/SQL/Ollama tecnicamente homologada nos cenários sintéticos executados, incluindo limites, interrupções, drenagem e soft delete. Cobertura de citações não aprovada; suporte e snapshot permanecem não verificados. [Contrato](ANSWER_GENERATION.md#orquestração-rag-interna--etapa-73) |
+| 7.4 | Primeiro chat funcional | Endpoint autenticado e tela Vue com estados RAG, referências e avisos não verificados; testes determinísticos. Validação real da interface pendente; sem histórico persistente ou memória conversacional. [Contrato](CHAT.md) |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 
 ## Frentes progressivas

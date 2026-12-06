@@ -1,19 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import LibraryView from './components/LibraryView.vue'
+import ChatView from './components/ChatView.vue'
 
 type SectionName = 'Conversa' | 'Memória' | 'Biblioteca' | 'Decisões' | 'Aprendizados'
-type ChatMessage = {
-  id: number
-  role: 'user' | 'assistant'
-  content: string
-  time: string
-}
-
 const activeSection = ref<SectionName>('Conversa')
-const draft = ref('')
-const messages = ref<ChatMessage[]>([])
-let nextMessageId = 1
+const conversationKey = ref(0)
 
 const navItems: { label: SectionName; icon: string; detail: string }[] = [
   { label: 'Conversa', icon: '◈', detail: 'Fale com o JARVIS' },
@@ -21,12 +13,6 @@ const navItems: { label: SectionName; icon: string; detail: string }[] = [
   { label: 'Biblioteca', icon: '▤', detail: 'Documentos e fontes' },
   { label: 'Decisões', icon: '⚖', detail: 'Critérios e histórico' },
   { label: 'Aprendizados', icon: '↻', detail: 'Erros e evolução' },
-]
-
-const suggestions = [
-  { title: 'Organizar meus pensamentos', text: 'Ajude-me a organizar meus pensamentos e identificar o que realmente importa.' },
-  { title: 'Analisar uma decisão', text: 'Ajude-me a analisar uma decisão considerando riscos, alternativas e meus princípios.' },
-  { title: 'Registrar um aprendizado', text: 'Quero registrar uma experiência e transformar o que aconteceu em um aprendizado útil.' },
 ]
 
 const sectionInfo = computed(() => {
@@ -53,35 +39,9 @@ const sectionInfo = computed(() => {
   return activeSection.value === 'Conversa' || activeSection.value === 'Biblioteca' ? null : info[activeSection.value]
 })
 
-function currentTime() {
-  return new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-}
-
-function sendMessage(text = draft.value) {
-  const content = text.trim()
-  if (!content) return
-
-  messages.value.push({
-    id: nextMessageId++,
-    role: 'user',
-    content,
-    time: currentTime(),
-  })
-  draft.value = ''
-
-  // Retorno temporário para testar a interface. Na próxima etapa, será substituído pela resposta real da IA.
-  messages.value.push({
-    id: nextMessageId++,
-    role: 'assistant',
-    content: 'Recebi sua mensagem na interface. Este é apenas um retorno de demonstração: o JARVIS ainda não está conectado ao modelo de IA nem à memória. Vamos fazer essa conexão na próxima etapa.',
-    time: currentTime(),
-  })
-}
-
 function newConversation() {
-  messages.value = []
+  conversationKey.value++
   activeSection.value = 'Conversa'
-  draft.value = ''
 }
 </script>
 
@@ -136,48 +96,10 @@ function newConversation() {
     <main class="main-panel">
       <header class="topbar">
         <div class="breadcrumb"><span>JARVIS</span><span class="crumb-slash">/</span><strong>{{ activeSection }}</strong></div>
-        <div class="topbar-status"><span class="status-light"></span> Interface ativa <span class="status-divider"></span><span class="version">PROTÓTIPO 0.1</span></div>
+        <div class="topbar-status"><span class="status-light"></span> Ambiente local <span class="status-divider"></span><span class="version">CHAT 0.1</span></div>
       </header>
 
-      <section v-if="activeSection === 'Conversa'" class="workspace chat-workspace">
-        <div v-if="messages.length === 0" class="welcome-block">
-          <div class="core-orb"><div class="orb-ring ring-one"></div><div class="orb-ring ring-two"></div><div class="orb-center">J</div><span class="orb-spark spark-one"></span><span class="orb-spark spark-two"></span></div>
-          <div class="eyebrow"><span class="eyebrow-line"></span> SEU NÚCLEO DE INTELIGÊNCIA <span class="eyebrow-line"></span></div>
-          <h1>Vamos pensar<br /><span>melhor, juntos.</span></h1>
-          <p class="welcome-description">Um espaço para organizar ideias, desenvolver conhecimento e transformar experiências em decisões melhores.</p>
-
-          <div class="suggestion-grid">
-            <button v-for="(suggestion, index) in suggestions" :key="suggestion.title" class="suggestion-card" type="button" @click="sendMessage(suggestion.text)">
-              <span class="suggestion-icon">{{ ['⌘', '↗', '↻'][index] }}</span>
-              <span class="suggestion-title">{{ suggestion.title }}</span>
-              <span class="suggestion-arrow">↗</span>
-              <span class="suggestion-description">{{ suggestion.text }}</span>
-            </button>
-          </div>
-        </div>
-
-        <div v-else class="message-list" aria-live="polite">
-          <div class="conversation-heading"><span class="status-light"></span> CONVERSA DE TESTE <span class="demo-tag">SEM IA CONECTADA</span></div>
-          <article v-for="message in messages" :key="message.id" class="message-row" :class="message.role">
-            <div class="message-avatar" :class="message.role">{{ message.role === 'user' ? 'V' : 'J' }}</div>
-            <div class="message-content">
-              <div class="message-meta"><strong>{{ message.role === 'user' ? 'Você' : 'JARVIS · Demonstração' }}</strong><time>{{ message.time }}</time></div>
-              <p>{{ message.content }}</p>
-            </div>
-          </article>
-        </div>
-
-        <div class="composer-area">
-          <form class="composer" @submit.prevent="sendMessage()">
-            <textarea v-model="draft" rows="1" placeholder="Escreva o que está pensando..." aria-label="Mensagem para o JARVIS" @keydown.enter.exact.prevent="sendMessage()"></textarea>
-            <div class="composer-footer">
-              <div class="composer-hint"><span class="hint-symbol">✳</span> Seu contexto será a base. A memória será conectada em etapas.</div>
-              <button class="send-button" type="submit" :disabled="!draft.trim()" aria-label="Enviar mensagem">↑</button>
-            </div>
-          </form>
-          <p class="disclaimer">Protótipo local · Suas mensagens ainda não são salvas em um banco de dados.</p>
-        </div>
-      </section>
+      <ChatView v-if="activeSection === 'Conversa'" :key="conversationKey" />
 
       <LibraryView v-else-if="activeSection === 'Biblioteca'" />
 

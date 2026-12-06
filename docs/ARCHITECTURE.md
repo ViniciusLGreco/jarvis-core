@@ -6,12 +6,13 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 
 | Componente | Responsabilidade |
 | --- | --- |
-| `src/main.ts` e `src/App.vue` | Inicialização Vue, interface própria, navegação e conversa demonstrativa em memória |
+| `src/main.ts` e `src/App.vue` | Inicialização Vue, navegação e primeiro chat RAG com estado visual volátil |
+| `src/components/ChatView.vue`, `ChatAnswer.vue` e `src/lib/chat-*` | Pergunta independente, sessão local existente, cancelamento, texto original, fontes e avisos de suporte/snapshot não verificados |
 | `src/components/LibraryView.vue` e `src/lib/` | Biblioteca: lista/busca paginada, filtro por tipo, cadastro, importação TXT/Markdown/PDF/DOCX no navegador, detalhes, contratos e estado em memória |
 | `src/lib/browser-extraction.ts`, extratores e workers | PDF.js para PDF digital e zip.js/SAX para corpo DOCX; workers dedicados, prazo e cancelamento, sem enviar originais ao backend |
 | `dev/start.ts`, `dev/vite-local-bridge.ts` e `dev/local-bridge.ts` | Launcher Vite e ponte local autenticada com aprovação no terminal; apenas em desenvolvimento |
 | `server/src/main.ts` | Bootstrap NestJS, configuração HTTP e encerramento controlado |
-| `AppModule` | Compõe configuração, banco, saúde e conhecimento |
+| `AppModule` | Compõe configuração, banco, saúde, conhecimento e módulo de geração/chat |
 | `ConfigModule` e schema de ambiente | Carregam configuração e validam entradas com Zod |
 | `DatabaseModule` | Conexão TypeORM; leitura da senha por arquivo |
 | `HealthModule` | Resposta estática de saúde |
@@ -24,9 +25,10 @@ Frontend e backend são pacotes npm independentes, com lockfiles próprios. O Co
 | `knowledge/knowledge-retrieval.service.ts` | Orquestra pergunta → E5 local → busca, com configuração explícita de diretório, carga sob demanda, cache por singleton, operação exclusiva, deadline/cancelamento e liberação controlada; sem carga no bootstrap |
 | `knowledge/knowledge-indexing.service.ts` | Indexação 6.7 após gravação/commit, fila volátil de IDs limitada, prepare → embedDocument → publish, compartilhando sessão/admissão com recuperação; ativação explícita e falhas independentes do HTTP |
 | `knowledge/knowledge-reconciliation.service.ts` | Reconciliação 6.8 após bootstrap sem bloqueá-lo: descoberta de pendências por UUID em páginas, admissão e conclusão na fila existente, nova varredura a cada cinco minutos e retomada sem checkpoint persistente |
-| `answer-generation/` | Fundação interna 7.1: contrato LLM/Zod, seleção pura de contexto da recuperação existente, cliente com prazo/cancelamento e bloqueio remoto; somente provedor simulado explícito, sem registro no bootstrap ou consumidor de produção |
+| `answer-generation/` | Contratos LLM/Zod, contexto da recuperação existente, cliente com prazo/cancelamento e bloqueio remoto; simulação permanece explícita e excluída do caminho de produção; consumidor HTTP acrescentado na 7.4 |
 | `answer-generation/ollama-llm.provider.ts` e `answer-references.ts` | Adaptador 7.2 HTTP local, configuração explícita e desabilitado por padrão; controles de rede/janela preservados, instruções de citação exclusivas do Ollama, aliases por trecho e avaliação estruturada de referências com suporte factual sempre não verificado; sem nova inferência real nesta correção |
-| `answer-generation/rag-answer.service.ts` | Orquestração interna 7.3: pergunta → recuperação compartilhada → contexto → cliente/Ollama local; ausência de evidência e saída incompleta explícitas, prazo total/cancelamento e admissão retida até drenar; composição manual sem registro no bootstrap |
+| `answer-generation/rag-answer.service.ts` | Orquestração 7.3: pergunta → recuperação compartilhada → contexto → cliente/Ollama local; ausência de evidência e saída incompleta explícitas, prazo total/cancelamento e admissão retida até drenar |
+| `answer-generation/answer-generation.module.ts` e `chat.controller.ts` | Consumidor 7.4 autenticado, desabilitado sem modelo e E5 explícitos; projeção HTTP sem dados internos de provedor e cancelamento por desconexão, sem carga de modelos no bootstrap |
 | `database/migration-options.ts` | Fábrica de opções explícitas, sem carregar ambiente, ler credenciais ou conectar |
 | `database/data-source.ts` | Adaptador CLI independente; carrega ambiente e senha, delegando opções à fábrica |
 | `compose.provision.yaml` | Serviço PostgreSQL exclusivo para instalações novas, com parâmetros obrigatórios |
@@ -91,6 +93,8 @@ Na validação descartável, o PowerShell cria credenciais e diretório com ACL 
 O procedimento central, incluindo as diferenças para uma instalação existente, está em [PROVISIONING.md](PROVISIONING.md). O verificador de catálogos não substitui autenticação real, migrações ou testes de persistência. Os componentes de isolamento E2E foram implementados e validados por simulações na Etapa 3.11.4A; a integração real permanece bloqueada. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
 
 ## Arquitetura futura
+
+Atualização 7.4: o consumidor HTTP e a tela Vue estão implementados sobre os componentes existentes, com ativação explícita e testes com mocks. A 7.3 foi tecnicamente homologada nos cenários sintéticos executados; citações permanecem não aprovadas. O texto histórico abaixo descreve a evolução anterior ao chat. [Arquitetura e limitações do chat](CHAT.md).
 
 A 7.2 adicionou o adaptador Ollama exclusivamente local, homologado com `jarvis-qwen3:teste` na rodada anterior. A 7.3 o conecta à recuperação existente por `RagAnswerService`, com configuração explícita, sem ativação automática, endpoint, frontend, memória ou ferramentas. Compartilha o singleton E5 e conserva fontes/consumo, estados de referências e suporte não verificado; prazo total e drenagem delimitam a operação. A homologação conjunta de E5/SQL/Ollama permanece pendente. [Contrato da composição](ANSWER_GENERATION.md#orquestração-rag-interna--etapa-73).
 

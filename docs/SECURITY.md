@@ -1,5 +1,11 @@
 # Segurança e proteção de dados
 
+## Primeiro chat — Etapa 7.4
+
+`POST /api/v1/chat/answers` usa o guard Bearer global, corpo estrito apenas com pergunta, limite de 4.096 unidades UTF-16 e erros fixos sem causas/conteúdo. O consumidor exige modelo/tag explícitos e configuração E5 no servidor, não aceita parâmetros de provedor do cliente e conserva os controles Ollama/RAG existentes. A resposta pública omite identidade de provedor e configuração, preservando estados, consumo real e referências não verificadas. Desconexão aborta a operação; a admissão continua condicionada à drenagem existente.
+
+O Vue usa exclusivamente a ponte local já autenticada, estendida por uma rota POST fixa com CSRF, Host/Origin, sem redirects, uma chamada ativa e cancelamento por desconexão/revogação/expiração. Bearer permanece fora do navegador. Texto é escapado; histórico visual limitado fica somente em memória e é limpo ao sair/perder sessão. Não há citações fabricadas ou verificação factual. Fontes são snapshots sem revalidação durante geração; avisos permanecem visíveis. Sem alteração nos prompts, contratos de referência, banco ou migrações. A ponte é de desenvolvimento; produção exige decisão própria. [Contrato e limites](CHAT.md).
+
 ## Orquestração interna — Etapa 7.3
 
 `RagAnswerService` aceita apenas pergunta/opções estritas e configuração explícita do adaptador Ollama local, sem provedor arbitrário, leitura de credenciais ou registro no bootstrap. Reutiliza a recuperação autorizada, sua visão publicada/fontes ativas e a sessão E5 existente; só envia os trechos selecionados. Preserva documentos não confiáveis, separação de instruções, políticas de rede/cloud/modelo, proibição de downloads/remotos e ausência de logs de conteúdo. Resultados sem evidência e incompletos são explícitos, sem inventar texto/citações ou aprovar fatos. Prazo total/cancelamento não prometem término imediato de ONNX/SQL: admissão permanece bloqueada até drenar. O serviço não fecha recursos compartilhados; não reconsulta exclusões/revisões durante a geração. [Contrato e limites](ANSWER_GENERATION.md#orquestração-rag-interna--etapa-73).

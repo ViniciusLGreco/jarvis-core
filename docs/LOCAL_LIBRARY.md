@@ -1,5 +1,7 @@
 # Biblioteca local — primeira entrega funcional
 
+A Etapa 7.4 reutiliza esta sessão/ponte para a tela **Conversa**, acrescentando somente `POST /__local/chat/answers`. A credencial e a aprovação no terminal são as mesmas; regras e prazo próprios do chat estão em [CHAT.md](CHAT.md). As rotas e os limites Knowledge descritos abaixo continuam preservados.
+
 Implementado em 25/11/2026: listagem paginada, cadastro textual e consulta individual pela Biblioteca Vue. A ponte existe somente durante `npm.cmd run dev`, no processo Vite. Não é um servidor de produção nem um proxy genérico. O contrato `/api/v1/knowledge` e seu guard Bearer foram preservados.
 
 ## Iniciar

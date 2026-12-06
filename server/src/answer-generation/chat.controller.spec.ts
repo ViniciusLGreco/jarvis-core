@@ -1,0 +1,316 @@
+import { type INestApplication, type LoggerService } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import type { App } from 'supertest/types.js';
+import request from 'supertest';
+import { request as httpRequest } from 'node:http';
+import { setTimeout as pause } from 'node:timers/promises';
+import {
+  ApiAuthModule,
+  E2E_API_AUTHORIZATION,
+} from '../auth/api-auth.module.js';
+import { configureHttpApp } from '../http-setup.js';
+import { ChatController } from './chat.controller.js';
+import { createChatRag } from './answer-generation.module.js';
+import { RagAnswerError, RagAnswerService } from './rag-answer.service.js';
+import { prepareRagContext } from './rag-context.js';
+import { assessAnswerReferences } from './answer-references.js';
+import { environmentSchema } from '../config/env.schema.js';
+import type { KnowledgeRetrievalService } from '../knowledge/knowledge-retrieval.service.js';
+
+const id = '10000000-0000-4000-8000-000000000001';
+const generation = '20000000-0000-4000-8000-000000000001';
+const prompt = prepareRagContext(
+  'Pergunta sintética',
+  [
+    {
+      knowledgeSourceId: id,
+      generationId: generation,
+      index: 0,
+      startOffset: 0,
+      endOffset: 4,
+      sourceType: 'note',
+      text: 'LUME',
+      similarity: 0.9,
+    },
+  ],
+  { maxContextBytes: 2048, minSimilarity: 0.7 },
+);
+function result(
+  status: 'generated' | 'incomplete' | 'refused' = 'generated',
+  text = 'LUME [R1]',
+) {
+  return {
+    status,
+    text,
+    completion:
+      status === 'generated'
+        ? 'completed'
+        : status === 'incomplete'
+          ? 'output_limit'
+          : 'refused',
+    provider: {
+      providerId: 'ollama-local',
+      modelId: 'hidden-model:tag',
+      execution: 'local',
+    },
+    purpose: 'production',
+    usage: { inputTokens: 10, outputTokens: 8 },
+    references: assessAnswerReferences(text, prompt),
+  };
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+describe('authenticated chat HTTP (mocked RAG, no database/models)', () => {
+  let app: INestApplication<App> | undefined;
+  let authorization: string;
+  const answer = vi.fn();
+  let logs: unknown[][];
+  async function start(rag: unknown = { answer }) {
+    const module = await Test.createTestingModule({
+      imports: [ApiAuthModule.forE2e()],
+      controllers: [ChatController],
+      providers: [{ provide: RagAnswerService, useValue: rag }],
+    }).compile();
+    authorization = module.get<string>(E2E_API_AUTHORIZATION);
+    logs = [];
+    const logger: LoggerService = {
+      log: (...x: unknown[]) => logs.push(x),
+      warn: (...x: unknown[]) => logs.push(x),
+      error: (...x: unknown[]) => logs.push(x),
+    };
+    app = module.createNestApplication<INestApplication<App>>({ logger });
+    configureHttpApp(app);
+    await app.listen(0, '127.0.0.1');
+  }
+  const post = (body: object = { question: 'Pergunta sintética' }) =>
+    request(app!.getHttpServer())
+      .post('/api/v1/chat/answers')
+      .set('Authorization', authorization)
+      .send(body);
+  beforeEach(() => {
+    answer.mockReset();
+    answer.mockResolvedValue(result());
+  });
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+  });
+
+  it('denies missing/invalid bearer before touching knowledge, and allows the owner', async () => {
+    await start();
+    for (const token of ['', 'Basic x', 'Bearer ' + 'x'.repeat(43)]) {
+      const response = await request(app!.getHttpServer())
+        .post('/api/v1/chat/answers')
+        .set('Authorization', token)
+        .send({ question: 'private question' });
+      expect(response.status).toBe(401);
+      expect(response.headers['www-authenticate']).toBe('Bearer');
+      expect(response.text).not.toContain('private question');
+    }
+    expect(answer).not.toHaveBeenCalled();
+    const response = await post();
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toEqual({
+      status: 'generated',
+      text: 'LUME [R1]',
+      completion: 'completed',
+      usage: { inputTokens: 10, outputTokens: 8 },
+      references: result().references,
+    });
+    expect(response.text).not.toMatch(/provider|hidden-model|purpose/);
+    expect(answer.mock.calls[0]?.[1]).toEqual({
+      limit: 5,
+      timeoutMs: 60_000,
+      signal: expect.any(AbortSignal),
+      settings: { temperature: 0, maxOutputTokens: 256 },
+    });
+  });
+  it.each([
+    {},
+    { question: '' },
+    { question: ' ' },
+    { question: 7 },
+    { question: 'x'.repeat(4097) },
+    { question: '\0private' },
+    { question: '\ud800' },
+    { question: 'valid', provider: 'remote' },
+    { question: 'valid', timeoutMs: 999999 },
+  ])(
+    'rejects invalid questions/options without exposing input: %j',
+    async (body) => {
+      await start();
+      const response = await post(body);
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ error: 'CHAT_INVALID_QUESTION' });
+      expect(answer).not.toHaveBeenCalled();
+    },
+  );
+  it('accepts the existing 4096-character question limit without normalization', async () => {
+    await start();
+    await post({ question: ' x' + 'x'.repeat(4094) }).expect(200);
+    expect(answer.mock.calls[0]?.[0]).toHaveLength(4096);
+  });
+  it.each(['generated', 'incomplete', 'refused'] as const)(
+    'preserves %s and original text without adding citations',
+    async (status) => {
+      answer.mockResolvedValue(
+        result(status, '<script>synthetic</script>\nLUME'),
+      );
+      await start();
+      const response = await post();
+      expect(response.status).toBe(200);
+      expect(response.body.status).toBe(status);
+      expect(response.body.text).toBe('<script>synthetic</script>\nLUME');
+      expect(response.body.references).toEqual(
+        result(status, 'LUME').references,
+      );
+      expect(response.body.references.status).toBe('missing');
+      expect(response.body.references.coverage.uncited).toEqual(
+        prompt.context.excerpts.map((x) => ({
+          citationId: 'R1',
+          reference: x.reference,
+        })),
+      );
+      expect(response.body.references.support).toBe('unverified');
+    },
+  );
+  it('returns no evidence without fabricating text or usage', async () => {
+    const empty = prepareRagContext('Pergunta', [], {
+      maxContextBytes: 2048,
+      minSimilarity: 0.7,
+    });
+    const value = {
+      status: 'no_evidence',
+      references: assessAnswerReferences('Sem evidência', empty),
+    };
+    answer.mockResolvedValue(value);
+    await start();
+    expect((await post()).body).toEqual(value);
+  });
+  it.each([
+    ['TIMEOUT', 504, 'CHAT_TIMEOUT'],
+    ['ABORTED', 409, 'CHAT_CANCELLED'],
+    ['BUSY', 429, 'CHAT_BUSY'],
+    ['CLOSED', 503, 'CHAT_UNAVAILABLE'],
+    ['DRAIN_FAILED', 503, 'CHAT_UNAVAILABLE'],
+    ['LLM_FAILED', 502, 'CHAT_FAILED'],
+  ] as const)('sanitizes %s', async (code, status, error) => {
+    answer.mockRejectedValue(new RagAnswerError(code));
+    await start();
+    const response = await post();
+    expect(response.status).toBe(status);
+    expect(response.body).toEqual({ error });
+    expect(JSON.stringify(logs)).not.toContain('Pergunta sintética');
+  });
+  it('does not leak arbitrary causes, stack, configuration or invalid output', async () => {
+    await start();
+    answer.mockRejectedValue(new Error('SENSITIVE_MODEL_PATH_AND_CONTEXT'));
+    expect((await post()).body).toEqual({ error: 'CHAT_FAILED' });
+    answer.mockResolvedValue({
+      ...result(),
+      references: { support: 'verified' },
+    });
+    expect((await post()).body).toEqual({ error: 'CHAT_FAILED' });
+    expect(JSON.stringify(logs)).not.toMatch(
+      /SENSITIVE_MODEL|Pergunta sintética/,
+    );
+  });
+  it('keeps an unconfigured endpoint authenticated and unavailable without inference', async () => {
+    await start(null);
+    const response = await post();
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ error: 'CHAT_UNAVAILABLE' });
+  });
+  it('disconnect aborts RAG and existing admission remains closed until actual retrieval drains', async () => {
+    const work = deferred<never[]>(),
+      entered = deferred<void>();
+    let retrievalSignal: AbortSignal | undefined;
+    const retrieval = {
+      search: vi.fn((_question: unknown, options: { signal: AbortSignal }) => {
+        retrievalSignal = options.signal;
+        entered.resolve();
+        return work.promise;
+      }),
+      whenIdle: () => work.promise.then(() => {}),
+    };
+    const rag = new RagAnswerService(retrieval, {
+      ollama: {
+        model: 'synthetic:tag',
+        contextWindowTokens: 2048,
+        maxPromptBytes: 4096,
+      },
+      maxContextBytes: 2048,
+      minSimilarity: 0.7,
+    });
+    await start(rag);
+    const address = new URL(await app!.getUrl());
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port: Number(address.port),
+      path: '/api/v1/chat/answers',
+      method: 'POST',
+      headers: {
+        Authorization: authorization,
+        'Content-Type': 'application/json',
+      },
+    });
+    req.on('error', () => {});
+    req.end(JSON.stringify({ question: 'First request' }));
+    await entered.promise;
+    expect((await post()).body).toEqual({ error: 'CHAT_BUSY' });
+    req.destroy();
+    await pause(20);
+    expect(retrievalSignal?.aborted).toBe(true);
+    expect((await post()).body).toEqual({ error: 'CHAT_BUSY' });
+    work.resolve([]);
+    await rag.whenIdle();
+    expect((await post()).body.status).toBe('no_evidence');
+    await rag.close();
+  });
+});
+
+describe('chat composition opt-in', () => {
+  const search = vi.fn();
+  const retrieval = {
+    search,
+    whenIdle: vi.fn(),
+  } as unknown as KnowledgeRetrievalService;
+  it('remains disabled without both explicit model and existing E5 configuration', () => {
+    expect(createChatRag(new ConfigService(), retrieval)).toBeNull();
+    expect(
+      createChatRag(
+        new ConfigService({ CHAT_OLLAMA_MODEL: 'synthetic:tag' }),
+        retrieval,
+      ),
+    ).toBeNull();
+    const rag = createChatRag(
+      new ConfigService({
+        CHAT_OLLAMA_MODEL: 'synthetic:tag',
+        KNOWLEDGE_E5_MODEL_DIRECTORY: 'unit',
+      }),
+      retrieval,
+    );
+    expect(rag).toBeInstanceOf(RagAnswerService);
+    expect(search).not.toHaveBeenCalled();
+    void rag?.close();
+  });
+  it.each([
+    'model',
+    'https://remote/model:tag',
+    'name:cloud',
+    'name:local',
+    '*',
+    '',
+  ])('rejects invalid runtime model configuration %s', (model) => {
+    expect(
+      environmentSchema.shape.CHAT_OLLAMA_MODEL.safeParse(model).success,
+    ).toBe(false);
+  });
+});

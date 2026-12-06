@@ -17,7 +17,7 @@ O registro distingue decisões observadas no código ou confirmadas pelo respons
 | Exclusão lógica e ausência de DELETE físico para a aplicação | Reduz capacidade destrutiva e preserva dados | Retenção, restauração e expurgo precisam de política |
 | Atualização transacional com bloqueio pessimista | Coordena operações concorrentes | Acompanhar contenção se houver crescimento |
 | Listagem paginada e resumida | Reduz tráfego | Conteúdo exige consulta individual; offset profundo pode custar mais |
-| Frontend demonstrativo em memória | Permite desenvolver interface antes da integração | Sem persistência ou geração por IA |
+| Chat com perguntas independentes e estado visual volátil | Reutiliza RAG e sessão local sem introduzir memória conversacional | Sem histórico persistente; suporte e cobertura de citações permanecem não verificados. [Etapa 7.4](CHAT.md) |
 | Vitest/Supertest | Verifica regras e integração HTTP | E2E precisa de banco isolado |
 
 ## Decisões confirmadas na Etapa 3.10

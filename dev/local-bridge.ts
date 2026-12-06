@@ -8,6 +8,11 @@ import {
   parseSearchFilters,
   uuidPattern,
 } from '../src/lib/knowledge-contract.ts'
+import {
+  chatErrorStatuses,
+  parseChatAnswer,
+  parseChatQuestion,
+} from '../src/lib/chat-contract.ts'
 
 export const SESSION_MS = 15 * 60_000
 export const PENDING_MS = 60_000
@@ -155,10 +160,14 @@ export function createLocalBridge(options: BridgeOptions) {
     send = options.fetch ?? fetch
   const pending = new Map<string, Pending>()
   let session: Session | undefined
+  let chatRequest: AbortController | undefined
   function prune() {
     for (const [code, request] of pending)
       if (request.expiresAt <= now()) pending.delete(code)
-    if (session && session.expiresAt <= now()) session = undefined
+    if (session && session.expiresAt <= now()) {
+      session = undefined
+      chatRequest?.abort(new BridgeError(401, 'LOCAL_SESSION_REQUIRED'))
+    }
   }
   function authorized(request: IncomingMessage) {
     prune()
@@ -213,6 +222,8 @@ export function createLocalBridge(options: BridgeOptions) {
   ): Promise<void> {
     // A disconnected upload can emit error after its body-reader has detached.
     request.on('error', () => {})
+    let finishChat = () => {}
+    let chatController: AbortController | undefined
     try {
       perimeter(request)
       const raw = request.url ?? '',
@@ -272,6 +283,7 @@ export function createLocalBridge(options: BridgeOptions) {
             csrf: random(),
             expiresAt: now() + SESSION_MS,
           }
+          chatRequest?.abort(new BridgeError(401, 'LOCAL_SESSION_REQUIRED'))
           session = current // Only one authorized browser session; fresh identifier on approval.
           pending.delete(entry.code)
           response.setHeader('Set-Cookie', [
@@ -289,17 +301,18 @@ export function createLocalBridge(options: BridgeOptions) {
       const current = authorized(request)
       if (!current) throw new BridgeError(401, 'LOCAL_SESSION_REQUIRED')
       const listPath = url.pathname === '/__local/knowledge'
+      const chatPath = url.pathname === '/__local/chat/answers'
       const id = url.pathname.startsWith('/__local/knowledge/')
         ? url.pathname.slice('/__local/knowledge/'.length)
         : ''
-      if (!listPath && !uuidPattern.test(id))
+      if (!chatPath && !listPath && !uuidPattern.test(id))
         throw new BridgeError(404, 'ROUTE_NOT_ALLOWED')
       if (!(
-        request.method === 'GET' ||
-        (listPath && request.method === 'POST')
+        (!chatPath && request.method === 'GET') ||
+        ((listPath || chatPath) && request.method === 'POST')
       ))
         throw new BridgeError(405, 'METHOD_NOT_ALLOWED')
-      let backendPath = '/api/v1/knowledge',
+      let backendPath = chatPath ? '/api/v1/chat/answers' : '/api/v1/knowledge',
         body: string | undefined
       if (request.method === 'POST') {
         if (url.search) throw new BridgeError(400, 'INVALID_INPUT')
@@ -314,9 +327,14 @@ export function createLocalBridge(options: BridgeOptions) {
           throw new BridgeError(403, 'CSRF_REJECTED')
         const input = await requestBody(request)
         try {
-          body = JSON.stringify(parseCreate(input))
+          body = JSON.stringify(
+            chatPath ? parseChatQuestion(input) : parseCreate(input),
+          )
         } catch {
-          throw new BridgeError(400, 'INVALID_INPUT')
+          throw new BridgeError(
+            400,
+            chatPath ? 'CHAT_INVALID_QUESTION' : 'INVALID_INPUT',
+          )
         }
       } else if (listPath) {
         if (
@@ -359,12 +377,40 @@ export function createLocalBridge(options: BridgeOptions) {
       // Reading a POST body yields control: authorization may have changed since entry.
       if (authorized(request) !== current)
         throw new BridgeError(401, 'LOCAL_SESSION_REQUIRED')
+      if (chatPath) {
+        if (chatRequest) throw new BridgeError(429, 'CHAT_BUSY')
+        const controller = new AbortController()
+        chatRequest = chatController = controller
+        const disconnect = () => {
+          if (!response.writableEnded)
+            controller.abort(new BridgeError(409, 'CHAT_CANCELLED'))
+        }
+        const timeout = setTimeout(
+          () => controller.abort(new BridgeError(504, 'CHAT_TIMEOUT')),
+          65_000,
+        )
+        const expiry = setTimeout(
+          () =>
+            controller.abort(new BridgeError(401, 'LOCAL_SESSION_REQUIRED')),
+          Math.max(0, current.expiresAt - now()),
+        )
+        request.once('aborted', disconnect)
+        response.once('close', disconnect)
+        finishChat = () => {
+          clearTimeout(timeout)
+          clearTimeout(expiry)
+          request.off('aborted', disconnect)
+          response.off('close', disconnect)
+          if (chatRequest === controller) chatRequest = undefined
+        }
+        if (request.aborted || response.destroyed) disconnect()
+      }
       const upstream = await send(
         `http://127.0.0.1:${options.backendPort}${backendPath}`,
         {
           method: request.method,
           redirect: 'manual',
-          signal: AbortSignal.timeout(5000),
+          signal: chatController?.signal ?? AbortSignal.timeout(5000),
           headers: {
             Authorization: `Bearer ${options.token}`,
             Accept: 'application/json',
@@ -382,18 +428,38 @@ export function createLocalBridge(options: BridgeOptions) {
         if (upstream.status === 401)
           throw new BridgeError(401, 'API_UNAUTHORIZED')
         if (upstream.status === 404) throw new BridgeError(404, 'NOT_FOUND')
-        if (upstream.status === 400) throw new BridgeError(400, 'INVALID_INPUT')
+        if (upstream.status === 400 && !chatPath)
+          throw new BridgeError(400, 'INVALID_INPUT')
         if (upstream.status >= 300 && upstream.status < 400)
           throw new BridgeError(502, 'INVALID_RESPONSE')
-        if (upstream.status !== (request.method === 'POST' ? 201 : 200))
+        if (chatPath && upstream.status !== 200) {
+          const failure = await responseBody(upstream)
+          const error =
+            failure && typeof failure === 'object' && 'error' in failure
+              ? failure.error
+              : undefined
+          if (
+            typeof error === 'string' &&
+            Object.hasOwn(chatErrorStatuses, error) &&
+            chatErrorStatuses[error as keyof typeof chatErrorStatuses] ===
+              upstream.status
+          )
+            throw new BridgeError(upstream.status, error)
+          throw new BridgeError(502, 'BACKEND_UNAVAILABLE')
+        }
+        if (
+          upstream.status !==
+          (request.method === 'POST' && !chatPath ? 201 : 200)
+        )
           throw new BridgeError(502, 'BACKEND_UNAVAILABLE')
         const data = await responseBody(upstream)
         if (JSON.stringify(data).includes(options.token))
           throw new BridgeError(502, 'INVALID_RESPONSE')
         let result: unknown
         try {
-          result =
-            listPath && request.method === 'GET'
+          result = chatPath
+            ? parseChatAnswer(data)
+            : listPath && request.method === 'GET'
               ? parseList(data)
               : parseKnowledge(data)
         } catch {
@@ -406,12 +472,18 @@ export function createLocalBridge(options: BridgeOptions) {
         await upstream.body?.cancel().catch(() => {})
       }
     } catch (error) {
+      if (response.destroyed || response.writableEnded) return
       const safe =
-        error instanceof BridgeError
-          ? error
-          : new BridgeError(502, 'BACKEND_UNAVAILABLE')
+        chatController?.signal.aborted &&
+        chatController.signal.reason instanceof BridgeError
+          ? (chatController.signal.reason as BridgeError)
+          : error instanceof BridgeError
+            ? error
+            : new BridgeError(502, 'BACKEND_UNAVAILABLE')
       response.setHeader('Connection', 'close')
       reply(response, safe.status, { error: safe.message })
+    } finally {
+      finishChat()
     }
   }
   return {
@@ -426,6 +498,7 @@ export function createLocalBridge(options: BridgeOptions) {
     revoke(): void {
       session = undefined
       pending.clear()
+      chatRequest?.abort(new BridgeError(401, 'LOCAL_SESSION_REQUIRED'))
     },
   }
 }

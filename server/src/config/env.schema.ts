@@ -8,6 +8,12 @@ export const environmentSchema = z.looseObject({
     .default('development'),
 
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  CHAT_OLLAMA_MODEL: z
+    .string()
+    .max(110)
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+    .refine((value) => !/:(cloud|local)$/i.test(value))
+    .optional(),
   KNOWLEDGE_E5_MODEL_DIRECTORY: z
     .string()
     .min(1)

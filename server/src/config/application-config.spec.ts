@@ -85,9 +85,10 @@ describe('explicit application composition', () => {
     const { KnowledgeModule } = await import('../knowledge/knowledge.module.js');
     const { ApiAuthModule } = await import('../auth/api-auth.module.js');
     const module = AppModule.forRuntime();
-    expect(module.imports).toHaveLength(5);
+    expect(module.imports).toHaveLength(6);
     expect(module.imports?.[2]).toMatchObject({ module: ApiAuthModule });
-    expect(module.imports?.slice(3)).toEqual([HealthModule, KnowledgeModule]);
+    const { AnswerGenerationModule } = await import('../answer-generation/answer-generation.module.js');
+    expect(module.imports?.slice(3)).toEqual([HealthModule, KnowledgeModule, AnswerGenerationModule]);
     expect(configRoot).toHaveBeenCalledWith(expect.objectContaining({ isGlobal: true, envFilePath: '.env' }));
     expect(databaseRoot).toHaveBeenCalledOnce();
     expect(databaseRoot.mock.calls[0]?.[0].dataSourceFactory).toBe(initializeRuntimeDataSource);
