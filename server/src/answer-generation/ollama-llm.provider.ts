@@ -15,8 +15,11 @@ import {
   type LlmResult,
 } from './llm-contract.js';
 
-/** Compatibility baseline inspected for local source, no truncation and no shift. */
-export const SUPPORTED_OLLAMA_VERSION = '0.40.19';
+/** Reviewed versions only; admission does not imply operational equivalence. */
+export const SUPPORTED_OLLAMA_VERSIONS = Object.freeze([
+  '0.40.19',
+  '0.40.21',
+] as const);
 export const MAX_OLLAMA_RESPONSE_BYTES = 262_144;
 // Adapter-specific instructions: preserve the common providers' system contract.
 export const OLLAMA_CITATION_INSTRUCTIONS =
@@ -184,7 +187,7 @@ export class OllamaLlmProvider implements LlmProvider {
     };
     try {
       const version = z
-        .object({ version: z.literal(SUPPORTED_OLLAMA_VERSION) })
+        .object({ version: z.enum(SUPPORTED_OLLAMA_VERSIONS) })
         .safeParse(await call('/api/version'));
       if (!version.success) throw new GenerationError('INCOMPATIBLE_SERVER');
       // Checked before model metadata and before sending any question/context.

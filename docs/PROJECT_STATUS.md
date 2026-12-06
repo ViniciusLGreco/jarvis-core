@@ -1,5 +1,30 @@
 # Estado do projeto
 
+## Atualização em 06/12/2026 — Etapa 7.3: compatibilidade restrita com Ollama 0.40.21
+
+Partida confirmada em `main`, HEAD `7d691b4`, Git limpo. Relidos ambos os `AGENTS.md`, adaptador, testes, contratos e documentação; reutilizada a análise comparativa anterior das fontes oficiais `0.40.19`/`0.40.21`, sem repetir a pesquisa ou consultar o daemon real. A `0.40.19` já possui homologação operacional com `jarvis-qwen3:teste`; a `0.40.21` passa a ter suporte implementado, ainda pendente de homologação real. A autorização explícita de uma versão não garante equivalência completa de comportamento, inclusive após a mudança de llama.cpp `b12734` → `b12973`.
+
+A única alteração no comportamento de produção é a lista imutável `SUPPORTED_OLLAMA_VERSIONS`, com exatamente `0.40.19` e `0.40.21`, validada por `z.enum`. Versões desconhecidas, prefixos, sufixos e variantes continuam recusados antes de cloud/modelo/chat. Não há comparação por faixa, curinga, configuração de bypass ou dispensa de verificações por versão. Preservados cloud desabilitado comprovado por `/api/status`, loopback literal, bloqueios de proxy/redirects/downloads/remotos, identidade exata de nome/tag e metadados GGUF/completion locais, `think: false`, recusa de truncamento/deslocamento, limites, timeout/cancelamento, erros sanitizados e dados/referências RAG com `support: unverified`.
+
+Os testes HTTP sintéticos usam `0.40.21` por padrão, independentemente da lista do adaptador. A aceitação de ambas as versões é explícita nos dois loopbacks, com payload conservador integral. Regressões cobrem versões não autorizadas/malformadas, cloud habilitado, modelo ausente/incompatível/remoto, endpoint não local, parâmetros, recusa sem envio de contexto e timeout/cancelamento em todas as cinco rotas. As requisições de preflight são conferidas por corpo exato: GET sem corpo e show contendo somente o modelo.
+
+Validações executadas nesta entrega:
+
+| Verificação | Resultado |
+| --- | --- |
+| Direcionados: `npm.cmd test -- src/answer-generation/ollama-llm.provider.spec.ts src/answer-generation/llm-client.spec.ts src/answer-generation/rag-answer.service.spec.ts --maxWorkers=1 --reporter=default --reporter=json --outputFile=../.cache/ollama-0.40.21-support/targeted-tests.json` | 242/242 em três arquivos, incluindo 149 do adaptador |
+| Suíte completa backend, uma execução: `npm.cmd test -- --maxWorkers=1 --reporter=default --reporter=json --outputFile=../.cache/ollama-0.40.21-support/backend-tests.json` | 1.621/1.621 em 38 arquivos, sem falhas/skips, 292,18 s; inclui as asserções finais de corpos exatos no preflight |
+| Suíte completa raiz, uma execução: `npm.cmd test` | 162/162, sem falhas/skips, 4,47 s |
+| TypeScript | Backend: `node_modules/.bin/tsc.cmd --noEmit --incremental false`; raiz: `node_modules/.bin/tsc.cmd -p tsconfig.node.json --noEmit --incremental false`; aprovados. `vue-tsc -b` também aprovado no build |
+| Builds e lint | `npm.cmd run build` e `npm.cmd run lint` aprovados nos dois pacotes; mantidos avisos conhecidos SAX/`stream` no build frontend e PDF.js nos testes Node |
+| Formatação e revisão | Prettier aprovado nos dois arquivos TypeScript após corrigir a formatação do teste; diff/whitespace, escopo, arquivos não rastreados e links locais/âncoras revistos |
+
+Testes e validações que dependem de realpath/CDP foram executados fora do sandbox, conforme os bloqueios já documentados, sem tentativas redundantes dentro dele. TypeScript/lint do backend foram reconferidos após o reforço final das asserções; as suítes completas não foram repetidas. Relatórios JSON permanecem ignorados em `.cache/ollama-0.40.21-support/`. As simulações de infraestrutura não executam o runner E2E operacional, PostgreSQL ou Docker reais.
+
+Sem inferência E5 ou geração LLM real, downloads, migrações, alterações persistentes do Ollama, telemetria, novos endpoints, mudanças no frontend, dependências ou lockfiles. Ambos os `AGENTS.md` e os controles de banco foram preservados; `synchronize` e `migrationsRun` permanecem `false`. A sondagem E5 corrigida na pré-validação anterior continua somente em `.cache/`, sem mudança versionada nesta entrega. Sem push.
+
+Próxima rodada, com autorização própria: atualizar no roteiro temporário o HEAD esperado para o commit desta entrega e a versão-alvo para `0.40.21`, preservando as demais guardas. Conferir RAM, listeners loopback, versão/cloud/modelo pela API e homologar primeiro o adaptador com dados sintéticos, fatos/referências, consumo, limite de janela/saída, timeout/cancelamento e liberação em `/api/ps`. Só depois retomar a cadeia RAG 7.3 com E5 compartilhado, corpus sintético e PostgreSQL isolado autorizado, reconfirmando destino, guarda de RAM, prazo total, exclusões e drenagem antes da readmissão. [Procedimento mínimo](ANSWER_GENERATION.md#próxima-homologação-mínima) e [homologação RAG pendente](ANSWER_GENERATION.md#homologação-operacional-pendente-da-73).
+
 ## Atualização em 02/12/2026 — Etapa 7.3: orquestração RAG interna
 
 Partida confirmada em `main`, HEAD `b4b49d6`, Git limpo. Lidos os `AGENTS.md`, recuperação semântica/textual, ciclo de vida E5, montador/contratos, cliente LLM, adaptador Ollama, testes e documentos de arquitetura/decisões/segurança/roadmap. A 7.2 foi informada como homologada pelo responsável; consultado o relatório ignorado da rodada anterior, cujo veredito é `PASSED_FOR_EXECUTED_SYNTHETIC_OPERATIONAL_SCENARIOS`, versão `0.40.19`, `jarvis-qwen3:teste`, referências `present`, suporte `unverified` e oito cenários operacionais. Nenhuma inferência ou homologação real foi repetida nesta 7.3.

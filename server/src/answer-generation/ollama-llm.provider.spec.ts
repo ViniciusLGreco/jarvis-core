@@ -8,7 +8,6 @@ import {
   MAX_OLLAMA_RESPONSE_BYTES,
   OLLAMA_CITATION_INSTRUCTIONS,
   OllamaLlmProvider,
-  SUPPORTED_OLLAMA_VERSION,
 } from './ollama-llm.provider.js';
 import { prepareRagContext } from './rag-context.js';
 
@@ -82,7 +81,7 @@ async function fixture(
       if (handler?.(call, res)) return;
       const response: unknown =
         call.path === '/api/version'
-          ? { version: SUPPORTED_OLLAMA_VERSION }
+          ? { version: '0.40.21' }
           : call.path === '/api/status'
             ? { cloud: { disabled: true, source: 'synthetic' } }
             : call.path === '/api/tags'
@@ -142,10 +141,15 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     for (const close of closers.splice(0)) await close();
   });
 
-  it.each(['127.0.0.1', '::1'] as const)(
-    'uses only literal loopback %s with structured real-provider results',
-    async (host) => {
-      const f = await fixture(undefined, host);
+  it.each([
+    { version: '0.40.19', host: '127.0.0.1' as const },
+    { version: '0.40.19', host: '::1' as const },
+    { version: '0.40.21', host: '127.0.0.1' as const },
+    { version: '0.40.21', host: '::1' as const },
+  ])(
+    'accepts exactly reviewed version $version on loopback $host with conservative parameters',
+    async ({ version, host }) => {
+      const f = await fixture(respondAt('/api/version', { version }), host);
       const input = request();
       const global = vi.spyOn(globalAgent, 'createConnection');
       const output = await f.client.generate(input);
@@ -206,6 +210,11 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
         options: { temperature: 0, num_predict: 256, num_ctx: 2_048, seed: 0 },
       });
       expect(JSON.stringify(f.calls.slice(0, 4))).not.toContain(document);
+      expect(f.calls.slice(0, 3).map((call) => call.body)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
       expect(body).not.toHaveProperty('tools');
       expect(body).not.toHaveProperty('context');
       expect(JSON.stringify(body)).not.toContain('SIMULAÇÃO');
@@ -736,9 +745,23 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
 
   it.each([
     ['/api/version', { version: '0.1.0' }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', { version: '0.40.18' }, 'INCOMPATIBLE_SERVER'],
     ['/api/version', { version: '0.40.20' }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', { version: '0.40.22' }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', { version: '1.0.0' }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', { version: 'v0.40.21' }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', { version: '0.40.21-rc1' }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', { version: '0.40.21+build' }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', { version: '0.40.21 ' }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', { version: null }, 'INCOMPATIBLE_SERVER'],
+    ['/api/version', {}, 'INCOMPATIBLE_SERVER'],
     ['/api/status', { cloud: { disabled: false } }, 'LOCAL_POLICY_VIOLATION'],
     ['/api/status', {}, 'LOCAL_POLICY_VIOLATION'],
+    [
+      '/api/show',
+      { ...modelInfo(), details: { format: 'safetensors' } },
+      'LOCAL_POLICY_VIOLATION',
+    ],
     [
       '/api/show',
       { ...modelInfo(), remote_host: 'https://ollama.com' },
@@ -783,6 +806,12 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
       });
       expect(f.calls.some((call) => call.path === '/api/chat')).toBe(false);
       expect(JSON.stringify(f.calls)).not.toContain(document);
+      for (const call of f.calls)
+        expect(call.body).toEqual(
+          call.path === '/api/show' ? { model } : undefined,
+        );
+      if (route === '/api/version')
+        expect(f.calls).toEqual([{ path: '/api/version', body: undefined }]);
     },
   );
 
@@ -829,7 +858,13 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     }
   });
 
-  it.each(['/api/version', '/api/tags', '/api/show', '/api/chat'])(
+  it.each([
+    '/api/version',
+    '/api/status',
+    '/api/tags',
+    '/api/show',
+    '/api/chat',
+  ])(
     'enforces a deadline while %s hangs, even through response body reads',
     async (route) => {
       const f = await fixture((call, res) => {
@@ -844,7 +879,13 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     },
   );
 
-  it.each(['/api/tags', '/api/chat'])(
+  it.each([
+    '/api/version',
+    '/api/status',
+    '/api/tags',
+    '/api/show',
+    '/api/chat',
+  ])(
     'propagates client cancellation at %s, closes HTTP and releases listeners/admission',
     async (route) => {
       let reached!: () => void;
