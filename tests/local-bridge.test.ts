@@ -297,6 +297,65 @@ describe('chat through the existing authenticated bridge', () => {
     assert.equal(response.status, 401)
     assert.deepEqual(response.body, { error: 'LOCAL_SESSION_REQUIRED' })
   })
+  for (const phase of ['headers', 'body'] as const)
+    it(`does not publish late ${phase} after its deadline and retains admission until transport drains`, async (t) => {
+      const f = await fixture(t),
+        auth = await f.authorize()
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      let finish!: () => void,
+        entered!: () => void,
+        signal: AbortSignal | undefined
+      const started = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      f.respond((_path, init) => {
+        signal = init!.signal as AbortSignal
+        if (phase === 'headers')
+          return new Promise<Response>((resolve) => {
+            finish = () => resolve(Response.json(chatAnswer()))
+            entered()
+          })
+        const body = new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              finish = () => {
+                controller.enqueue(
+                  new TextEncoder().encode(JSON.stringify(chatAnswer())),
+                )
+                controller.close()
+              }
+            },
+            pull() {
+              entered()
+            },
+          },
+          { highWaterMark: 0 },
+        )
+        return Promise.resolve(
+          new Response(body, {
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      })
+      const call = () =>
+        f.call('POST', '/__local/chat/answers', '{"question":"Pergunta"}', {
+          'X-Jarvis-CSRF': auth.csrf,
+        })
+      const work = call()
+      await started
+      t.mock.timers.tick(65_000)
+      assert.equal(signal!.aborted, true)
+      assert.deepEqual((await call()).body, { error: 'CHAT_BUSY' })
+      assert.equal(f.calls.length, 1)
+      finish()
+      const result = await work
+      assert.equal(result.status, 504)
+      assert.deepEqual(result.body, { error: 'CHAT_TIMEOUT' })
+      assert.ok(!result.text.includes(f.token))
+      t.mock.timers.reset()
+      f.respond(async () => Response.json(noEvidence()))
+      assert.equal((await call()).status, 200)
+    })
   it('propagates browser disconnect to the synthetic backend signal', async (t) => {
     const f = await fixture(t),
       auth = await f.authorize()

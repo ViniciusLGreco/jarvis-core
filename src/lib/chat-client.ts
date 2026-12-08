@@ -44,6 +44,7 @@ export function createChatClient(send: typeof fetch = fetch) {
       const timeout = AbortSignal.timeout(65_000)
       const combined = AbortSignal.any([signal, timeout])
       try {
+        combined.throwIfAborted()
         const response = await send('/__local/chat/answers', {
           method: 'POST',
           credentials: 'same-origin',
@@ -57,17 +58,32 @@ export function createChatClient(send: typeof fetch = fetch) {
           },
           body: JSON.stringify(body),
         })
-        const value: unknown = await response.json()
+        combined.throwIfAborted()
+        if (response.status === 401) {
+          csrf = undefined
+          let code: unknown
+          try {
+            code = object(await response.json()).error
+          } catch {
+            // HTTP 401 invalidates authorization even if its body is unreadable.
+          }
+          throw new LibraryError(
+            code === 'API_UNAUTHORIZED'
+              ? 'API_UNAUTHORIZED'
+              : 'LOCAL_SESSION_REQUIRED',
+          )
+        }
+        let value: unknown
+        try {
+          value = await response.json()
+        } catch (failure) {
+          if (failure instanceof SyntaxError)
+            throw new ChatError('INVALID_RESPONSE')
+          throw failure
+        }
+        combined.throwIfAborted()
         if (!response.ok) {
           const code = object(value).error
-          if (response.status === 401) {
-            csrf = undefined
-            throw new LibraryError(
-              code === 'API_UNAUTHORIZED'
-                ? 'API_UNAUTHORIZED'
-                : 'LOCAL_SESSION_REQUIRED',
-            )
-          }
           if (code === 'CSRF_REJECTED') throw new LibraryError('CSRF_REJECTED')
           if (
             typeof code === 'string' &&

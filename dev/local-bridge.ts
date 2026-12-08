@@ -422,6 +422,7 @@ export function createLocalBridge(options: BridgeOptions) {
         },
       )
       try {
+        chatController?.signal.throwIfAborted()
         // Revocation/expiry while the backend was working must also block its response.
         if (authorized(request) !== current)
           throw new BridgeError(401, 'LOCAL_SESSION_REQUIRED')
@@ -465,6 +466,7 @@ export function createLocalBridge(options: BridgeOptions) {
         } catch {
           throw new BridgeError(502, 'INVALID_RESPONSE')
         }
+        chatController?.signal.throwIfAborted()
         if (authorized(request) !== current)
           throw new BridgeError(401, 'LOCAL_SESSION_REQUIRED')
         reply(response, upstream.status, result)

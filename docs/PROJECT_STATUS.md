@@ -1,5 +1,30 @@
 # Estado do projeto
 
+## Atualização em 07/12/2026 — Etapa 7.5: estabilização da Conversa
+
+Partida confirmada em `main`, HEAD `f87ff59`, Git limpo. A rodada operacional anterior da 7.4, registrada em `.cache/chat74-f87ff59/report.json`, concluiu uma pergunta real com corpus sintético: resposta factual correta sobre 09h/LUME, duas fontes recuperadas/disponibilizadas e nenhum marcador de citação. Isso homologou o fluxo funcional, preservando `support: unverified`, aviso de snapshot e a pendência de citações. Nenhuma inferência real foi repetida na 7.5.
+
+Inspeção limitada à Conversa, cliente, ponte, endpoint, cancelamento/deadlines, autenticação e testes relacionados. Regressões determinísticas reproduziram dez falhas antes da correção: cliente aceitava respostas tardias após cancelamento/timeout, enviava com sinal previamente cancelado, conservava autorização após 401 malformado/`null` e confundia JSON inválido com falha de conexão; a ponte podia devolver 200 quando o transporte concluía depois de seu deadline. Esses cenários não dependem de defeito no modelo ou no banco.
+
+Correções restritas a `src/lib/chat-client.ts` e `dev/local-bridge.ts`: reconferência do sinal após cabeçalhos/corpo, recusa antes do envio quando já cancelado, invalidação por status 401 independentemente do formato do corpo e classificação sanitizada de JSON malformado. Sem mudança no Vue, backend, contratos públicos, prompts, modelos, deadlines ou arquitetura RAG. A ponte mantém sua trava até o transporte terminar; os testes existentes do backend confirmam BUSY enquanto há drenagem de recuperação/geração não cooperativa. Cancelamento não promete término instantâneo de trabalho nativo.
+
+Validações executadas nesta rodada:
+
+| Verificação | Resultado |
+| --- | --- |
+| Regressões antes da correção: cliente e ponte | 82/92 aprovadas; dez falhas reproduzidas |
+| Cliente e ponte após correção e sincronização do mock de leitura | 92/92 aprovadas, sem skips |
+| Endpoint, autenticação e RAG existentes: três arquivos Vitest, um worker | 105/105 aprovadas |
+| Suíte completa do pacote frontend afetado, uma execução de `npm.cmd test` | 194/194 em 11 suítes, sem falhas/skips; 5,09 s |
+| TypeScript | `tsc -p tsconfig.node.json --noEmit --incremental false` aprovado; `vue-tsc -b` aprovado no build |
+| Build e lint do pacote afetado | `npm.cmd run build` e `npm.cmd run lint` aprovados; aviso conhecido SAX/`stream` preservado |
+
+A primeira revalidação após a correção foi interrompida por espera no mock de corpo: o evento de entrada ocorria antes de a ponte começar a leitura. O teste foi sincronizado pela leitura do stream, sem ampliar deadlines ou alterar a aplicação. Logs das rodadas, incluindo a interrompida, permanecem ignorados em `.cache/etapa-7.5/`. As execuções fora do sandbox usaram somente mocks, HTTP sintético local, arquivos de credenciais sintéticas e os testes Chrome isolados existentes. Não foram iniciados Docker, PostgreSQL, E5 ou Ollama, nem executadas migrações ou a suíte E2E operacional. O backend não foi alterado; sua validação foi direcionada, sem repetir sua suíte completa.
+
+Autenticação permanece com Bearer exclusivamente no servidor, sessão HttpOnly/SameSite, CSRF e aprovação no terminal. Testes existentes verificam ausência de credenciais nas respostas/bundle e erros sanitizados; não houve acesso a segredos reais. Os estados `generated`, `no_evidence`, `incomplete` e `refused`, fontes e avisos continuam preservados, sem citação adicionada automaticamente.
+
+Pendências para uma etapa 7.6 a delimitar: homologar cancelamento/timeout da interface com recursos reais em rodada isolada autorizada, sem presumir interrupção nativa imediata; avaliar separadamente a omissão de citações e a política de snapshots. Os testes desta etapa não aprovam cobertura factual ou usabilidade por teclado/leitor de tela. Sem push.
+
 ## Atualização em 06/12/2026 — Etapa 7.4: primeiro chat funcional
 
 Partida confirmada em `main`, HEAD `b64f45d`, Git limpo; lidos os `AGENTS.md`, arquitetura/decisões, autenticação, ponte local, composição RAG e padrões Vue. A retomada operacional anterior aprovou nove cenários técnicos 7.3 em PostgreSQL/pgvector descartável com E5/Ollama reais, incluindo timeout, cancelamento, drenagem/readmissão e soft delete/invalidação. O relatório ignorado permanece em `.cache/rag73-pending-b64f45d/report.json`. Isso não aprovou cobertura de citações nem verificou fatos pelo sistema; a limitação de snapshot durante geração foi confirmada.

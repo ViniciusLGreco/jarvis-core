@@ -160,6 +160,120 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
     assert.equal(state.pending.value, false)
     state.dispose()
   })
+  for (const interruption of ['cancel', 'timeout'] as const)
+    for (const phase of ['headers', 'body'] as const)
+      it(`discards late ${phase} after ${interruption} and recovers without resubmitting`, async (t) => {
+        const f = fixture(),
+          state = createChatState(f.client),
+          deadline = new AbortController()
+        await state.refreshSession()
+        const timeout = t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+          assert.equal(ms, 65_000)
+          return deadline.signal
+        })
+        let finish!: () => void, entered!: () => void
+        const started = new Promise<void>((resolve) => {
+          entered = resolve
+        })
+        f.respond(() => {
+          if (phase === 'headers')
+            return new Promise<Response>((resolve) => {
+              finish = () => resolve(Response.json(chatAnswer()))
+              entered()
+            })
+          const response = Response.json(chatAnswer())
+          response.json = () =>
+            new Promise((resolve) => {
+              finish = () => resolve(chatAnswer())
+              entered()
+            })
+          return Promise.resolve(response)
+        })
+        state.draft.value = 'Pergunta sintética'
+        const work = state.send()
+        await started
+        if (interruption === 'cancel') state.cancel()
+        else deadline.abort(new DOMException('PRIVATE_TIMEOUT', 'TimeoutError'))
+        assert.equal(f.calls.at(-1)!.init!.signal!.aborted, true)
+        finish()
+        await work
+        assert.equal(state.turns.value[0]!.answer, undefined)
+        assert.match(
+          state.turns.value[0]!.error!,
+          interruption === 'cancel' ? /cancelada.*drenagem/ : /prazo.*drenagem/,
+        )
+        assert.equal(state.pending.value, false)
+        assert.equal(
+          f.calls.filter((call) => call.init?.method === 'POST').length,
+          1,
+        )
+        timeout.mock.restore()
+        f.respond(async () => Response.json(noEvidence()))
+        state.draft.value = 'Outra pergunta sintética'
+        await state.send()
+        assert.equal(state.turns.value[1]!.answer?.status, 'no_evidence')
+        state.dispose()
+      })
+  it('does not dispatch an already cancelled question', async () => {
+    const f = fixture()
+    await f.client.session()
+    const controller = new AbortController()
+    controller.abort('PRIVATE_REASON')
+    await assert.rejects(f.client.answer('Pergunta', controller.signal), {
+      code: 'CHAT_CANCELLED',
+    })
+    assert.equal(f.calls.length, 1)
+  })
+  for (const body of [
+    '{"error":"API_UNAUTHORIZED"}',
+    'PRIVATE_NOT_JSON',
+    'null',
+  ])
+    it(`clears authorization for HTTP 401 even with ${body === 'PRIVATE_NOT_JSON' ? 'malformed' : body === 'null' ? 'null' : 'valid'} JSON`, async () => {
+      const f = fixture(),
+        state = createChatState(f.client)
+      await state.refreshSession()
+      f.respond(async () => new Response(body, { status: 401 }))
+      state.draft.value = 'Pergunta sintética'
+      await state.send()
+      assert.equal(state.session.value, 'unauthorized')
+      assert.deepEqual(state.turns.value, [])
+      assert.ok(!state.sessionError.value.includes('PRIVATE'))
+      await assert.rejects(
+        f.client.answer('Outra', new AbortController().signal),
+        { code: 'LOCAL_SESSION_REQUIRED' },
+      )
+      assert.equal(
+        f.calls.filter((call) => call.init?.method === 'POST').length,
+        1,
+      )
+      state.dispose()
+    })
+  for (const failure of ['network', 'json', 'shape'] as const)
+    it(`sanitizes ${failure} failures and allows a subsequent question`, async () => {
+      const f = fixture(),
+        state = createChatState(f.client)
+      await state.refreshSession()
+      f.respond(async () => {
+        if (failure === 'network') throw new Error('PRIVATE_NETWORK')
+        return failure === 'json'
+          ? new Response('PRIVATE_NOT_JSON')
+          : Response.json({ private: 'PRIVATE_SHAPE' })
+      })
+      state.draft.value = 'Pergunta sintética'
+      await state.send()
+      assert.equal(state.pending.value, false)
+      assert.match(
+        state.turns.value[0]!.error!,
+        failure === 'network' ? /conectar/ : /resposta inválida/,
+      )
+      assert.ok(!state.turns.value[0]!.error!.includes('PRIVATE'))
+      f.respond(async () => Response.json(chatAnswer(false)))
+      state.draft.value = 'Outra pergunta'
+      await state.send()
+      assert.equal(state.turns.value[1]!.answer?.status, 'generated')
+      state.dispose()
+    })
   it('clears personal data and cancels on expired authorization, ignoring late results', async () => {
     const f = fixture(),
       state = createChatState(f.client)

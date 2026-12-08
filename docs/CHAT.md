@@ -50,6 +50,14 @@ Uma chamada de chat por ponte fica ativa até sua espera terminar. Desconexão, 
 
 A ponte continua exclusiva de desenvolvimento em `127.0.0.1:5173`. O build estático não constitui autenticação ou hospedagem de produção. Veja [sessão local](LOCAL_LIBRARY.md#iniciar) e [segurança](SECURITY.md).
 
+## Estabilização de cancelamento e falhas — Etapa 7.5
+
+Cliente e ponte reconferem o sinal de aborto após receber cabeçalhos e após ler o corpo. Uma resposta tardia de transporte que não respeite o sinal não se torna uma resposta concluída depois de cancelamento ou timeout. O cliente também recusa uma pergunta cujo sinal já esteja cancelado, antes de enviá-la. A ponte conserva sua trava até o transporte terminar; a drenagem efetiva e a readmissão continuam sob responsabilidade do backend, sem retry automático.
+
+HTTP 401 limpa a autorização local mesmo com corpo ausente, malformado ou `null`, preservando a mensagem específica de `API_UNAUTHORIZED` quando disponível. JSON malformado em outras respostas é apresentado como resposta inválida, sem mostrar seu conteúdo; falhas de transporte conservam a mensagem de conexão. Não houve mudança de contratos públicos, deadlines, prompts ou arquitetura RAG.
+
+Validação determinística da 7.5: regressões de respostas tardias durante espera por cabeçalhos/corpo, cancelamento prévio, timeout, 401 e recuperação após erro; suites existentes cobrem duplicatas, revogação, credencial restrita ao servidor, estados e avisos, desconexão HTTP e BUSY durante drenagem. Resultados em [PROJECT_STATUS.md](PROJECT_STATUS.md). Não foram iniciados Docker, PostgreSQL, E5 ou Ollama nesta etapa; cancelamento e timeout com esses recursos reais permanecem sem nova homologação operacional da interface.
+
 ## Primeiro teste real mínimo — não executado nesta entrega
 
 1. Em rodada operacional autorizada, confirmar destino e papéis do banco preparado, gerações publicadas, artefatos E5 locais, Ollama/modelo/cloud/loopback e RAM: pelo menos 5 GiB para iniciar, preservando 3 GiB durante a execução. Não iniciar, migrar ou escrever no principal como consequência deste procedimento; escolher explicitamente o ambiente permitido.
