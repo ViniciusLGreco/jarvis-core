@@ -1,5 +1,32 @@
 # Estado do projeto
 
+## Atualização em 07/12/2026 — Etapa 7.6: consistência das fontes durante geração
+
+Partida confirmada em `main`, HEAD `520f940`, Git limpo. Inspecionados RAG, recuperação, persistência, triggers de invalidação/soft delete, contratos, deadline e testes de concorrência. A persistência já mantém fonte/geração exatas, estado `published`, revisão e hash; a geração é imutável e sua invalidação não é revertida. Não foi necessária migração, tabela, novo privilégio ou dependência.
+
+Política implementada: depois do LLM e antes de entregar a resposta, conferir os pares fonte/geração efetivamente disponibilizados, inclusive trechos sem citação. A consulta parametrizada e deduplicada exige fonte ativa, geração publicada e revisão/hash ainda correspondentes à fonte. Retorna somente IDs; não executa nova busca semântica, embeddings ou inferência. A recuperação compartilha sua admissão/deadline/drenagem existentes para essa leitura, sem carregar modelo. Composição que não oferece a verificação falha de forma fechada, sem declarar fontes válidas.
+
+O campo opcional `references.consistency` informa `unchanged` ou `stale`, com a lista `invalidated` dos trechos originais afetados. Texto, estados anteriores, consumo, recuperadas/disponibilizadas/citadas, `coverage.uncited`, offsets e `support: unverified` são preservados. A interface exibe **Fontes desatualizadas**, sem substituir versões, inserir citações ou gerar novamente. O bloco pertence ao servidor; o contrato de resultado do provedor não aceita declarar consistência. Respostas antigas sem esse campo continuam aceitas, sem conferir-lhes validade implicitamente.
+
+Falha de consulta é `VERIFICATION_FAILED` interno, exposto como `502 / CHAT_FAILED` sanitizado. Cancelamento e timeout mantêm seus códigos e usam apenas o saldo do deadline global. A admissão fica retida até o SQL terminar, inclusive após interrupção; o encerramento impede iniciar a conferência e aguarda operações pendentes. A admissão compartilhada também pode recusar a verificação quando outro consumidor a ocupa: a resposta não é entregue sem conferência, e não há retry automático.
+
+Validações desta rodada, somente com mocks, SQL/HTTP sintéticos e testes Chrome isolados existentes:
+
+| Verificação | Resultado |
+| --- | --- |
+| Direcionados backend: persistência, recuperação, RAG e HTTP | 241/241 em quatro arquivos |
+| Direcionados frontend/ponte e SSR Vue | 95/95, sem skips |
+| Suíte completa frontend, uma execução | 197/197 em 11 suítes, sem falhas/skips; 5,56 s |
+| Suíte completa backend, uma execução com um worker | 1.696/1.696 em 39 arquivos, sem falhas/skips; 273,15 s |
+| TypeScript e lint | Aprovados nos dois pacotes |
+| Builds | Nest e Vue/Vite aprovados; aviso conhecido SAX/`stream` preservado |
+
+A primeira rodada direcionada backend registrou 235/238 aprovados: três testes novos presumiam que a consulta final começaria após um número fixo de microtarefas. Foram sincronizados por um evento explícito de entrada no SQL; os 68 testes RAG daquela rodada passaram após o ajuste. Acrescentadas depois verificações de composição obrigatória, ausência de embeddings adicionais e rejeição HTTP de offsets inválidos; o conjunto final de 241 passou. Histórico e relatórios permanecem ignorados em `.cache/etapa-7.6/`.
+
+Cobertura inclui fonte inalterada, exclusão, atualização, substituição de geração, fontes mistas, citadas e não citadas, erro de consulta, timeout/cancelamento/encerramento durante SQL, drenagem, ausência de evidência, saída incompleta/recusada, preservação de identidades/offsets e compatibilidade de contratos/renderização anteriores. Não houve Docker, PostgreSQL real, E5/Ollama reais, migração, alteração de prompt/modelo ou acesso a segredos reais.
+
+Limites: a leitura final observa um snapshot do banco; mudanças posteriores, inclusive entre consulta e entrega, continuam possíveis. Não há bloqueio das fontes durante inferência/entrega, validação semântica, aprovação de fatos ou garantia de cancelamento nativo imediato. SQL, permissões e custos reais da consulta ainda exigem homologação operacional isolada autorizada. O procedimento mínimo está em [CHAT.md](CHAT.md#homologação-operacional-mínima-da-consistência--pendente). Sem push.
+
 ## Atualização em 07/12/2026 — Etapa 7.5: estabilização da Conversa
 
 Partida confirmada em `main`, HEAD `f87ff59`, Git limpo. A rodada operacional anterior da 7.4, registrada em `.cache/chat74-f87ff59/report.json`, concluiu uma pergunta real com corpus sintético: resposta factual correta sobre 09h/LUME, duas fontes recuperadas/disponibilizadas e nenhum marcador de citação. Isso homologou o fluxo funcional, preservando `support: unverified`, aviso de snapshot e a pendência de citações. Nenhuma inferência real foi repetida na 7.5.

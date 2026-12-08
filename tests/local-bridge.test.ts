@@ -221,6 +221,25 @@ describe('chat through the existing authenticated bridge', () => {
     )
     assert.deepEqual(response.body, { error: 'BACKEND_UNAVAILABLE' })
   })
+  it('preserves stale snapshot metadata and original text through the authenticated bridge', async (t) => {
+    const f = await fixture(t),
+      auth = await f.authorize(),
+      answer = chatAnswer(false)
+    answer.references.consistency = {
+      status: 'stale',
+      invalidated: [answer.references.provided[1]!],
+    }
+    f.respond(async () => Response.json(answer))
+    const response = await f.call(
+      'POST',
+      '/__local/chat/answers',
+      '{"question":"Pergunta"}',
+      { 'X-Jarvis-CSRF': auth.csrf },
+    )
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.body, answer)
+    assert.ok(!response.text.includes(f.token))
+  })
   it('blocks simultaneous submissions before forwarding and releases its own slot afterward', async (t) => {
     const f = await fixture(t),
       auth = await f.authorize()

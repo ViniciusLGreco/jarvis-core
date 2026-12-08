@@ -25,6 +25,28 @@ const { answer } = defineProps<{ answer: ChatAnswer }>()
       As fontes representam um snapshot do momento da recuperação e podem ter
       sido alteradas ou excluídas posteriormente.
     </p>
+    <p
+      v-if="answer.references.consistency?.status === 'stale'"
+      class="citation-warning"
+      role="alert"
+    >
+      Fontes desatualizadas: uma ou mais fontes foram alteradas, excluídas ou
+      tiveram sua geração invalidada antes da conferência final. Esta resposta
+      conserva o snapshot anterior, sem garantia de fontes atuais. Trechos
+      afetados:
+      {{
+        answer.references.consistency.invalidated
+          .map((item) => item.citationId)
+          .join(', ')
+      }}.
+    </p>
+    <p
+      v-else-if="answer.references.consistency?.status === 'unchanged'"
+      class="snapshot-warning"
+    >
+      Publicação das fontes conferida ao final da geração. Elas podem mudar após
+      essa conferência; as afirmações continuam sem verificação factual.
+    </p>
     <p v-if="answer.references.status === 'missing'" class="citation-warning">
       Citações ausentes: o modelo não incluiu marcadores reconhecidos no texto.
     </p>

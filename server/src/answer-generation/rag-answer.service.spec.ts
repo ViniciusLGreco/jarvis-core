@@ -14,6 +14,7 @@ import {
 } from '../knowledge/knowledge-retrieval.service.js';
 import {
   KnowledgeSemanticSearchService,
+  type PublishedSource,
   type SemanticKnowledgeMatch,
 } from '../knowledge/knowledge-semantic-search.service.js';
 import { assessAnswerReferences } from './answer-references.js';
@@ -97,12 +98,23 @@ function fixture(changes = {}) {
     .fn<KnowledgeRetrievalService['whenIdle']>()
     .mockResolvedValue();
   const close = vi.fn().mockResolvedValue(undefined);
-  const retrieval = { search, whenIdle, close };
+  const checkReferences = vi
+    .fn<KnowledgeRetrievalService['checkReferences']>()
+    .mockImplementation(async (references) => references as PublishedSource[]);
+  const retrieval = { search, checkReferences, whenIdle, close };
   const generate = vi
     .spyOn(OllamaLlmProvider.prototype, 'generate')
     .mockImplementation(async (request) => result(request));
   const service = new RagAnswerService(retrieval, { ...config, ...changes });
-  return { service, retrieval, search, whenIdle, close, generate };
+  return {
+    service,
+    retrieval,
+    search,
+    checkReferences,
+    whenIdle,
+    close,
+    generate,
+  };
 }
 function sharedFixture() {
   const embed = vi.fn().mockResolvedValue([1, ...Array<number>(383).fill(0)]);
@@ -121,7 +133,16 @@ function sharedFixture() {
   const loader = vi
     .fn<RetrievalModelLoader>()
     .mockResolvedValue({ client, close: closeModel });
-  const query = vi.fn().mockResolvedValue(rows());
+  const query = vi
+    .fn()
+    .mockImplementation(async (sql: string, parameters: unknown[]) =>
+      sql.includes('FROM unnest')
+        ? (parameters[0] as string[]).map((knowledgeSourceId, index) => ({
+            knowledgeSourceId,
+            generationId: (parameters[1] as string[])[index],
+          }))
+        : rows(),
+    );
   const semantic = new KnowledgeSemanticSearchService({
     query,
   } as unknown as DataSource);
@@ -169,6 +190,18 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
     });
     expect(output.references.retrieved).toHaveLength(3);
     expect(output.references.provided).toHaveLength(2);
+    expect(output.references.consistency).toEqual({
+      status: 'unchanged',
+      invalidated: [],
+    });
+    expect(f.checkReferences.mock.calls[0][0]).toEqual(
+      rows()
+        .slice(0, 2)
+        .map(({ knowledgeSourceId, generationId }) => ({
+          knowledgeSourceId,
+          generationId,
+        })),
+    );
     expect(output.references.cited).toHaveLength(2);
     expect(output.references.coverage).toEqual({
       status: 'unverified',
@@ -307,6 +340,7 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
       expect(output).not.toHaveProperty('text');
       expect(output).not.toHaveProperty('usage');
       expect(f.generate).not.toHaveBeenCalled();
+      expect(f.checkReferences).not.toHaveBeenCalled();
     },
   );
 
@@ -643,6 +677,188 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
     expect(f.generate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { change: 'deleted', index: 0 },
+    { change: 'updated', index: 1 },
+    { change: 'replaced-generation', index: 0 },
+    { change: 'mixed', index: 1 },
+  ])(
+    'flags $change during generation while preserving the exact snapshot, cited and uncited excerpts',
+    async ({ change, index }) => {
+      const f = fixture(),
+        generation = deferred<LlmResult>();
+      const current = rows()
+        .slice(0, 2)
+        .map((row) => ({ ...row, active: true, revisionMatches: true }));
+      f.generate.mockReturnValue(generation.promise);
+      f.checkReferences.mockImplementation(async (references) =>
+        (references as PublishedSource[]).filter((reference) =>
+          current.some(
+            (source) =>
+              source.active &&
+              source.revisionMatches &&
+              source.knowledgeSourceId === reference.knowledgeSourceId &&
+              source.generationId === reference.generationId,
+          ),
+        ),
+      );
+      const work = f.service.answer('?');
+      await tick();
+      expect(f.checkReferences).not.toHaveBeenCalled();
+      if (change === 'deleted' || change === 'mixed')
+        current[index].active = false;
+      else if (change === 'updated') current[index].revisionMatches = false;
+      else current[index].generationId = rows()[2].generationId;
+      const original = result(
+        f.generate.mock.calls[0][0],
+        'Abre às 09h [R1]. A retirada exige LUME.',
+      );
+      generation.resolve(original);
+      const output = await work;
+      expect(output).toMatchObject({
+        status: 'generated',
+        text: original.text,
+        usage: original.usage,
+      });
+      expect(output.references).toEqual({
+        ...original.references,
+        consistency: {
+          status: 'stale',
+          invalidated: [original.references!.provided[index]],
+        },
+      });
+      expect(f.search).toHaveBeenCalledTimes(1);
+      expect(f.generate).toHaveBeenCalledTimes(1);
+      expect(f.checkReferences).toHaveBeenCalledTimes(1);
+      await f.service.close();
+    },
+  );
+  it.each(['completed', 'output_limit', 'refused'] as const)(
+    'preserves %s and original text when all provided sources are stale',
+    async (completion) => {
+      const f = fixture();
+      f.generate.mockImplementation(async (request) =>
+        result(request, 'Texto original sem marcadores.', { completion }),
+      );
+      f.checkReferences.mockResolvedValue([]);
+      const output = await f.service.answer('?');
+      expect(output).toMatchObject({
+        completion,
+        text: 'Texto original sem marcadores.',
+      });
+      expect(output.references.consistency).toEqual({
+        status: 'stale',
+        invalidated: output.references.provided,
+      });
+      expect(output.references.coverage?.uncited).toEqual(
+        output.references.provided,
+      );
+      expect(output.references.cited).toEqual([]);
+      expect(output.references.support).toBe('unverified');
+      await f.service.close();
+    },
+  );
+  it('fails closed with a fixed error if final verification fails, without regenerating', async () => {
+    const f = fixture();
+    f.checkReferences.mockRejectedValue(
+      new Error('PRIVATE_SQL_CONTENT_AND_PASSWORD'),
+    );
+    await expect(f.service.answer('?')).rejects.toEqual(
+      new RagAnswerError('VERIFICATION_FAILED'),
+    );
+    expect(f.generate).toHaveBeenCalledTimes(1);
+    await f.service.whenIdle();
+    await f.service.close();
+  });
+  it.each(['abort', 'timeout', 'close'] as const)(
+    'retains RAG and SQL admission until final verification drains after %s',
+    async (mode) => {
+      vi.useFakeTimers();
+      const f = sharedFixture(),
+        sql = deferred<unknown>(),
+        entered = deferred<void>(),
+        controller = new AbortController();
+      const query = f.query.getMockImplementation()!;
+      f.query.mockImplementation((statement, parameters) => {
+        if (statement.includes('FROM unnest')) {
+          entered.resolve();
+          return sql.promise;
+        }
+        return query(statement, parameters);
+      });
+      const work = f.service.answer('?', {
+        timeoutMs: 100,
+        signal: controller.signal,
+      });
+      const assertion = expect(work).rejects.toMatchObject({
+        code:
+          mode === 'abort'
+            ? 'ABORTED'
+            : mode === 'timeout'
+              ? 'TIMEOUT'
+              : 'CLOSED',
+      });
+      await entered.promise;
+      expect(f.query).toHaveBeenCalledTimes(2);
+      const closing = mode === 'close' ? f.service.close() : undefined;
+      if (mode === 'abort') controller.abort();
+      else if (mode === 'timeout') await vi.advanceTimersByTimeAsync(100);
+      await assertion;
+      await expect(f.service.answer('?')).rejects.toMatchObject({
+        code: mode === 'close' ? 'CLOSED' : 'BUSY',
+      });
+      await expect(f.retrieval.checkReferences([])).rejects.toMatchObject({
+        code: 'BUSY',
+      });
+      let idle = false;
+      const drained = f.service.whenIdle().then(() => {
+        idle = true;
+      });
+      await tick();
+      expect(idle).toBe(false);
+      expect(f.query).toHaveBeenCalledTimes(2);
+      sql.resolve([]);
+      await drained;
+      await closing;
+      expect(f.generate).toHaveBeenCalledTimes(1);
+      await f.service.close();
+      await f.retrieval.close();
+      await expect(f.retrieval.checkReferences([])).rejects.toMatchObject({
+        code: 'CLOSED',
+      });
+      expect(f.query).toHaveBeenCalledTimes(2);
+    },
+  );
+  it('spends only the remaining global deadline on verification', async () => {
+    vi.useFakeTimers();
+    const f = fixture(),
+      generation = deferred<LlmResult>();
+    f.generate.mockReturnValue(generation.promise);
+    const work = f.service.answer('?', { timeoutMs: 100 });
+    await tick();
+    await vi.advanceTimersByTimeAsync(40);
+    generation.resolve(result(f.generate.mock.calls[0][0]));
+    await work;
+    expect(f.checkReferences.mock.calls[0][1]).toMatchObject({
+      timeoutMs: 60,
+      signal: expect.any(AbortSignal),
+    });
+    await f.service.close();
+  });
+  it('never starts final SQL if RAG shutdown begins while generation is draining', async () => {
+    const f = fixture(),
+      generation = deferred<LlmResult>();
+    f.generate.mockReturnValue(generation.promise);
+    const work = f.service.answer('?');
+    const assertion = expect(work).rejects.toMatchObject({ code: 'CLOSED' });
+    await tick();
+    const closing = f.service.close();
+    await assertion;
+    generation.resolve(result(f.generate.mock.calls[0][0]));
+    await closing;
+    expect(f.checkReferences).not.toHaveBeenCalled();
+  });
+
   it('performs no real network calls with deterministic components', async () => {
     const f = fixture();
     const blocked = () => {
@@ -663,13 +879,26 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
     await f.service.answer('?');
     await f.service.answer('Outra pergunta');
     expect(f.loader).toHaveBeenCalledTimes(1);
-    expect(f.query).toHaveBeenCalledTimes(2);
+    expect(f.query).toHaveBeenCalledTimes(4);
+    expect(f.embed).toHaveBeenCalledTimes(2);
     await f.service.close();
     expect(f.closeModel).not.toHaveBeenCalled();
     await f.retrieval.search('Recuperação independente');
     expect(f.loader).toHaveBeenCalledTimes(1);
     await f.retrieval.close();
     expect(f.closeModel).toHaveBeenCalledTimes(1);
+  });
+  it('requires a final verifier in explicit RAG compositions', () => {
+    expect(
+      () =>
+        new RagAnswerService(
+          {
+            search: vi.fn(),
+            whenIdle: vi.fn(),
+          } as unknown as KnowledgeRetrievalService,
+          config,
+        ),
+    ).toThrow(new RagAnswerError('INVALID_CONFIGURATION'));
   });
 
   it.each(['invalidated', 'deleted'])(

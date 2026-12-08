@@ -83,6 +83,68 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
     delete result.references.coverage
     assert.equal(parseChatAnswer(result).references.coverage, undefined)
   })
+  it('preserves final consistency metadata and legacy answers without claiming factual verification', () => {
+    for (const cited of [true, false]) {
+      const answer = chatAnswer(cited)
+      assert.equal(parseChatAnswer(answer).references.consistency, undefined)
+      for (const consistency of [
+        { status: 'unchanged' as const, invalidated: [] },
+        {
+          status: 'stale' as const,
+          invalidated: [answer.references.provided[1]!],
+        },
+      ]) {
+        answer.references.consistency = consistency
+        assert.deepEqual(parseChatAnswer(answer), answer)
+      }
+    }
+  })
+  it('rejects invented, duplicate or offset-altered invalidations and inconsistent final states', () => {
+    const answer = chatAnswer(),
+      provided = answer.references.provided[0]!
+    for (const consistency of [
+      { status: 'verified', invalidated: [] },
+      { status: 'stale', invalidated: [] },
+      { status: 'unchanged', invalidated: [provided] },
+      { status: 'stale', invalidated: [provided, provided] },
+      { status: 'stale', invalidated: [{ ...provided, citationId: 'R9' }] },
+      ...[
+        'knowledgeSourceId',
+        'generationId',
+        'index',
+        'startOffset',
+        'endOffset',
+      ].map((key) => ({
+        status: 'stale',
+        invalidated: [
+          {
+            ...provided,
+            reference: {
+              ...provided.reference,
+              [key]: key.endsWith('Id')
+                ? '90000000-0000-4000-8000-000000000009'
+                : 999,
+            },
+          },
+        ],
+      })),
+    ])
+      assert.throws(() =>
+        parseChatAnswer({
+          ...answer,
+          references: { ...answer.references, consistency },
+        }),
+      )
+    assert.throws(() =>
+      parseChatAnswer({
+        ...noEvidence(),
+        references: {
+          ...noEvidence().references,
+          consistency: { status: 'unchanged', invalidated: [] },
+        },
+      }),
+    )
+  })
   it('validates states, provenance and unverified flags at the browser boundary', () => {
     for (const change of [
       { references: { ...chatAnswer().references, support: 'verified' } },
@@ -369,6 +431,25 @@ it('renders original text, separate source states and all safety notices through
   const present = await render(chatAnswer())
   assert.ok(present.includes('Citada no texto'))
   assert.ok(present.includes('isso não comprova cobertura factual'))
+  assert.ok(!present.includes('Publicação das fontes conferida'))
+  const stale = chatAnswer(false)
+  stale.references.consistency = {
+    status: 'stale',
+    invalidated: [stale.references.provided[1]!],
+  }
+  const staleHtml = await render(stale)
+  assert.ok(staleHtml.includes('role="alert"'))
+  assert.ok(staleHtml.includes('Fontes desatualizadas'))
+  assert.ok(staleHtml.includes('snapshot anterior'))
+  assert.ok(staleHtml.includes('Trechos afetados: R2'))
+  assert.ok(staleHtml.includes('LUME. 09h.'))
+  assert.ok(staleHtml.includes('Trechos disponibilizados sem citação: R1, R2'))
+  assert.ok(staleHtml.includes('suporte factual não foi verificado'))
+  const unchanged = chatAnswer()
+  unchanged.references.consistency = { status: 'unchanged', invalidated: [] }
+  assert.ok(
+    (await render(unchanged)).includes('Publicação das fontes conferida'),
+  )
   const partial = {
     ...chatAnswer(false),
     status: 'incomplete',

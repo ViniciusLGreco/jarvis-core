@@ -148,6 +148,38 @@ export const answerReferencesSchema = z.strictObject({
   unresolved: z.array(z.string().max(80)).max(1_024),
 });
 export type AnswerReferences = z.infer<typeof answerReferencesSchema>;
+// Server-side final check, separate from provider-produced citation assessment.
+export const ragAnswerReferencesSchema = answerReferencesSchema
+  .extend({
+    consistency: z
+      .strictObject({
+        status: z.enum(['unchanged', 'stale']),
+        invalidated: z.array(providedReferenceSchema).max(400),
+      })
+      .optional(),
+  })
+  .refine(({ consistency, provided }) => {
+    if (!consistency) return true;
+    const matches = (
+      left: z.infer<typeof providedReferenceSchema>,
+      right: z.infer<typeof providedReferenceSchema>,
+    ) =>
+      left.citationId === right.citationId &&
+      Object.entries(left.reference).every(
+        ([key, value]) =>
+          right.reference[key as keyof typeof right.reference] === value,
+      );
+    return (
+      provided.length > 0 &&
+      (consistency.status === 'stale') === consistency.invalidated.length > 0 &&
+      new Set(consistency.invalidated.map((item) => item.citationId)).size ===
+        consistency.invalidated.length &&
+      consistency.invalidated.every((item) =>
+        provided.some((source) => matches(item, source)),
+      )
+    );
+  });
+export type RagAnswerReferences = z.infer<typeof ragAnswerReferencesSchema>;
 export const llmResultSchema = z.strictObject({
   text: validTextSchema.max(65_536),
   provider: providerIdentitySchema,

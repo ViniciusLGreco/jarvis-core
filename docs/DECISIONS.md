@@ -18,6 +18,7 @@ O registro distingue decisões observadas no código ou confirmadas pelo respons
 | Atualização transacional com bloqueio pessimista | Coordena operações concorrentes | Acompanhar contenção se houver crescimento |
 | Listagem paginada e resumida | Reduz tráfego | Conteúdo exige consulta individual; offset profundo pode custar mais |
 | Chat com perguntas independentes e estado visual volátil | Reutiliza RAG e sessão local sem introduzir memória conversacional | Sem histórico persistente; suporte e cobertura de citações permanecem não verificados. [Etapa 7.4](CHAT.md) |
+| Conferência final de fontes por identidade, publicação, revisão e hash — 7.6 | Detecta mudanças nos snapshots disponibilizados sem nova inferência ou busca | `references.consistency` opcional preserva contratos anteriores; fonte desatualizada gera aviso, falha SQL impede entrega. A leitura não garante validade após sua conclusão nem suporte factual. [Política](CHAT.md) |
 | Vitest/Supertest | Verifica regras e integração HTTP | E2E precisa de banco isolado |
 
 ## Decisões confirmadas na Etapa 3.10

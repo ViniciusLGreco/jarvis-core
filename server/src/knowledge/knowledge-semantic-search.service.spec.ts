@@ -48,6 +48,89 @@ function fixture(rows: unknown = []) {
 }
 
 describe('Knowledge semantic retrieval — offline SQL and service contracts', () => {
+  it('checks exact source/generation pairs with the published view rules, without vectors or content output', async () => {
+    const pair = { knowledgeSourceId: sourceA, generationId };
+    const f = fixture([pair]);
+    expect(await f.service.checkPublishedReferences([pair, pair])).toEqual([
+      pair,
+    ]);
+    expect(f.parameters()).toEqual([[sourceA], [generationId]]);
+    expect(f.sql()).toContain(
+      'g.knowledge_source_id = requested.source_id AND g.id = requested.generation_id',
+    );
+    expect(f.sql()).toContain("g.state = 'published' AND s.deleted_at IS NULL");
+    expect(f.sql()).toContain('s.updated_at = g.source_updated_at');
+    expect(f.sql()).toContain(
+      "g.source_hash = pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(s.content, 'UTF8')), 'hex')",
+    );
+    expect(f.sql()).not.toContain(sourceA);
+    expect(f.sql()).not.toMatch(
+      /\b(INSERT|UPDATE|DELETE|vector|embedding|similarity)\b/i,
+    );
+    expect(f.query).toHaveBeenCalledTimes(1);
+  });
+  it('does not query for an empty set or invalid external identities', async () => {
+    const f = fixture();
+    expect(await f.service.checkPublishedReferences([])).toEqual([]);
+    for (const value of [
+      null,
+      [{ knowledgeSourceId: "' OR TRUE", generationId }],
+      Array(401).fill({ knowledgeSourceId: sourceA, generationId }),
+    ])
+      await expect(
+        f.service.checkPublishedReferences(value),
+      ).rejects.toMatchObject({ code: 'INVALID_QUERY' });
+    expect(f.query).not.toHaveBeenCalled();
+  });
+  it.each(
+    [[], [{ knowledgeSourceId: sourceA, generationId }]].map((valid) => ({
+      valid,
+    })),
+  )(
+    'preserves the database subset of still-published identities',
+    async ({ valid }) => {
+      const f = fixture(valid);
+      expect(
+        await f.service.checkPublishedReferences([
+          { knowledgeSourceId: sourceA, generationId },
+          { knowledgeSourceId: sourceB, generationId },
+        ]),
+      ).toEqual(valid);
+    },
+  );
+  it.each(
+    [
+      [{ knowledgeSourceId: sourceB, generationId }],
+      [{ knowledgeSourceId: sourceA, generationId: sourceB }],
+      [
+        { knowledgeSourceId: sourceA, generationId },
+        { knowledgeSourceId: sourceA, generationId },
+      ],
+      [{ knowledgeSourceId: sourceA }],
+    ].map((invalid) => ({ invalid })),
+  )(
+    'fails closed on malformed, duplicate or foreign SQL results',
+    async ({ invalid }) => {
+      const f = fixture(invalid);
+      await expect(
+        f.service.checkPublishedReferences([
+          { knowledgeSourceId: sourceA, generationId },
+        ]),
+      ).rejects.toMatchObject({ code: 'DATABASE_FAILED' });
+    },
+  );
+  it('does not expose driver errors from the final metadata query', async () => {
+    const f = fixture();
+    f.query.mockRejectedValue(new Error('PRIVATE_SQL_AND_CREDENTIAL'));
+    await expect(
+      f.service.checkPublishedReferences([
+        { knowledgeSourceId: sourceA, generationId },
+      ]),
+    ).rejects.toMatchObject({
+      code: 'DATABASE_FAILED',
+      message: 'Semantic search failed: DATABASE_FAILED.',
+    });
+  });
   it('exports an internal provider and constructs without querying or loading E5', () => {
     const f = fixture();
     expect(f.query).not.toHaveBeenCalled();

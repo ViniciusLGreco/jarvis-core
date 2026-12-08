@@ -13,7 +13,7 @@ O módulo é registrado no runtime e na composição E2E, com a recuperação si
 
 Construir o serviço não carrega modelos nem consulta Ollama. Cada geração preserva preflight de versão autorizada (`0.40.19`/`0.40.21`), cloud efetivamente desabilitado, metadados/identidade exatos e loopback. O consumidor fixa `127.0.0.1:11434`, janela 2.048, teto de mensagens 4.096 bytes, saída até 256 tokens, contexto 2.048 bytes, limiar 0,7, cinco resultados e temperatura zero. `think`, `truncate` e `shift` continuam falsos, `keep_alive: 0`, sem ferramentas, downloads ou provedores remotos. Pergunta válida no HTTP ainda pode exceder o orçamento total do prompt e ser recusada pelo serviço.
 
-O deadline global é 60 segundos, incluindo recuperação e geração. Desconexão HTTP aborta o sinal do RAG. A admissão existente permanece bloqueada até drenar; cancelar a espera não promete interromper instantaneamente ONNX, SQL ou daemon. Encerramento usa o ciclo de vida existente; o consumidor RAG não assume propriedade do E5 compartilhado.
+O deadline global é 60 segundos, incluindo recuperação, geração e conferência final das fontes. Desconexão HTTP aborta o sinal do RAG. A admissão existente permanece bloqueada até drenar; cancelar a espera não promete interromper instantaneamente ONNX, SQL ou daemon. Encerramento usa o ciclo de vida existente; o consumidor RAG não assume propriedade do E5 compartilhado.
 
 ## Respostas e erros
 
@@ -30,7 +30,11 @@ Respostas HTTP 200 projetam somente os campos públicos, sem identidade/configur
 
 A seção expansível **Fontes consultadas** mostra os metadados sem buscar a versão atual da fonte. O texto do modelo é renderizado como texto Vue escapado, preservando quebras e conteúdo, sem HTML ou Markdown executável. Os avisos de suporte factual não verificado e snapshot são explícitos. Não há verificação semântica: a conferência manual anterior foi limitada ao corpus sintético.
 
-Fontes alteradas ou excluídas durante uma geração não são revalidadas automaticamente. A resposta pode conservar o snapshot anterior; novas recuperações excluem gerações invalidadas/fontes removidas. Resolver essa política de consistência exige etapa própria.
+Na Etapa 7.6, após a geração e antes da resposta, o servidor confere somente as fontes efetivamente disponibilizadas ao LLM. O campo opcional `references.consistency` contém `status: unchanged` e `invalidated: []` quando todas ainda atendem às regras de publicação; caso contrário, contém `status: stale` e os trechos afetados, com os mesmos `citationId`, UUIDs e offsets. A interface avisa **Fontes desatualizadas**, preserva texto e referências e não substitui versões nem gera novamente. Fontes sem citação também são conferidas. Estados antigos sem esse campo continuam aceitos, sem presumir conferência.
+
+A consulta parametrizada exige o par exato fonte/geração, fonte ativa, estado `published`, revisão e hash atuais. Não busca similaridade, gera embeddings ou altera o banco. Falha da consulta impede entregar uma resposta sem conferência e retorna `502 / CHAT_FAILED`; timeout/cancelamento preservam seus códigos e a admissão fica retida enquanto o SQL drena. `no_evidence` não inicia geração nem consulta final. `generated`, `incomplete` e `refused` conservam seus significados; a consistência fica separada da conclusão e de `support: unverified`.
+
+`unchanged` descreve o snapshot observado pela consulta final, sem garantir validade permanente: uma alteração concorrente ainda pode ocorrer após essa leitura e antes ou depois da entrega. Não há bloqueio de fontes durante inferência/entrega, validação semântica ou prova factual por citação. A verificação reduz a janela de inconsistência e não revalida atualizações posteriores.
 
 | HTTP / código fixo | Tratamento |
 | --- | --- |
@@ -67,3 +71,7 @@ Validação determinística da 7.5: regressões de respostas tardias durante esp
 5. Revogar a sessão, encerrar pelo procedimento existente, aguardar drenagem e conferir `/api/ps`, RAM e recursos. Não presumir homologação real da interface a partir dos testes com mocks.
 
 Nesta implementação, a validação usa somente HTTP sintético, mocks, renderização Vue e suítes existentes; não executa E2E operacional, banco real, E5 ou Ollama reais. Resultados e limites da entrega estão em [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
+## Homologação operacional mínima da consistência — pendente
+
+Em rodada separada autorizada, reutilizar preflight, banco descartável, corpus sintético, papéis, sessão e cleanup do procedimento acima. Registrar os pares fonte/geração e offsets publicados. Conferir uma resposta sem alteração (`unchanged`); depois, sincronizar em harness operacional temporário a janela em que a geração já começou e a conferência final ainda não ocorreu, sem modificar prompts/modelos ou depender de sleeps arbitrários. Alterar ou excluir pela API uma fonte disponibilizada, inclusive uma não citada, e aguardar a resposta: exigir `stale`, identidade original em `invalidated`, texto preservado e aviso na interface, sem retry ou substituição de fontes. Para substituição de geração, conferir que o novo UUID não valida o anterior. Verificar cancelamento/timeout durante a consulta final e BUSY até drenagem; então revogar sessão, encerrar processos e limpar somente os recursos exclusivos identificados. Nenhum desses passos reais foi executado na 7.6.

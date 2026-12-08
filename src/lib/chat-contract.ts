@@ -37,6 +37,10 @@ export type AnswerReferences = {
   status: 'missing' | 'invalid' | 'present' | 'no_evidence'
   support: 'unverified'
   coverage?: { status: 'unverified'; uncited: ProvidedReference[] }
+  consistency?: {
+    status: 'unchanged' | 'stale'
+    invalidated: ProvidedReference[]
+  }
   retrieved?: SourceReference[]
   provided: ProvidedReference[]
   cited: ProvidedReference[]
@@ -148,13 +152,41 @@ export function parseChatAnswer(value: unknown): ChatAnswer {
       uncited: array(coverage.uncited, 400, provided),
     }
   }
+  if (raw.consistency !== undefined) {
+    const consistency = object(raw.consistency)
+    const invalidated = array(consistency.invalidated, 400, provided)
+    if (
+      !['unchanged', 'stale'].includes(String(consistency.status)) ||
+      !references.provided.length ||
+      (consistency.status === 'stale') !== invalidated.length > 0 ||
+      new Set(invalidated.map((item) => item.citationId)).size !==
+        invalidated.length ||
+      invalidated.some(
+        (item) =>
+          !references.provided.some(
+            (source) =>
+              source.citationId === item.citationId &&
+              Object.entries(item.reference).every(
+                ([key, value]) =>
+                  source.reference[key as keyof SourceReference] === value,
+              ),
+          ),
+      )
+    )
+      throw new Error('INVALID_DATA')
+    references.consistency = {
+      status: consistency.status as 'unchanged' | 'stale',
+      invalidated,
+    }
+  }
   if (data.status === 'no_evidence') {
     if (
       references.status !== 'no_evidence' ||
       references.provided.length ||
       references.cited.length ||
       references.unresolved.length ||
-      references.coverage?.uncited.length
+      references.coverage?.uncited.length ||
+      references.consistency !== undefined
     )
       throw new Error('INVALID_DATA')
     return { status: 'no_evidence', references }

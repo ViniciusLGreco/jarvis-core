@@ -194,6 +194,47 @@ describe('authenticated chat HTTP (mocked RAG, no database/models)', () => {
     await start();
     expect((await post()).body).toEqual(value);
   });
+  it('projects final stale metadata without changing the original text or references', async () => {
+    const original = result('incomplete');
+    const references = {
+      ...original.references,
+      consistency: {
+        status: 'stale',
+        invalidated: original.references.provided,
+      },
+    };
+    answer.mockResolvedValue({ ...original, references });
+    await start();
+    const response = await post();
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      status: 'incomplete',
+      text: original.text,
+      references,
+    });
+    expect(response.body).not.toHaveProperty('provider');
+    expect(response.body).not.toHaveProperty('purpose');
+  });
+  it('rejects a final invalidation with identities or offsets outside the provided snapshot', async () => {
+    const original = result();
+    answer.mockResolvedValue({
+      ...original,
+      references: {
+        ...original.references,
+        consistency: {
+          status: 'stale',
+          invalidated: original.references.provided.map((item) => ({
+            ...item,
+            reference: { ...item.reference, startOffset: 1 },
+          })),
+        },
+      },
+    });
+    await start();
+    const response = await post();
+    expect(response.status).toBe(502);
+    expect(response.body).toEqual({ error: 'CHAT_FAILED' });
+  });
   it.each([
     ['TIMEOUT', 504, 'CHAT_TIMEOUT'],
     ['ABORTED', 409, 'CHAT_CANCELLED'],
@@ -201,6 +242,7 @@ describe('authenticated chat HTTP (mocked RAG, no database/models)', () => {
     ['CLOSED', 503, 'CHAT_UNAVAILABLE'],
     ['DRAIN_FAILED', 503, 'CHAT_UNAVAILABLE'],
     ['LLM_FAILED', 502, 'CHAT_FAILED'],
+    ['VERIFICATION_FAILED', 502, 'CHAT_FAILED'],
   ] as const)('sanitizes %s', async (code, status, error) => {
     answer.mockRejectedValue(new RagAnswerError(code));
     await start();
@@ -233,6 +275,7 @@ describe('authenticated chat HTTP (mocked RAG, no database/models)', () => {
       entered = deferred<void>();
     let retrievalSignal: AbortSignal | undefined;
     const retrieval = {
+      checkReferences: vi.fn(),
       search: vi.fn((_question: unknown, options: { signal: AbortSignal }) => {
         retrievalSignal = options.signal;
         entered.resolve();
@@ -280,6 +323,7 @@ describe('chat composition opt-in', () => {
   const search = vi.fn();
   const retrieval = {
     search,
+    checkReferences: vi.fn(),
     whenIdle: vi.fn(),
   } as unknown as KnowledgeRetrievalService;
   it('remains disabled without both explicit model and existing E5 configuration', () => {

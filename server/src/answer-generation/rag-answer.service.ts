@@ -10,7 +10,8 @@ import {
   GenerationError,
   generationSettingsSchema,
   questionSchema,
-  type AnswerReferences,
+  ragAnswerReferencesSchema,
+  type RagAnswerReferences,
   type ProductionLlmResult,
 } from './llm-contract.js';
 import { LlmClient } from './llm-client.js';
@@ -39,6 +40,7 @@ const errorCodeSchema = z.enum([
   'INVALID_CONFIGURATION',
   'RETRIEVAL_FAILED',
   'LLM_FAILED',
+  'VERIFICATION_FAILED',
   'TIMEOUT',
   'ABORTED',
   'BUSY',
@@ -56,13 +58,16 @@ export class RagAnswerError extends Error {
 }
 
 export type RagAnswerResult =
-  | { status: 'no_evidence'; references: AnswerReferences }
+  | { status: 'no_evidence'; references: RagAnswerReferences }
   | (ProductionLlmResult & {
       status: 'generated' | 'incomplete' | 'refused';
-      references: AnswerReferences;
+      references: RagAnswerReferences;
     });
 
-type Retrieval = Pick<KnowledgeRetrievalService, 'search' | 'whenIdle'>;
+type Retrieval = Pick<
+  KnowledgeRetrievalService,
+  'search' | 'checkReferences' | 'whenIdle'
+>;
 // One RAG operation per shared retriever, including across explicit compositions.
 const admitted = new WeakSet<Retrieval>();
 
@@ -84,6 +89,7 @@ export class RagAnswerService implements OnModuleDestroy {
     if (
       !parsed.success ||
       typeof retrieval?.search !== 'function' ||
+      typeof retrieval?.checkReferences !== 'function' ||
       typeof retrieval?.whenIdle !== 'function'
     )
       throw new RagAnswerError('INVALID_CONFIGURATION');
@@ -146,7 +152,7 @@ export class RagAnswerService implements OnModuleDestroy {
     };
     const operation = Promise.resolve()
       .then(async (): Promise<RagAnswerResult> => {
-        let phase: 'retrieval' | 'generation' = 'retrieval';
+        let phase: 'retrieval' | 'generation' | 'verification' = 'retrieval';
         try {
           check();
           let matches;
@@ -194,9 +200,40 @@ export class RagAnswerService implements OnModuleDestroy {
           }
           check();
           if (!response.references) throw new RagAnswerError('LLM_FAILED');
+          phase = 'verification';
+          let valid;
+          try {
+            valid = await this.retrieval.checkReferences(
+              response.references.provided.map(({ reference }) => ({
+                knowledgeSourceId: reference.knowledgeSourceId,
+                generationId: reference.generationId,
+              })),
+              { signal: controller.signal, timeoutMs: remaining() },
+            );
+          } finally {
+            await drain(() => this.retrieval.whenIdle());
+          }
+          check();
+          const invalidated = response.references.provided.filter(
+            ({ reference }) =>
+              !valid.some(
+                (source) =>
+                  source.knowledgeSourceId ===
+                    reference.knowledgeSourceId.toLowerCase() &&
+                  source.generationId === reference.generationId.toLowerCase(),
+              ),
+          );
+          const references = ragAnswerReferencesSchema.parse({
+            ...response.references,
+            consistency: {
+              status: invalidated.length ? 'stale' : 'unchanged',
+              invalidated,
+            },
+          });
+          check();
           return {
             ...response,
-            references: response.references,
+            references,
             status:
               response.completion === 'output_limit'
                 ? 'incomplete'
@@ -219,7 +256,11 @@ export class RagAnswerService implements OnModuleDestroy {
             throw new RagAnswerError(error.code);
           }
           throw new RagAnswerError(
-            phase === 'retrieval' ? 'RETRIEVAL_FAILED' : 'LLM_FAILED',
+            phase === 'retrieval'
+              ? 'RETRIEVAL_FAILED'
+              : phase === 'verification'
+                ? 'VERIFICATION_FAILED'
+                : 'LLM_FAILED',
           );
         }
       })

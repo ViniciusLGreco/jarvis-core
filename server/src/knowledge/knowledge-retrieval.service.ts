@@ -104,7 +104,8 @@ export class KnowledgeRetrievalService implements OnModuleDestroy {
 
   constructor(
     @Inject(KnowledgeSemanticSearchService)
-    private readonly semantic: Pick<KnowledgeSemanticSearchService, 'search'>,
+    private readonly semantic: Pick<KnowledgeSemanticSearchService, 'search'> &
+      Partial<Pick<KnowledgeSemanticSearchService, 'checkPublishedReferences'>>,
     @Optional()
     @Inject(RETRIEVAL_MODEL_LOADER)
     private readonly loadModel: RetrievalModelLoader = loadLocalModel,
@@ -160,6 +161,25 @@ export class KnowledgeRetrievalService implements OnModuleDestroy {
       }
       check();
       return matches;
+    }, parsed.data);
+  }
+
+  /** Final metadata read under the existing admission/deadline/drain lifecycle; no model load. */
+  async checkReferences(references: unknown, options: unknown = {}) {
+    const parsed = operationOptionsSchema.safeParse(options);
+    if (!parsed.success) throw new KnowledgeRetrievalError('INVALID_OPTIONS');
+    return this.runOperation(async ({ check }) => {
+      check();
+      try {
+        if (!this.semantic.checkPublishedReferences)
+          throw new KnowledgeRetrievalError('DATABASE_FAILED');
+        const valid = await this.semantic.checkPublishedReferences(references);
+        check();
+        return valid;
+      } catch {
+        check();
+        throw new KnowledgeRetrievalError('DATABASE_FAILED');
+      }
     }, parsed.data);
   }
 

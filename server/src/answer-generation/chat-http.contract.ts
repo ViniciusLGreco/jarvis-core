@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  answerReferencesSchema,
+  ragAnswerReferencesSchema,
   llmResultSchema,
   questionSchema,
 } from './llm-contract.js';
@@ -9,14 +9,14 @@ export const chatQuestionSchema = z.strictObject({ question: questionSchema });
 const answer = {
   text: llmResultSchema.shape.text,
   usage: llmResultSchema.shape.usage,
-  references: answerReferencesSchema,
+  references: ragAnswerReferencesSchema,
 };
 
 /** Public projection only; never return provider identity or configuration. */
 export const chatAnswerSchema = z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('no_evidence'),
-    references: answerReferencesSchema,
+    references: ragAnswerReferencesSchema,
   }),
   z.strictObject({
     ...answer,

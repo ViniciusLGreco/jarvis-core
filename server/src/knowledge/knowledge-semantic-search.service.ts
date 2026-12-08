@@ -33,6 +33,11 @@ const matchSchema = z
   .refine((row) => row.endOffset - row.startOffset === row.text.length);
 
 export type SemanticKnowledgeMatch = z.infer<typeof matchSchema>;
+const publishedSourceSchema = z.strictObject({
+  knowledgeSourceId: z.uuid().transform((id) => id.toLowerCase()),
+  generationId: z.uuid().transform((id) => id.toLowerCase()),
+});
+export type PublishedSource = z.infer<typeof publishedSourceSchema>;
 export type SemanticSearchErrorCode =
   | 'INVALID_QUERY'
   | 'INVALID_OPTIONS'
@@ -52,6 +57,47 @@ export class SemanticSearchError extends Error {
 @Injectable()
 export class KnowledgeSemanticSearchService {
   constructor(private readonly dataSource: DataSource) {}
+
+  /** Metadata only; same revision/hash and publication rules as the published view. */
+  async checkPublishedReferences(
+    references: unknown,
+  ): Promise<PublishedSource[]> {
+    const parsed = z
+      .array(publishedSourceSchema)
+      .max(400)
+      .safeParse(references);
+    if (!parsed.success) throw new SemanticSearchError('INVALID_QUERY');
+    const key = (item: PublishedSource) =>
+      `${item.knowledgeSourceId}/${item.generationId}`;
+    const requested = new Map(parsed.data.map((item) => [key(item), item]));
+    if (!requested.size) return [];
+    const pairs = [...requested.values()];
+    try {
+      const raw: unknown = await this.dataSource.query(
+        `SELECT g.knowledge_source_id AS "knowledgeSourceId", g.id AS "generationId"
+        FROM unnest($1::uuid[], $2::uuid[]) AS requested(source_id, generation_id)
+        JOIN app.knowledge_embedding_generations g
+          ON g.knowledge_source_id = requested.source_id AND g.id = requested.generation_id
+        JOIN app.knowledge_sources s ON s.id = g.knowledge_source_id
+        WHERE g.state = 'published' AND s.deleted_at IS NULL
+          AND s.updated_at = g.source_updated_at
+          AND g.source_hash = pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(s.content, 'UTF8')), 'hex')`,
+        [
+          pairs.map((item) => item.knowledgeSourceId),
+          pairs.map((item) => item.generationId),
+        ],
+      );
+      const valid = z.array(publishedSourceSchema).max(pairs.length).parse(raw);
+      if (
+        new Set(valid.map(key)).size !== valid.length ||
+        valid.some((item) => !requested.has(key(item)))
+      )
+        throw new Error();
+      return valid;
+    } catch {
+      throw new SemanticSearchError('DATABASE_FAILED');
+    }
+  }
 
   /** Accepts the existing EmbeddingClient.embedQuery result, including provenance. */
   async search(

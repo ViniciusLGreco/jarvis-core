@@ -84,6 +84,88 @@ function fixture(rows: unknown = [match]) {
 const tick = () => vi.advanceTimersByTimeAsync(0);
 
 describe('Internal textual knowledge retrieval — simulated adapters/SQL only', () => {
+  it('checks publication metadata without loading E5, embedding, or running semantic search', async () => {
+    const f = fixture([
+      {
+        knowledgeSourceId: match.knowledgeSourceId,
+        generationId: match.generationId,
+      },
+    ]);
+    expect(
+      await f.service.checkReferences([
+        {
+          knowledgeSourceId: match.knowledgeSourceId,
+          generationId: match.generationId,
+        },
+      ]),
+    ).toHaveLength(1);
+    expect(f.loader).not.toHaveBeenCalled();
+    expect(f.embedQuery).not.toHaveBeenCalled();
+    expect(f.search).not.toHaveBeenCalled();
+    await f.service.close();
+    await expect(f.service.checkReferences([])).rejects.toMatchObject({
+      code: 'CLOSED',
+    });
+    expect(f.query).toHaveBeenCalledTimes(1);
+  });
+  it('fails closed if an internal composition cannot check publication metadata', async () => {
+    const search = vi.fn();
+    const service = new KnowledgeRetrievalService({ search });
+    service.configureModel(directory);
+    await expect(service.checkReferences([])).rejects.toMatchObject({
+      code: 'DATABASE_FAILED',
+    });
+    expect(search).not.toHaveBeenCalled();
+    await service.close();
+  });
+  it.each(['abort', 'timeout', 'close'] as const)(
+    'drains a non-cooperative final SQL query after %s',
+    async (mode) => {
+      vi.useFakeTimers();
+      const f = fixture(),
+        query = deferred<unknown>();
+      f.query.mockReturnValue(query.promise);
+      const controller = new AbortController();
+      const work = f.service.checkReferences(
+        [
+          {
+            knowledgeSourceId: match.knowledgeSourceId,
+            generationId: match.generationId,
+          },
+        ],
+        { signal: controller.signal, timeoutMs: 100 },
+      );
+      const assertion = expect(work).rejects.toMatchObject({
+        code:
+          mode === 'abort'
+            ? 'ABORTED'
+            : mode === 'timeout'
+              ? 'TIMEOUT'
+              : 'CLOSED',
+      });
+      await tick();
+      let closing: Promise<void> | undefined;
+      if (mode === 'abort') controller.abort();
+      else if (mode === 'timeout') await vi.advanceTimersByTimeAsync(100);
+      else closing = f.service.close();
+      await assertion;
+      await expect(f.service.checkReferences([])).rejects.toMatchObject({
+        code: mode === 'close' ? 'CLOSED' : 'BUSY',
+      });
+      let idle = false;
+      const drained = f.service.whenIdle().then(() => {
+        idle = true;
+      });
+      await tick();
+      expect(idle).toBe(false);
+      expect(f.query).toHaveBeenCalledTimes(1);
+      query.resolve([]);
+      await drained;
+      await closing;
+      expect(f.loader).not.toHaveBeenCalled();
+      await f.service.close();
+    },
+  );
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
