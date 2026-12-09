@@ -2,6 +2,8 @@
 
 Planejamento não representa funcionalidade disponível nem autorização para implementar. O estado atual está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
+Atualização 7.7/7.8 em 08/12/2026: instrução pontual e procedimento operacional documentados; **primeiro MVP não aprovado**. A única geração C após a correção repetiu a atribuição cruzada; D não executado, sem retry. O fluxo técnico não aprova robustez factual. [Relatório de aceite](MVP_ACCEPTANCE.md).
+
 Atualização 7.4: cenários técnicos 7.3 homologados em descartável; citações permanecem não aprovadas e suporte factual não verificado. Implementado primeiro chat HTTP/Vue sobre a sessão local existente, validado com mocks e sem nova inferência real. [Escopo e teste mínimo](CHAT.md).
 
 Contexto atualizado em 02/12/2026 pelo responsável: recuperação semântica homologada e reconciliação após reinício existentes. As referências abaixo à próxima homologação da 6.8 são históricas da implementação; não houve nova execução ou relatório operacional examinado na abertura da 7.1. O trabalho autorizado passa à fundação interna de geração de respostas, sem provedor real.
@@ -34,7 +36,9 @@ Atualização na abertura da 7.3: a 7.2 foi homologada na rodada operacional ant
 | 7.3 | Orquestração RAG interna | Cadeia E5/SQL/Ollama tecnicamente homologada nos cenários sintéticos executados, incluindo limites, interrupções, drenagem e soft delete. Cobertura de citações não aprovada; suporte e snapshot permanecem não verificados. [Contrato](ANSWER_GENERATION.md#orquestração-rag-interna--etapa-73) |
 | 7.4 | Primeiro chat funcional | Fluxo real homologado com corpus sintético: fatos corretos, duas fontes disponibilizadas e nenhuma citada. Suporte factual continua não verificado; sem histórico persistente ou memória conversacional. [Contrato](CHAT.md) |
 | 7.5 | Estabilização operacional da Conversa | Cancelamento, deadline, respostas tardias e falhas de autenticação corrigidos e testados com mocks; homologação real de interrupções da interface pendente |
-| 7.6 | Consistência das fontes durante geração | Conferência final parametrizada das fontes disponibilizadas, estado explícito de snapshot desatualizado e aviso; testes determinísticos, sem migrações/inferência. Homologação operacional pendente. [Política e procedimento](CHAT.md) |
+| 7.6 | Consistência das fontes durante geração | Conferência final parametrizada e aviso implementados; testes determinísticos. Evidência anterior de uma exclusão lógica sincronizada e aviso `stale` no navegador inspecionada na finalização; demais cenários operacionais permanecem parciais. [Política e procedimento](CHAT.md) |
+| 7.7 | Avaliação factual do primeiro MVP | Reavaliado C uma vez após a instrução curta: mistura factual persistente; robustez não aprovada e D não executado. [Evidências](MVP_ACCEPTANCE.md) |
+| 7.8 | Operação e aceite final | Procedimento manual consolidado, principal preservado e relatório concluído; aceite funcional integral bloqueado pela reprovação de C. Sem ampliar produto ou infraestrutura |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 
 ## Frentes progressivas

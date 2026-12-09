@@ -227,6 +227,53 @@ describe('Ollama adapter — synthetic loopback HTTP only, no real daemon/model'
     expect(() => createOllamaProvider(null)).toThrow('INVALID_PROVIDER');
   });
 
+  it('adds the scope instruction once to the trusted system, preserving untrusted documents and provenance', async () => {
+    const f = await fixture();
+    const input = request();
+    const original = structuredClone(input);
+    const output = await f.client.generate(input);
+    const messages = f.calls[4].body?.messages as Array<{
+      role: string;
+      content: string;
+    }>;
+    const instruction =
+      'Responda somente aos itens solicitados. Preserve a associação entre cada entidade e suas informações. Não acrescente regras, políticas ou fatos não solicitados.';
+    expect(messages.map(({ role }) => role)).toEqual(['system', 'user']);
+    expect(messages[0].content.split(instruction)).toHaveLength(2);
+    expect(messages[0].content).toBe(
+      original.prompt.system.text + OLLAMA_CITATION_INSTRUCTIONS,
+    );
+    expect(messages[0].content).not.toContain(document);
+    expect(JSON.parse(messages[1].content)).toEqual({
+      question: original.prompt.question.text,
+      retrievedContext: {
+        ...original.prompt.context,
+        excerpts: original.prompt.context.excerpts.map((excerpt, index) => ({
+          ...excerpt,
+          citationId: `R${index + 1}`,
+        })),
+      },
+    });
+    expect(input).toEqual(original);
+    expect(output.text).toBe(reply().message.content);
+    expect(output.references).toMatchObject({
+      status: 'missing',
+      support: 'unverified',
+      cited: [],
+      unresolved: [],
+      coverage: {
+        status: 'unverified',
+        uncited: [
+          {
+            citationId: 'R1',
+            reference: original.prompt.context.excerpts[0].reference,
+          },
+        ],
+      },
+    });
+    expect(output.references).not.toHaveProperty('consistency');
+  });
+
   it.each([
     {
       content: 'Texto sem citação.',

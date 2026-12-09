@@ -6,7 +6,9 @@ Cérebro digital inteligente pessoal para centralizar conhecimentos, documentos,
 
 O backend NestJS implementa saúde, CRUD textual e geração RAG autenticada. A Biblioteca Vue integra busca, filtros, cadastro e importação TXT/Markdown/PDF/DOCX com extração local, sem OCR. A tela Conversa consulta o RAG por pergunta independente, com ativação explícita, cancelamento, fontes e avisos de suporte/cobertura não verificados; não persiste mensagens. Ambas usam a ponte local com aprovação no terminal e Bearer somente no servidor. Início, autorização e limites: [Biblioteca local](docs/LOCAL_LIBRARY.md) e [primeiro chat](docs/CHAT.md).
 
-O provisionamento para instalações novas permanece separado do Compose existente; o principal não recebeu automaticamente suas políticas. Embeddings E5, pgvector e RAG tiveram validações sintéticas em descartável, incluindo os cenários técnicos 7.3 executados. A interface de chat 7.4 foi validada com mocks; teste real da interface, qualidade das citações, política de atualidade das fontes, busca com stemming, memórias e ferramentas permanecem pendentes.
+**Primeiro MVP não aprovado na avaliação 7.7/7.8:** a instrução pontual foi aplicada, mas uma única geração C repetiu a atribuição cruzada de fatos; D não executado. O fluxo E5/pgvector/RAG funciona em descartável, com citações e suporte factual não aprovados. A consistência de fontes tem aviso `stale` e evidência anterior limitada no navegador. [Relatório final de aceite](docs/MVP_ACCEPTANCE.md) e [operação manual](docs/CHAT.md#operação-cotidiana-do-mvp--etapa-78).
+
+O provisionamento para instalações novas permanece separado do Compose existente; o principal não foi iniciado, migrado ou alterado nesta avaliação. Uso contínuo exige destino preparado e autorizado. Busca com stemming, memórias, ferramentas e implantação de produção permanecem futuras.
 
 Validações atuais, referências de commits e evidências históricas estão em [Estado do projeto](docs/PROJECT_STATUS.md). A entrega da Biblioteca foi validada com testes locais e upstream simulado, sem acessar PostgreSQL ou executar E2E operacionais.
 

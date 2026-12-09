@@ -24,6 +24,7 @@ export const MAX_OLLAMA_RESPONSE_BYTES = 262_144;
 // Adapter-specific instructions: preserve the common providers' system contract.
 export const OLLAMA_CITATION_INSTRUCTIONS =
   ' Responda em português. Cada trecho tem citationId, como R1. ' +
+  'Responda somente aos itens solicitados. Preserve a associação entre cada entidade e suas informações. Não acrescente regras, políticas ou fatos não solicitados. ' +
   'Cite imediatamente após cada afirmação factual fundamentada, entre colchetes, ' +
   'o citationId exato do trecho que a sustenta. ' +
   'Separe afirmações de fontes diferentes e cite cada uma junto à sua fonte; ' +

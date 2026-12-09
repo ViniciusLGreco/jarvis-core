@@ -1,5 +1,17 @@
 # Estado do projeto
 
+## Atualização em 08/12/2026 — Etapas 7.7/7.8: avaliação final do primeiro MVP
+
+**MVP não aprovado por mistura factual persistente.** Partida em `main`, HEAD `321cf0f`, Git limpo. Implementada somente a instrução curta solicitada no sistema exclusivo do Ollama para restringir itens e preservar associações entre entidades, com regressão determinística; E5, pgvector, modelo, top-k, limiar e contratos preservados. Procedimento manual de início, sessão, uso e encerramento consolidado em [CHAT.md](CHAT.md#operação-cotidiana-do-mvp--etapa-78), sem nova infraestrutura ou launcher.
+
+Uma única geração C real reutilizou os quatro textos e a pergunta originais em PostgreSQL descartável com E5/Ollama locais. Recuperou e disponibilizou os três documentos necessários mais um irrelevante. Respondeu corretamente 09h/LUME e 11h/BRISA, mas atribuiu novamente ao VERDE-23 o limite de duas caixas exclusivo do AZUL-17, além de acrescentar regras não pedidas. Citações `missing`, R1–R4 sem citação, suporte/cobertura `unverified`; consistência `unchanged` não aprova fatos. Homologação interrompida; **D não executado**, sem retry ou geração adicional. A instrução não demonstrou eficácia para o defeito factual.
+
+Validações: **362/362 direcionados**; uma suíte completa backend com **1.696 aprovados e uma falha ambiental de `realpath` no sandbox**, seguida de **18/18 no arquivo afetado fora do sandbox**, sem mudança de código/guardas. TypeScript, builds e lint dos dois pacotes aprovados; aviso conhecido SAX/`stream` preservado. Prettier nos dois arquivos TS alterados aprovado. Sem repetir suíte completa ou executar E2E genérico; frontend não alterado.
+
+RAM inicial de 5,22 GiB, mínimo amostrado de 3,97 GiB, acima do piso de 3 GiB. Confirmados Docker Linux, PostgreSQL 17.11/pgvector 0.8.7 descartável, Ollama 0.40.21, cloud desabilitado, modelo local e loopback exclusivo. API encerrada com drenagem; modelos descarregados; recursos e credenciais temporários removidos. Verificação independente somente de leitura confirmou principal parado e contêiner/volume/rede intactos. Detalhes das duas ocorrências do harness, resultados, comandos, evidências anteriores inspecionadas e pendências em [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md).
+
+A documentação operacional está concluída; o aceite factual e a finalização funcional integral continuam bloqueados por C. A homologação anterior de exclusão lógica/aviso `stale` no navegador foi inspecionada e distinguida da execução atual HTTP. Preparação e uso contínuo do principal não foram autorizados por esta validação descartável. Alterações justificadas pela instrução solicitada, regressão e registro objetivo da reprovação; commit específico autorizado, sem push.
+
 ## Atualização em 07/12/2026 — Etapa 7.6: consistência das fontes durante geração
 
 Partida confirmada em `main`, HEAD `520f940`, Git limpo. Inspecionados RAG, recuperação, persistência, triggers de invalidação/soft delete, contratos, deadline e testes de concorrência. A persistência já mantém fonte/geração exatas, estado `published`, revisão e hash; a geração é imutável e sua invalidação não é revertida. Não foi necessária migração, tabela, novo privilégio ou dependência.
@@ -25,7 +37,7 @@ A primeira rodada direcionada backend registrou 235/238 aprovados: três testes 
 
 Cobertura inclui fonte inalterada, exclusão, atualização, substituição de geração, fontes mistas, citadas e não citadas, erro de consulta, timeout/cancelamento/encerramento durante SQL, drenagem, ausência de evidência, saída incompleta/recusada, preservação de identidades/offsets e compatibilidade de contratos/renderização anteriores. Não houve Docker, PostgreSQL real, E5/Ollama reais, migração, alteração de prompt/modelo ou acesso a segredos reais.
 
-Limites: a leitura final observa um snapshot do banco; mudanças posteriores, inclusive entre consulta e entrega, continuam possíveis. Não há bloqueio das fontes durante inferência/entrega, validação semântica, aprovação de fatos ou garantia de cancelamento nativo imediato. SQL, permissões e custos reais da consulta ainda exigem homologação operacional isolada autorizada. O procedimento mínimo está em [CHAT.md](CHAT.md#homologação-operacional-mínima-da-consistência--pendente). Sem push.
+Limites: a leitura final observa um snapshot do banco; mudanças posteriores, inclusive entre consulta e entrega, continuam possíveis. Não há bloqueio das fontes durante inferência/entrega, validação semântica, aprovação de fatos ou garantia de cancelamento nativo imediato. SQL, permissões e custos reais da consulta ainda exigem homologação operacional isolada autorizada. O procedimento mínimo está em [CHAT.md](CHAT.md#consistência--evidência-anterior-e-verificações-complementares). Sem push.
 
 ## Atualização em 07/12/2026 — Etapa 7.5: estabilização da Conversa
 

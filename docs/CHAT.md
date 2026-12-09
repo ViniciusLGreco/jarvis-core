@@ -1,6 +1,8 @@
-# Primeiro chat funcional — Etapa 7.4
+# Chat local — primeiro MVP
 
 A tela **Conversa** consulta `RagAnswerService` pela ponte local já existente. Cada pergunta é independente: somente a pergunta atual é enviada. Até vinte interações ficam em memória na tela; sair da seção, iniciar nova conversa ou perder a sessão limpa esse conteúdo e cancela a requisição ativa. Não há histórico persistente, memória conversacional, ferramentas ou nova infraestrutura.
+
+A avaliação final das Etapas 7.7/7.8 está em [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md): **MVP não aprovado por mistura factual persistente**. O procedimento manual de operação está ao final deste documento. As seções de entrega 7.4–7.6 abaixo preservam seu contexto histórico.
 
 ## HTTP e ativação
 
@@ -62,7 +64,7 @@ HTTP 401 limpa a autorização local mesmo com corpo ausente, malformado ou `nul
 
 Validação determinística da 7.5: regressões de respostas tardias durante espera por cabeçalhos/corpo, cancelamento prévio, timeout, 401 e recuperação após erro; suites existentes cobrem duplicatas, revogação, credencial restrita ao servidor, estados e avisos, desconexão HTTP e BUSY durante drenagem. Resultados em [PROJECT_STATUS.md](PROJECT_STATUS.md). Não foram iniciados Docker, PostgreSQL, E5 ou Ollama nesta etapa; cancelamento e timeout com esses recursos reais permanecem sem nova homologação operacional da interface.
 
-## Primeiro teste real mínimo — não executado nesta entrega
+## Procedimento histórico do teste mínimo — entrega 7.4
 
 1. Em rodada operacional autorizada, confirmar destino e papéis do banco preparado, gerações publicadas, artefatos E5 locais, Ollama/modelo/cloud/loopback e RAM: pelo menos 5 GiB para iniciar, preservando 3 GiB durante a execução. Não iniciar, migrar ou escrever no principal como consequência deste procedimento; escolher explicitamente o ambiente permitido.
 2. No terminal do backend, fornecer somente a configuração já autorizada. Para ativar o consumidor, usar variáveis do processo: `$env:CHAT_OLLAMA_MODEL = 'jarvis-qwen3:teste'` e `$env:KNOWLEDGE_E5_MODEL_DIRECTORY = '<diretório absoluto autorizado>'`. Iniciar com `npm.cmd run start:dev` em `server`, sem executar migrações. A alteração também ativa os consumidores E5 existentes, incluindo indexação/reconciliação; o destino precisa estar autorizado para isso.
@@ -70,8 +72,59 @@ Validação determinística da 7.5: regressões de respostas tardias durante esp
 4. Com corpus exclusivamente sintético já preparado, enviar uma pergunta. Conferir texto original, fatos manualmente, estados, fontes e eventuais omissões, sem promover suporte/cobertura a verificados. Depois de concluir, testar o botão de cancelamento em cenário próprio se necessário; sem ciclos para forçar citações.
 5. Revogar a sessão, encerrar pelo procedimento existente, aguardar drenagem e conferir `/api/ps`, RAM e recursos. Não presumir homologação real da interface a partir dos testes com mocks.
 
-Nesta implementação, a validação usa somente HTTP sintético, mocks, renderização Vue e suítes existentes; não executa E2E operacional, banco real, E5 ou Ollama reais. Resultados e limites da entrega estão em [PROJECT_STATUS.md](PROJECT_STATUS.md).
+Na implementação original da 7.4, a validação usou somente HTTP sintético, mocks, renderização Vue e suítes existentes, sem E2E operacional, banco real, E5 ou Ollama reais. Resultados posteriores estão em [PROJECT_STATUS.md](PROJECT_STATUS.md) e no relatório de aceite atual.
 
-## Homologação operacional mínima da consistência — pendente
+## Consistência — evidência anterior e verificações complementares
 
-Em rodada separada autorizada, reutilizar preflight, banco descartável, corpus sintético, papéis, sessão e cleanup do procedimento acima. Registrar os pares fonte/geração e offsets publicados. Conferir uma resposta sem alteração (`unchanged`); depois, sincronizar em harness operacional temporário a janela em que a geração já começou e a conferência final ainda não ocorreu, sem modificar prompts/modelos ou depender de sleeps arbitrários. Alterar ou excluir pela API uma fonte disponibilizada, inclusive uma não citada, e aguardar a resposta: exigir `stale`, identidade original em `invalidated`, texto preservado e aviso na interface, sem retry ou substituição de fontes. Para substituição de geração, conferir que o novo UUID não valida o anterior. Verificar cancelamento/timeout durante a consulta final e BUSY até drenagem; então revogar sessão, encerrar processos e limpar somente os recursos exclusivos identificados. Nenhum desses passos reais foi executado na 7.6.
+Evidência anterior inspecionada nesta finalização: `.cache/chat76-321cf0f/report.json` registra uma geração real com exclusão lógica sincronizada de fonte disponibilizada, `stale`, identidade original e aviso no navegador real. Texto preservado, nenhuma substituição/citação artificial e cleanup confirmado. Isso homologa esse cenário restrito; atualização, troca de geração e interrupções durante SQL não foram homologadas novamente com serviços reais. A rodada C atual confirmou `unchanged`, sem atestar suporte factual.
+
+Para as verificações complementares, em rodada separada autorizada, reutilizar preflight, banco descartável, corpus sintético, papéis, sessão e cleanup do procedimento acima. Registrar os pares fonte/geração e offsets publicados. Sincronizar em harness operacional temporário a janela em que a geração já começou e a conferência final ainda não ocorreu, sem modificar prompts/modelos ou depender de sleeps arbitrários. Alterar pela API uma fonte disponibilizada, inclusive uma não citada, e aguardar a resposta: exigir `stale`, identidade original em `invalidated`, texto preservado e aviso na interface, sem retry ou substituição de fontes. Para substituição de geração, conferir que o novo UUID não valida o anterior. Verificar cancelamento/timeout durante a consulta final e BUSY até drenagem; então revogar sessão, encerrar processos e limpar somente os recursos exclusivos identificados. Esses complementos não foram executados nesta finalização.
+
+## Operação cotidiana do MVP — Etapa 7.8
+
+Este procedimento é manual e não depende do Codex. Requer Node/dependências já instalados, Docker Desktop em modo Linux, PostgreSQL/pgvector previamente preparado e autorizado, Ollama `0.40.21`, modelo `jarvis-qwen3:teste` e artefatos E5 locais. Não baixa modelos, instala serviços ou aplica migrações.
+
+### Antes de iniciar
+
+1. Confirme o banco de uso com o responsável: contêiner, volume, rede, porta, banco `jarvis_core`, schema `app`, migrações existentes e papel `jarvis_app`. As validações descartáveis não prepararam o principal para RAG. Se faltar preparação, pare e siga o [provisionamento autorizado](PROVISIONING.md); não execute migrações como parte do início diário.
+2. Confirme pelo menos **5 GiB de RAM livre**, preferencialmente **6 GiB**, antes dos serviços de trabalho. Preserve **3 GiB livres durante o uso**; abaixo disso, cancele, aguarde a drenagem e encerre a sessão. Consulte `node -e "console.log(require('node:os').freemem()/2**30)"`. Esses pisos são guardas operacionais desta avaliação, não garantia para todo documento ou carga.
+3. Se o PostgreSQL autorizado estiver parado, confira primeiro sua identidade, inclusive mounts e porta. Use `docker ps -a --filter label=com.docker.compose.project=jarvis-core --format '{{.ID}} {{.Names}} {{.Status}} {{.Ports}}'` e inspeção formatada, sem imprimir ambiente/segredos: `docker inspect --format '{{.Name}} {{json .Mounts}} {{json .NetworkSettings.Ports}}' <ID>`. Somente depois da conferência e autorização, execute `docker start <ID>` substituindo `<ID>` pelo identificador exato. Não use `up`, `down`, remoção ou reprovisionamento na rotina.
+4. Use a instância Ollama já instalada. Se estiver encerrada, inicie-a pelo método local conhecido; no terminal próprio, com a porta livre, a alternativa manual é `$env:OLLAMA_HOST = '127.0.0.1:11434'`, `$env:OLLAMA_NO_CLOUD = '1'` e `ollama serve`. Não abra outra instância sobre um daemon existente. Confirme `Get-NetTCPConnection -LocalPort 11434 -State Listen`: todos os listeners precisam ser `127.0.0.1` ou `::1`. Confira `Invoke-RestMethod http://127.0.0.1:11434/api/version`, `Invoke-RestMethod http://127.0.0.1:11434/api/status` e `Invoke-RestMethod http://127.0.0.1:11434/api/tags`: versão esperada, `cloud.disabled: true` e tag local exata. O adaptador reconfere versão, cloud e metadados em cada geração.
+5. Os arquivos de senha e token devem existir fora do repositório, com ACL restrita. Use somente os caminhos; não copie valores para comandos, `.env`, `VITE_*`, navegador ou relatórios. A configuração do banco deve estar preparada para o destino aprovado, sem usar administrador ou migrador na API.
+
+### Iniciar API, interface e sessão
+
+Em PowerShell, com configuração do banco previamente preparada pelo responsável:
+
+```powershell
+Set-Location 'C:\Users\Pichau\jarvis-core\server'
+$env:NODE_ENV = 'development'
+$env:PORT = '3000'
+$env:API_AUTH_TOKEN_FILE = Read-Host 'Caminho absoluto do token externo autorizado'
+$env:KNOWLEDGE_E5_MODEL_DIRECTORY = Read-Host 'Diretório absoluto do E5 local verificado'
+$env:CHAT_OLLAMA_MODEL = 'jarvis-qwen3:teste'
+npm.cmd run start:dev
+```
+
+Ativar E5 também ativa indexação/reconciliação e pode escrever no banco escolhido. O destino precisa estar preparado e autorizado para essas operações. API e migrador preservam `synchronize: false` e `migrationsRun: false`.
+
+Em outro PowerShell interativo:
+
+```powershell
+Set-Location 'C:\Users\Pichau\jarvis-core'
+$env:API_AUTH_TOKEN_FILE = Read-Host 'Caminho absoluto do mesmo token externo autorizado'
+npm.cmd run dev
+```
+
+Abra **http://127.0.0.1:5173/**, selecione **Conversa** e clique em **Solicitar autorização local**. Confira o código no navegador e no terminal do frontend; digite `autorizar <código>` nesse terminal. A sessão dura 15 minutos; uma nova autorização invalida a anterior. O token fica nos processos de servidor, e não no bundle/navegador. API esperada: `127.0.0.1:3000`. `preview` e o build estático não oferecem essa ponte autenticada.
+
+Cada pergunta é independente. Aguarde a indexação; não conclua que um cadastro HTTP 201 já está pesquisável. Confira manualmente fatos e associação entre entidades, além dos avisos e fontes. Ausência de citação ou `unchanged` não aprova a resposta. `stale` exige tratar a resposta como baseada em snapshot desatualizado; consulte conscientemente os conhecimentos atuais antes de decidir ou enviar outra pergunta. Não há atualização nem nova geração automática.
+
+### Encerrar com segurança
+
+1. Pare de enviar perguntas. Se houver operação ativa, use **Cancelar operação** e aguarde a drenagem; cancelar a tela não garante término imediato de ONNX, SQL ou Ollama. Não repita perguntas durante BUSY.
+2. Digite `revogar` no terminal do frontend. Use `Ctrl+C` nesse terminal e depois no terminal da API, aguardando o encerramento dos processos. Em Windows, eventual código de saída de interrupção não comprova sozinho conclusão de todos os hooks.
+3. Confira `Invoke-RestMethod http://127.0.0.1:11434/api/ps`: o adaptador usa `keep_alive: 0`; espere a lista de modelos esvaziar. Se o daemon foi iniciado nesta sessão, encerre-o pelo próprio terminal/aplicativo após a liberação. Preserve instâncias compartilhadas. Confira que os listeners temporários de 3000/5173 encerraram.
+4. O PostgreSQL pode permanecer disponível. Somente se a parada do banco identificado estiver autorizada e nenhum outro consumidor depender dele, use `docker stop --time 60 <ID>` com o mesmo ID conferido no início. Preserve contêiner, volume, rede e arquivos; nunca use `docker compose down -v`, `prune`, `rm` ou `volume rm` como encerramento diário.
+
+Não remova o corpus, a configuração nem segredos como parte da rotina. Backups/restauração, retenção e preparação do principal exigem procedimento próprio. Os scripts ignorados de homologação em `.cache/` não são ferramentas de operação cotidiana.
