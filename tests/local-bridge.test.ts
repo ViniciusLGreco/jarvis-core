@@ -18,7 +18,7 @@ import type { ResolvedConfig } from 'vite'
 import { record, list, input } from './support.ts'
 import { readImportFile, importPayload } from '../src/lib/file-import.ts'
 import { chatErrorStatuses } from '../src/lib/chat-contract.ts'
-import { chatAnswer, noEvidence } from './chat-fixtures.ts'
+import { chatAnswer, noEvidence, extractiveAnswer } from './chat-fixtures.ts'
 
 async function fixture(t: TestContext, secure = false) {
   let time = Date.now()
@@ -141,6 +141,55 @@ async function fixture(t: TestContext, secure = false) {
 }
 
 describe('chat through the existing authenticated bridge', () => {
+  it('authenticates extraction and forwards only its explicit mode, preserving both new response states', async (t) => {
+    const f = await fixture(t)
+    const body = JSON.stringify({ question: 'SETOR-123?', mode: 'extractive' })
+    assert.equal(
+      (await f.call('POST', '/__local/chat/answers', body)).status,
+      401,
+    )
+    const auth = await f.authorize()
+    assert.equal(
+      (await f.call('POST', '/__local/chat/answers', body)).status,
+      403,
+    )
+    for (const result of [
+      extractiveAnswer(),
+      { status: 'abstained', support: 'unverified', reason: 'stale_evidence' },
+    ]) {
+      f.respond(async () => Response.json(result))
+      const response = await f.call('POST', '/__local/chat/answers', body, {
+        'X-Jarvis-CSRF': auth.csrf,
+      })
+      assert.equal(response.status, 200)
+      assert.deepEqual(response.body, result)
+      assert.deepEqual(
+        JSON.parse(String(f.calls.at(-1)!.init!.body)),
+        JSON.parse(body),
+      )
+      assert.ok(!response.text.includes(f.token))
+    }
+    f.respond(async () =>
+      Response.json({ ...extractiveAnswer(), consistency: 'stale' }),
+    )
+    assert.equal(
+      (
+        await f.call('POST', '/__local/chat/answers', body, {
+          'X-Jarvis-CSRF': auth.csrf,
+        })
+      ).status,
+      502,
+    )
+    f.respond(async () => Response.json(chatAnswer()))
+    assert.equal(
+      (
+        await f.call('POST', '/__local/chat/answers', body, {
+          'X-Jarvis-CSRF': auth.csrf,
+        })
+      ).status,
+      502,
+    )
+  })
   it('requires session and CSRF and allows only the fixed POST route', async (t) => {
     const f = await fixture(t)
     assert.equal(

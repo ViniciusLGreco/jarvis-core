@@ -157,6 +157,93 @@ describe('authenticated chat HTTP (mocked RAG, no database/models)', () => {
     await post({ question: ' x' + 'x'.repeat(4094) }).expect(200);
     expect(answer.mock.calls[0]?.[0]).toHaveLength(4096);
   });
+  it.each(['extractive', 'abstained'] as const)(
+    'authenticates and projects the explicit %s state without LLM metadata',
+    async (status) => {
+      const value =
+        status === 'extractive'
+          ? {
+              status,
+              support: 'unverified',
+              evidence: prompt.context.excerpts,
+              consistency: 'unchanged',
+            }
+          : { status, support: 'unverified', reason: 'stale_evidence' };
+      answer.mockResolvedValue({
+        ...value,
+        provider: { modelId: 'PRIVATE_MODEL' },
+        purpose: 'production',
+      });
+      await start();
+      const body = { question: 'SETOR-1?', mode: 'extractive' };
+      await request(app!.getHttpServer())
+        .post('/api/v1/chat/answers')
+        .send(body)
+        .expect(401);
+      expect(answer).not.toHaveBeenCalled();
+      const response = await post(body).expect(200);
+      expect(response.body).toEqual(value);
+      expect(response.text).not.toMatch(
+        /PRIVATE_MODEL|provider|purpose|usage|cited|provided/,
+      );
+      expect(answer.mock.calls[0][1].mode).toBe('extractive');
+    },
+  );
+  it.each(['generated', 'remote', null, 1])(
+    'rejects arbitrary mode %j',
+    async (mode) => {
+      await start();
+      await post({ question: 'SETOR-1?', mode }).expect(400);
+      expect(answer).not.toHaveBeenCalled();
+    },
+  );
+  it('refuses a legacy generated result for an explicit extractive request', async () => {
+    await start();
+    await post({ question: 'SETOR-1?', mode: 'extractive' }).expect(502);
+    expect(answer).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    {
+      status: 'extractive',
+      support: 'unverified',
+      evidence: [],
+      consistency: 'unchanged',
+    },
+    {
+      status: 'extractive',
+      support: 'verified',
+      evidence: prompt.context.excerpts,
+      consistency: 'unchanged',
+    },
+    {
+      status: 'extractive',
+      support: 'unverified',
+      evidence: prompt.context.excerpts,
+      consistency: 'stale',
+    },
+    {
+      status: 'extractive',
+      support: 'unverified',
+      evidence: [{ ...prompt.context.excerpts[0], text: 'longer' }],
+      consistency: 'unchanged',
+    },
+    {
+      status: 'abstained',
+      support: 'unverified',
+      reason: 'PRIVATE_DIAGNOSTIC',
+    },
+  ])(
+    'sanitizes malformed extraction results without delivering evidence',
+    async (value) => {
+      answer.mockResolvedValue(value);
+      await start();
+      const response = await post({
+        question: 'SETOR-1?',
+        mode: 'extractive',
+      }).expect(502);
+      expect(response.body).toEqual({ error: 'CHAT_FAILED' });
+    },
+  );
   it.each(['generated', 'incomplete', 'refused'] as const)(
     'preserves %s and original text without adding citations',
     async (status) => {

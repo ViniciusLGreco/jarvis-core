@@ -33,11 +33,14 @@ export function createChatClient(send: typeof fetch = fetch) {
       csrf = undefined
       authorization.clear()
     },
-    async answer(question: string, signal: AbortSignal) {
+    async answer(question: string, signal: AbortSignal, mode?: 'extractive') {
       if (!csrf) throw new LibraryError('LOCAL_SESSION_REQUIRED')
-      let body: { question: string }
+      let body: { question: string; mode?: 'extractive' }
       try {
-        body = parseChatQuestion({ question })
+        body = parseChatQuestion({
+          question,
+          ...(mode === undefined ? {} : { mode }),
+        })
       } catch {
         throw new ChatError('CHAT_INVALID_QUESTION')
       }
@@ -93,7 +96,7 @@ export function createChatClient(send: typeof fetch = fetch) {
           throw new ChatError('CHAT_FAILED')
         }
         try {
-          return parseChatAnswer(value)
+          return parseChatAnswer(value, mode)
         } catch {
           throw new ChatError('INVALID_RESPONSE')
         }

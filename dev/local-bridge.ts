@@ -314,6 +314,7 @@ export function createLocalBridge(options: BridgeOptions) {
         throw new BridgeError(405, 'METHOD_NOT_ALLOWED')
       let backendPath = chatPath ? '/api/v1/chat/answers' : '/api/v1/knowledge',
         body: string | undefined
+      let chatMode: 'extractive' | undefined
       if (request.method === 'POST') {
         if (url.search) throw new BridgeError(400, 'INVALID_INPUT')
         if (
@@ -327,9 +328,11 @@ export function createLocalBridge(options: BridgeOptions) {
           throw new BridgeError(403, 'CSRF_REJECTED')
         const input = await requestBody(request)
         try {
-          body = JSON.stringify(
-            chatPath ? parseChatQuestion(input) : parseCreate(input),
-          )
+          if (chatPath) {
+            const question = parseChatQuestion(input)
+            chatMode = question.mode
+            body = JSON.stringify(question)
+          } else body = JSON.stringify(parseCreate(input))
         } catch {
           throw new BridgeError(
             400,
@@ -459,7 +462,7 @@ export function createLocalBridge(options: BridgeOptions) {
         let result: unknown
         try {
           result = chatPath
-            ? parseChatAnswer(data)
+            ? parseChatAnswer(data, chatMode)
             : listPath && request.method === 'GET'
               ? parseList(data)
               : parseKnowledge(data)

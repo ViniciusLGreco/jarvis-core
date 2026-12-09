@@ -2,11 +2,11 @@
 
 A tela **Conversa** consulta `RagAnswerService` pela ponte local já existente. Cada pergunta é independente: somente a pergunta atual é enviada. Até vinte interações ficam em memória na tela; sair da seção, iniciar nova conversa ou perder a sessão limpa esse conteúdo e cancela a requisição ativa. Não há histórico persistente, memória conversacional, ferramentas ou nova infraestrutura.
 
-A avaliação final das Etapas 7.7/7.8 está em [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md): **MVP não aprovado por mistura factual persistente**. O procedimento manual de operação está ao final deste documento. As seções de entrega 7.4–7.6 abaixo preservam seu contexto histórico.
+A avaliação das Etapas 7.7/7.8 reprovou a geração livre por mistura factual. A implementação posterior acrescenta o [modo extrativo conservador](#modo-extrativo-conservador), validado automaticamente e ainda pendente de homologação operacional C/D. Ela não corrige nem aprova o Qwen3. [Estado do aceite e evidências](MVP_ACCEPTANCE.md). O procedimento manual de operação está ao final deste documento; os registros das entregas anteriores preservam seu contexto histórico.
 
 ## HTTP e ativação
 
-`POST /api/v1/chat/answers` exige o Bearer de proprietário único do guard global. Aceita somente `{ "question": "…" }`: texto não vazio, até 4.096 unidades UTF-16, sem controles binários ou substitutos Unicode isolados. Entradas inválidas recebem `400 / CHAT_INVALID_QUESTION`, sem ecoar dados. Não aceita provedor, host, modelo, filtros, deadline ou parâmetros de inferência do navegador.
+`POST /api/v1/chat/answers` exige o Bearer de proprietário único do guard global. Aceita `{ "question": "…" }` para o caminho anterior e `{ "question": "…", "mode": "extractive" }` para o modo fechado. A pergunta continua não vazia, até 4.096 unidades UTF-16, sem controles binários ou substitutos Unicode isolados. Entradas inválidas recebem `400 / CHAT_INVALID_QUESTION`, sem ecoar dados. Não aceita outros modos, provedor, host, modelo, filtros, deadline ou parâmetros de inferência do navegador. A tela Conversa agora envia explicitamente `mode: extractive` em cada pergunta.
 
 O módulo é registrado no runtime e na composição E2E, com a recuperação singleton de `KnowledgeModule`. A composição E2E não recebe a configuração runtime de chat. O endpoint permanece autenticado e retorna `503 / CHAT_UNAVAILABLE` até ambos os parâmetros do servidor existirem:
 
@@ -15,11 +15,42 @@ O módulo é registrado no runtime e na composição E2E, com a recuperação si
 
 Construir o serviço não carrega modelos nem consulta Ollama. Cada geração preserva preflight de versão autorizada (`0.40.19`/`0.40.21`), cloud efetivamente desabilitado, metadados/identidade exatos e loopback. O consumidor fixa `127.0.0.1:11434`, janela 2.048, teto de mensagens 4.096 bytes, saída até 256 tokens, contexto 2.048 bytes, limiar 0,7, cinco resultados e temperatura zero. `think`, `truncate` e `shift` continuam falsos, `keep_alive: 0`, sem ferramentas, downloads ou provedores remotos. Pergunta válida no HTTP ainda pode exceder o orçamento total do prompt e ser recusada pelo serviço.
 
-O deadline global é 60 segundos, incluindo recuperação, geração e conferência final das fontes. Desconexão HTTP aborta o sinal do RAG. A admissão existente permanece bloqueada até drenar; cancelar a espera não promete interromper instantaneamente ONNX, SQL ou daemon. Encerramento usa o ciclo de vida existente; o consumidor RAG não assume propriedade do E5 compartilhado.
+O deadline global é 60 segundos, incluindo recuperação, eventual geração e conferência final das fontes. Desconexão HTTP aborta o sinal do RAG. A admissão existente permanece bloqueada até drenar; cancelar a espera não promete interromper instantaneamente ONNX, SQL ou daemon. Encerramento usa o ciclo de vida existente; o consumidor RAG não assume propriedade do E5 compartilhado.
+
+## Modo extrativo conservador
+
+O servidor usa recuperação e montagem de contexto existentes, seleciona blocos literais e confere a publicação de suas fontes antes da entrega. Nesse caminho não chama o LLM nem suas rotas de preflight, não acrescenta frases factuais ou títulos por entidade e não faz fallback para geração livre. Endpoint, ponte e cliente recusam respostas antigas de geração quando o pedido exige extração. Clientes que omitem `mode` continuam no caminho anterior; seus estados e avisos são preservados.
+
+### Seleção lexical admitida
+
+- Identificador: `[A-Z][A-Z0-9]{0,31}-[0-9]{1,8}`, sensível a maiúsculas, somente ASCII e hífen simples. Deve estar delimitado: não pode tocar letras/dígitos Unicode, sublinhado ou outro hífen. Há de um a quatro identificadores distintos na pergunta; grafias malformadas com hífen e número também impedem a seleção. Não há resolução de aliases.
+- Bloco: somente o primeiro trecho da fonte, `index: 0` e `startOffset: 0`, com um único identificador distinto no texto inteiro. A primeira linha não vazia precisa ter cabeçalho Markdown ATX (`# ` até `###### `) contendo o identificador, ou rótulo textual com identificador antes de `:` nos primeiros 80 caracteres. Cabeçalhos ausentes, continuações e documentos com vários identificadores não são reinterpretados.
+- São ignorados candidatos abaixo do limiar existente ou sem um identificador pedido. Todos os candidatos pertinentes às regras acima devem estar completos no contexto selecionado; se algum bloco for omitido ou dividido pelo montador, o servidor se abstém. Todos os identificadores pedidos precisam ter evidência. Não há busca adicional, alteração de ranking, top-k ou limiar.
+- Pergunta e blocos passam por veto lexical finito. Após minúsculas e remoção de acentos somente para essa inspeção, são recusadas as palavras: `ele ela eles elas seu sua seus suas dele dela deles delas nele nela neles nelas este esta estes estas esse essa esses essas deste desta desse dessa aquele aquela aqueles aquelas ambos ambas respectivamente igual iguais diferente diferentes exceto salvo mesmo mesma mesmos mesmas comparar compare comparacao comparado versus vs`. É uma regra explícita conservadora, não um detector geral de pronomes, comparações ou ambiguidade semântica.
+- O texto exibido não é normalizado ou reescrito. Cada bloco é conferido contra o recorte UTF-16 do resultado de recuperação, incluindo UUID da fonte, geração, índice e intervalo. Referências iguais são deduplicadas; documentos diferentes nunca são mesclados. O orçamento de contexto continua 2.048 bytes no consumidor HTTP.
+
+### Novos estados HTTP 200
+
+| Estado | Conteúdo |
+| --- | --- |
+| `extractive` | `support: unverified`, `evidence: [{ reference, text }]` e `consistency: unchanged` |
+| `abstained` | `support: unverified` e `reason`, sem texto documental ou evidências parciais |
+
+Não há `completion`, consumo inventado, `provided`, `cited` ou cobertura de citações nesses estados. Evidência documental é distinta de referência gerada pelo modelo. A interface mostra blocos escapados, separados por fonte, seus UUIDs, gerações, índices e offsets, com aviso de suporte factual não verificado e identificação de abstenção do servidor.
+
+Os motivos fechados são `unsupported_question`, `ambiguous_scope`, `insufficient_evidence`, `context_budget` e `stale_evidence`. Basta uma fonte selecionada ser invalidada na consulta final para impedir a entrega de todos os blocos. Não há substituição de fonte, nova consulta semântica ou retry. Falha SQL/contrato continua erro sanitizado; timeout e cancelamento conservam os códigos existentes e a admissão fica retida enquanto houver drenagem.
+
+### Garantia e limites
+
+A garantia é fidelidade literal ao resultado de recuperação confiável e publicação conferida no snapshot final. Não há comparação independente com o documento original fora dessa fronteira. O filtro lexical não verifica a relação sujeito–atributo, a pertinência dos atributos pedidos, contradições ou verdade das fontes. Pode recusar documentos válidos e deixar passar ambiguidades que não correspondem ao veto finito. O texto original pode conter erros; uma fonte ainda pode mudar depois da consulta final.
+
+Trechos contextuais podem incluir fechamento ou regras adicionais, inclusive a regra de caixas dentro do bloco AZUL-17. O modo não promete responder apenas com os quatro valores de C, nem faz síntese ou cobertura semântica geral. C/D passaram em fixtures; validação operacional desse caminho ainda não foi executada. [Critérios e procedimento mínimo](MVP_ACCEPTANCE.md#homologação-operacional-extrativa-pendente).
+
+A composição de ativação não mudou: ainda exige diretório E5 e a configuração `CHAT_OLLAMA_MODEL` válidos. O modo extrativo não precisa consultar um daemon Ollama ativo, mas continua usando E5 e PostgreSQL. Não foi medida uma nova faixa de RAM; mantenha as guardas operacionais existentes. Nenhum serviço deve ser iniciado como consequência da validação automática desta entrega.
 
 ## Respostas e erros
 
-Respostas HTTP 200 projetam somente os campos públicos, sem identidade/configuração de provedor ou discriminante interno `purpose`:
+A tabela e o contrato de referências abaixo descrevem o caminho anterior, sem `mode`. Os estados extrativos estão na seção própria acima. Respostas HTTP 200 projetam somente os campos públicos, sem identidade/configuração de provedor ou discriminante interno `purpose`:
 
 | Estado | Campos e apresentação |
 | --- | --- |

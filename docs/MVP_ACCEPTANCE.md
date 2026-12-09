@@ -1,5 +1,67 @@
 # Aceite do primeiro MVP — Etapas 7.7 e 7.8
 
+## Retomada em 08/12/2026 — modo extrativo conservador
+
+Encontrados `main`, HEAD `e87f2ee`, 17 arquivos de implementação/testes modificados e nenhuma suíte completa em execução. Preservado integralmente o trabalho interrompido: a revisão não exigiu reimplementação ou correção de código. A documentação abaixo acrescenta o caminho extrativo; o relatório posterior nesta página sobre geração livre é histórico e seu resultado reprovado permanece válido.
+
+**Estado do aceite:** implementação extrativa validada automaticamente, com homologação operacional C/D pendente. Fidelidade documental não equivale a veracidade factual, e o Qwen3 não foi corrigido ou aprovado. Não se declara aprovação integral do MVP nesta rodada.
+
+### Resultado da revisão
+
+O pedido `mode: extractive` usa o contexto e os limites existentes, seleciona somente blocos literais com identificação explícita, confere UUID/geração/índice/offsets e igualdade com o recorte da recuperação, e reutiliza a conferência temporal antes da entrega. Uma fonte invalidada bloqueia todos os blocos. Não há chamada ao LLM, texto livre como fallback, referências artificiais ou declaração de fatos verificados. Endpoint, ponte e cliente recusam respostas de geração para pedidos extrativos; a tela seleciona esse modo explicitamente. O caminho anterior permanece disponível a clientes que omitem `mode`.
+
+Adicionados os estados `extractive` e `abstained`, separados de `generated`, `refused` e `no_evidence`. Ambos mantêm `support: unverified`; extração traz blocos e consistência temporal, abstenção traz motivo fechado. Nenhum deles simula `provided`, `cited`, `completion` ou consumo do modelo. Autenticação, CSRF, escape Vue, prazos, cancelamento e drenagem permanecem. [Gramática, veto lexical, contratos e limites](CHAT.md#modo-extrativo-conservador).
+
+Antes da documentação, o diff real tinha 1.177 linhas adicionadas e 41 removidas em 17 arquivos: 686 adições em arquivos rastreados e 491 em três arquivos novos. Testes e fixtures representam 664 adições. A contagem anterior de 717 não incluía corretamente o estado efetivo. O restante corresponde ao seletor puro, contratos, integração e componente de apresentação. A revisão não encontrou refatoração ampla ou alteração redundante que justificasse descartar o trabalho existente.
+
+Arquivos da entrega, 19 no total:
+
+- Backend, em `server/src/answer-generation/`: `extractive-answer.ts` e seu `.spec.ts` novos, `rag-answer.service.ts` e `.spec.ts`, `chat.controller.ts` e `.spec.ts`, `chat-http.contract.ts`.
+- Frontend: `src/components/ExtractiveEvidence.vue` novo, `ChatAnswer.vue`, `ChatView.vue`; em `src/lib/`, `chat-contract.ts`, `chat-client.ts`, `chat-state.ts`.
+- Ponte e testes da raiz: `dev/local-bridge.ts`, `tests/chat-fixtures.ts`, `tests/chat.test.ts`, `tests/local-bridge.test.ts`.
+- Documentação concluída nesta retomada: `docs/CHAT.md` e `docs/MVP_ACCEPTANCE.md`. Os 17 arquivos anteriores foram preservados sem alterações adicionais de código nesta retomada.
+
+### Verificações desta implementação
+
+- Reutilizadas as evidências direcionadas da sessão interrompida: 228 testes backend em cinco arquivos, registrados na execução anterior; 99 da raiz em dois arquivos, também confirmados no log `.cache/extractive-targeted-frontend.log`. As fixtures C/D conferem três documentos pertinentes em C e a política com prazo não informado em D, sem adicionar atribuições. Não representam inferência ou homologação operacional.
+- Suítes completas executadas uma vez por pacote nesta retomada, fora do sandbox por causa das restrições Windows já identificadas, sem falhas ou skips. Nenhuma operação Docker, PostgreSQL, E5 ou Ollama real foi executada; testes usam funções puras, mocks, SQL/HTTP sintéticos e os testes de navegador isolado existentes. Não foi executado o runner E2E operacional.
+
+| Verificação final executada | Resultado |
+| --- | --- |
+| Backend: `npm.cmd test -- --maxWorkers=1 --reporter=dot --reporter=json --outputFile=../.cache/extractive-mode/backend-tests.json` em `server/` | **1.756/1.756**, 40 arquivos, 270,48 s |
+| Raiz: `npm.cmd test`, saída em `.cache/extractive-mode/frontend-tests.log` | **201/201**, 11 suítes, 4,75 s; inclui navegador isolado existente |
+| Backend: `node_modules/.bin/tsc.cmd --noEmit --incremental false` | Aprovado |
+| Raiz: `node_modules/.bin/tsc.cmd -p tsconfig.node.json --noEmit --incremental false` e `vue-tsc -b` no build | Aprovados |
+| `npm.cmd run build` e `npm.cmd run lint`, separadamente nos dois pacotes | Aprovados; aviso conhecido SAX/`stream` preservado no build Vue |
+| Prettier `--check` nos 17 arquivos de código/testes, configuração backend e estilo existente da raiz | Aprovado, sem reformatar ou modificar o código retomado |
+| Documentação e diff | 11 links locais/âncoras válidos nos dois documentos; `git diff --check`, arquivos novos e escopo revisados |
+
+Nesta retomada somente os dois documentos foram concluídos; não houve defeito que exigisse nova alteração de implementação. O commit específico inclui o trabalho anterior preservado e a documentação final. Hash e Git final são informados na entrega, sem push. Resultados automatizados não substituem a homologação real ainda pendente descrita abaixo.
+
+### Garantias, abstenção e limitações
+
+Garantias determinísticas: apenas blocos efetivamente selecionados, cópia literal e proveniência conferida dentro da fronteira confiável da recuperação; documentos separados; nenhuma inferência Qwen3 no modo extrativo; publicação válida na conferência final. Adulterações entre recuperação e seleção são recusadas, sem converter falha técnica em ausência de evidência.
+
+Abstenção: pergunta fora da gramática de um a quatro identificadores, falta de bloco identificável para algum deles, enquadramento documental ausente, múltiplos identificadores no bloco, veto lexical de pronomes/comparações, contexto insuficiente para os blocos completos ou fonte/geração invalidada. Perguntas gerais, aliases e referências implícitas não recebem interpretação adicional.
+
+Limites: inspeção lexical não prova sujeito–atributo, pertinência semântica geral, cobertura dos atributos, ausência de contradições ou verdade da fonte. Pode produzir abstenção excessiva e não reconhece toda ambiguidade possível. Só aceita o primeiro trecho com início na posição zero e cabeçalho/rótulo literal; documentos longos ou sem essa identificação podem ser recusados. Blocos podem conter informações contextuais não pedidas. Não há atestação independente do texto retornado pela recuperação confiável nem garantia temporal após a última consulta.
+
+A composição ainda exige as configurações de ativação anteriores; E5, embeddings, modelo, prompts, top-k, limiar, schema, privilégios e infraestrutura não foram alterados. Nenhuma dependência ou migração foi criada. O modo extrativo dispensa chamada ao Qwen3, mas seu consumo total de RAM não foi medido nesta entrega; guardas operacionais anteriores permanecem.
+
+### Homologação operacional extrativa pendente
+
+Em rodada própria autorizada, sem reaproveitar banco principal ou suas credenciais:
+
+1. Confirmar RAM inicial mínima de 5 GiB, preferencialmente 6 GiB, piso de 3 GiB durante uso, identidade Docker Linux e destino PostgreSQL/pgvector descartável com papéis separados. Preparar explicitamente migrações existentes somente nesse destino e E5 local. A configuração de tag do chat continua necessária; não é preciso chamar ou gerar com Ollama para esse modo.
+2. Reutilizar os quatro textos sintéticos originais registrados na avaliação C abaixo, preservando cabeçalhos e conteúdo. Confirmar publicação e registrar IDs, gerações e offsets. Usar sessão local aprovada no terminal e a tela Conversa ou POST autenticado com `mode: extractive`; conferir no pedido que o modo está presente.
+3. Enviar C uma vez. Exigir `extractive`, três blocos pertinentes literais com seus UUIDs/gerações/offsets, nenhuma política LARANJA-8 e nenhuma atribuição acrescentada. A regra de caixas só pode aparecer como parte do bloco original AZUL-17. Verificar ausência de chamada ao LLM e consistência final. Abstenção universal no corpus válido não aprova a utilidade de C.
+4. Se C passar, enviar D uma vez. Exigir o bloco literal de LARANJA-8 com “O prazo de reembolso não foi informado”, sem duração inventada. Esse resultado não é `no_evidence`: há evidência de informação explicitamente ausente no documento.
+5. Em caso adversarial próprio, invalidar uma fonte selecionada em janela sincronizada antes da conferência final: exigir `abstained / stale_evidence`, nenhum bloco parcial, substituição ou retry. Conferir separadamente falha técnica sanitizada, cancelamento e drenagem. Encerrar/revogar sessão e limpar exclusivamente os recursos descartáveis com identidade reconfirmada, preservando o principal.
+
+Registrar recuperação, fidelidade literal, proveniência, consistência e apresentação separadamente. Nenhuma aprovação extrativa autoriza dizer que o sistema verifica fatos ou que a síntese Qwen3 foi homologada. Se permanecer obrigatório responder somente os quatro valores pedidos, a extração de blocos contextuais não cumpre sozinha esse requisito. Não repetir perguntas automaticamente para obter aceite.
+
+## Relatório histórico — geração livre em 08/12/2026
+
 Avaliação em **08/12/2026**, fuso America/Cuiaba. Partida confirmada em `main`, HEAD `321cf0f`, Git limpo. **Veredito: MVP não aprovado.** O fluxo funcional existe, mas a única geração real desta rodada repetiu a mistura factual do cenário C. A instrução solicitada foi implementada e testada; sua eficácia factual não foi demonstrada. A homologação foi interrompida sem executar D ou repetir gerações.
 
 ## Correção e escopo

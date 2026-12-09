@@ -17,6 +17,11 @@ import {
 import { LlmClient } from './llm-client.js';
 import { OllamaLlmProvider } from './ollama-llm.provider.js';
 import { prepareRagContext } from './rag-context.js';
+import {
+  selectExtractiveEvidence,
+  type ExtractiveAnswer,
+  type AbstainedAnswer,
+} from './extractive-answer.js';
 
 const configSchema = z.strictObject({
   ollama: z.unknown(),
@@ -24,6 +29,7 @@ const configSchema = z.strictObject({
   minSimilarity: z.number().finite().min(-1).max(1),
 });
 const optionsSchema = z.strictObject({
+  mode: z.literal('extractive').optional(),
   limit: z.int().min(1).max(20).default(10),
   sourceType: z.enum(KNOWLEDGE_SOURCE_TYPES).optional(),
   timeoutMs: z.int().min(1).max(60_000).default(10_000),
@@ -57,12 +63,14 @@ export class RagAnswerError extends Error {
   }
 }
 
-export type RagAnswerResult =
+export type LegacyRagAnswerResult =
   | { status: 'no_evidence'; references: RagAnswerReferences }
   | (ProductionLlmResult & {
       status: 'generated' | 'incomplete' | 'refused';
       references: RagAnswerReferences;
     });
+export type RagAnswerResult =
+  LegacyRagAnswerResult | ExtractiveAnswer | AbstainedAnswer;
 
 type Retrieval = Pick<
   KnowledgeRetrievalService,
@@ -101,6 +109,19 @@ export class RagAnswerService implements OnModuleDestroy {
     }
   }
 
+  answer(
+    question: unknown,
+    options?: Omit<z.input<typeof optionsSchema>, 'mode'> & {
+      mode?: undefined;
+    },
+  ): Promise<LegacyRagAnswerResult>;
+  answer(
+    question: unknown,
+    options: Omit<z.input<typeof optionsSchema>, 'mode'> & {
+      mode: 'extractive';
+    },
+  ): Promise<ExtractiveAnswer | AbstainedAnswer>;
+  answer(question: unknown, options?: unknown): Promise<RagAnswerResult>;
   async answer(
     question: unknown,
     options: unknown = {},
@@ -172,6 +193,57 @@ export class RagAnswerService implements OnModuleDestroy {
             minSimilarity: this.config.minSimilarity,
           });
           check();
+          if (parsed.data.mode === 'extractive') {
+            const selected = selectExtractiveEvidence(
+              prompt,
+              matches,
+              this.config.minSimilarity,
+            );
+            check();
+            if ('reason' in selected)
+              return {
+                status: 'abstained',
+                support: 'unverified',
+                reason: selected.reason,
+              };
+            phase = 'verification';
+            let valid;
+            try {
+              valid = await this.retrieval.checkReferences(
+                selected.evidence.map(({ reference }) => ({
+                  knowledgeSourceId: reference.knowledgeSourceId,
+                  generationId: reference.generationId,
+                })),
+                { signal: controller.signal, timeoutMs: remaining() },
+              );
+            } finally {
+              await drain(() => this.retrieval.whenIdle());
+            }
+            check();
+            if (
+              selected.evidence.some(
+                ({ reference }) =>
+                  !valid.some(
+                    (source) =>
+                      source.knowledgeSourceId ===
+                        reference.knowledgeSourceId.toLowerCase() &&
+                      source.generationId ===
+                        reference.generationId.toLowerCase(),
+                  ),
+              )
+            )
+              return {
+                status: 'abstained',
+                support: 'unverified',
+                reason: 'stale_evidence',
+              };
+            return {
+              status: 'extractive',
+              support: 'unverified',
+              evidence: selected.evidence,
+              consistency: 'unchanged',
+            };
+          }
           if (prompt.context.status === 'empty') {
             return {
               status: 'no_evidence',

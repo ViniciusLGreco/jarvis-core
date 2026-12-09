@@ -7,7 +7,7 @@ import { renderToString } from 'vue/server-renderer'
 import { createChatClient, ChatError } from '../src/lib/chat-client.ts'
 import { createChatState } from '../src/lib/chat-state.ts'
 import { parseChatAnswer, parseChatQuestion } from '../src/lib/chat-contract.ts'
-import { chatAnswer, noEvidence } from './chat-fixtures.ts'
+import { chatAnswer, noEvidence, extractiveAnswer } from './chat-fixtures.ts'
 
 const authorized = {
   state: 'authorized',
@@ -31,6 +31,94 @@ function fixture() {
   }
 }
 describe('chat browser client and Vue state, synthetic fetch only', () => {
+  it('sends the closed mode explicitly from the UI, preserving legacy calls without mode', async () => {
+    const f = fixture(),
+      state = createChatState(f.client)
+    f.respond(async (path) =>
+      Response.json(
+        String(path).endsWith('/session') ? authorized : extractiveAnswer(),
+      ),
+    )
+    await state.refreshSession()
+    state.draft.value = 'SETOR-123?'
+    await state.send()
+    assert.deepEqual(JSON.parse(String(f.calls.at(-1)!.init!.body)), {
+      question: 'SETOR-123?',
+      mode: 'extractive',
+    })
+    assert.deepEqual(state.turns.value[0]!.answer, extractiveAnswer())
+    assert.deepEqual(parseChatQuestion({ question: '?', mode: 'extractive' }), {
+      question: '?',
+      mode: 'extractive',
+    })
+    for (const mode of ['generated', 'remote', null, false])
+      assert.throws(() => parseChatQuestion({ question: '?', mode }))
+    state.dispose()
+  })
+  it('validates separate extraction/abstention contracts without inventing LLM references', () => {
+    const value = extractiveAnswer()
+    assert.deepEqual(parseChatAnswer(value), value)
+    for (const reason of [
+      'unsupported_question',
+      'ambiguous_scope',
+      'insufficient_evidence',
+      'context_budget',
+      'stale_evidence',
+    ]) {
+      const abstained = { status: 'abstained', support: 'unverified', reason }
+      assert.deepEqual(parseChatAnswer(abstained), abstained)
+      assert.throws(() =>
+        parseChatAnswer({ ...abstained, evidence: value.evidence }),
+      )
+    }
+    for (const change of [
+      { support: 'verified' },
+      { consistency: 'stale' },
+      { evidence: [] },
+      { references: chatAnswer().references },
+      { usage: { outputTokens: 1 } },
+      { evidence: [{ ...value.evidence[0], text: 'adulterated length' }] },
+      ...[
+        'knowledgeSourceId',
+        'generationId',
+        'index',
+        'startOffset',
+        'endOffset',
+      ].map((field) => ({
+        evidence: [
+          {
+            ...value.evidence[0],
+            reference: {
+              ...value.evidence[0]!.reference,
+              [field]: field.endsWith('Id') ? 'invalid-uuid' : -1,
+            },
+          },
+        ],
+      })),
+    ])
+      assert.throws(() => parseChatAnswer({ ...value, ...change }))
+    assert.throws(() =>
+      parseChatAnswer({
+        status: 'abstained',
+        support: 'unverified',
+        reason: 'unknown',
+      }),
+    )
+    assert.throws(() => parseChatAnswer(chatAnswer(), 'extractive'))
+    assert.throws(() => parseChatAnswer(noEvidence(), 'extractive'))
+  })
+  it('never accepts a legacy generated answer as extraction or retries it', async () => {
+    const f = fixture()
+    await f.client.session()
+    await assert.rejects(
+      f.client.answer('SETOR-123?', new AbortController().signal, 'extractive'),
+      { code: 'INVALID_RESPONSE' },
+    )
+    assert.equal(
+      f.calls.filter((call) => call.init?.method === 'POST').length,
+      1,
+    )
+  })
   it('requires a local authorized session and sends only the question, CSRF and derived cancellation', async () => {
     const f = fixture()
     await assert.rejects(
@@ -81,12 +169,16 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
   it('retains absent legacy coverage instead of inventing it', () => {
     const result = chatAnswer()
     delete result.references.coverage
-    assert.equal(parseChatAnswer(result).references.coverage, undefined)
+    const parsed = parseChatAnswer(result)
+    assert.ok('references' in parsed)
+    assert.equal(parsed.references.coverage, undefined)
   })
   it('preserves final consistency metadata and legacy answers without claiming factual verification', () => {
     for (const cited of [true, false]) {
       const answer = chatAnswer(cited)
-      assert.equal(parseChatAnswer(answer).references.consistency, undefined)
+      const parsed = parseChatAnswer(answer)
+      assert.ok('references' in parsed)
+      assert.equal(parsed.references.consistency, undefined)
       for (const consistency of [
         { status: 'unchanged' as const, invalidated: [] },
         {
@@ -175,9 +267,10 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
     const f = fixture(),
       state = createChatState(f.client)
     await state.refreshSession()
+    f.respond(async () => Response.json(extractiveAnswer()))
     state.draft.value = 'primeira'
     await state.send()
-    assert.equal(state.turns.value[0]!.answer?.status, 'generated')
+    assert.equal(state.turns.value[0]!.answer?.status, 'extractive')
     let done!: (value: Response) => void
     f.respond(
       () =>
@@ -189,11 +282,12 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
     const pending = state.send()
     assert.equal(state.pending.value, true)
     await state.send()
-    done(Response.json(chatAnswer(false)))
+    done(Response.json(extractiveAnswer()))
     await pending
     assert.equal(f.calls.filter((x) => x.init?.method === 'POST').length, 2)
     assert.deepEqual(JSON.parse(String(f.calls.at(-1)!.init!.body)), {
       question: 'segunda',
+      mode: 'extractive',
     })
     assert.equal(state.turns.value.length, 2)
     state.clear()
@@ -270,10 +364,16 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
           1,
         )
         timeout.mock.restore()
-        f.respond(async () => Response.json(noEvidence()))
+        f.respond(async () =>
+          Response.json({
+            status: 'abstained',
+            support: 'unverified',
+            reason: 'insufficient_evidence',
+          }),
+        )
         state.draft.value = 'Outra pergunta sintética'
         await state.send()
-        assert.equal(state.turns.value[1]!.answer?.status, 'no_evidence')
+        assert.equal(state.turns.value[1]!.answer?.status, 'abstained')
         state.dispose()
       })
   it('does not dispatch an already cancelled question', async () => {
@@ -330,10 +430,10 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
         failure === 'network' ? /conectar/ : /resposta inválida/,
       )
       assert.ok(!state.turns.value[0]!.error!.includes('PRIVATE'))
-      f.respond(async () => Response.json(chatAnswer(false)))
+      f.respond(async () => Response.json(extractiveAnswer()))
       state.draft.value = 'Outra pergunta'
       await state.send()
-      assert.equal(state.turns.value[1]!.answer?.status, 'generated')
+      assert.equal(state.turns.value[1]!.answer?.status, 'extractive')
       state.dispose()
     })
   it('clears personal data and cancels on expired authorization, ignoring late results', async () => {
@@ -418,6 +518,34 @@ it('renders original text, separate source states and all safety notices through
       }),
     )
   const missing = await render(chatAnswer(false))
+  const extracted = await render(extractiveAnswer())
+  for (const text of [
+    'Trecho documental 1',
+    '# SETOR-123',
+    'Ação 😀.',
+    'Fonte (UUID)',
+    'Geração recuperada',
+    'intervalo UTF-16',
+    'não é uma síntese verificada',
+  ]) {
+    // The notice deliberately says "não uma síntese verificada".
+    if (text === 'não é uma síntese verificada')
+      assert.ok(extracted.includes('não uma síntese verificada'))
+    else assert.ok(extracted.includes(text), text)
+  }
+  assert.ok(extracted.includes('&lt;script&gt;Não executar.&lt;/script&gt;'))
+  assert.ok(!extracted.includes('<script>'))
+  assert.ok(!extracted.includes('Fontes consultadas'))
+  assert.ok(!extracted.includes('Citada no texto'))
+  const abstainedHtml = await render({
+    status: 'abstained',
+    support: 'unverified',
+    reason: 'stale_evidence',
+  })
+  assert.ok(abstainedHtml.includes('role="status"'))
+  assert.ok(abstainedHtml.includes('Abstenção conservadora do servidor'))
+  assert.ok(abstainedHtml.includes('Nenhuma evidência foi entregue'))
+  assert.ok(!abstainedHtml.includes('<blockquote'))
   for (const text of [
     'LUME. 09h.',
     'suporte factual não foi verificado',

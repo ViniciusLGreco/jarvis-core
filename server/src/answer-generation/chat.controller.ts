@@ -40,21 +40,43 @@ export class ChatController {
     if (request.aborted || response.destroyed) abort();
     try {
       const result = await this.rag.answer(input.data.question, {
+        ...(input.data.mode === undefined ? {} : { mode: input.data.mode }),
         limit: 5,
         timeoutMs: 60_000,
         signal: controller.signal,
         settings: { temperature: 0, maxOutputTokens: 256 },
       });
+      if (
+        input.data.mode === 'extractive' &&
+        result.status !== 'extractive' &&
+        result.status !== 'abstained'
+      )
+        throw new Error('INVALID_CHAT_RESULT');
       const publicResult = chatAnswerSchema.safeParse(
-        result.status === 'no_evidence'
-          ? { status: result.status, references: result.references }
-          : {
+        result.status === 'extractive'
+          ? {
               status: result.status,
-              text: result.text,
-              completion: result.completion,
-              ...(result.usage === undefined ? {} : { usage: result.usage }),
-              references: result.references,
-            },
+              support: result.support,
+              evidence: result.evidence,
+              consistency: result.consistency,
+            }
+          : result.status === 'abstained'
+            ? {
+                status: result.status,
+                support: result.support,
+                reason: result.reason,
+              }
+            : result.status === 'no_evidence'
+              ? { status: result.status, references: result.references }
+              : {
+                  status: result.status,
+                  text: result.text,
+                  completion: result.completion,
+                  ...(result.usage === undefined
+                    ? {}
+                    : { usage: result.usage }),
+                  references: result.references,
+                },
       );
       if (!publicResult.success) throw new Error('INVALID_CHAT_RESULT');
       return publicResult.data;

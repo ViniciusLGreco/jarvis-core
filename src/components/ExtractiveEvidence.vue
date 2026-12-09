@@ -1,0 +1,71 @@
+<script setup lang="ts">
+import { abstentionMessages } from '../lib/chat-contract.ts'
+import type { ExtractiveAnswer, AbstainedAnswer } from '../lib/chat-contract.ts'
+const { answer } = defineProps<{ answer: ExtractiveAnswer | AbstainedAnswer }>()
+</script>
+
+<template>
+  <div class="extractive-answer">
+    <p class="evidence-notice">
+      O suporte factual não foi verificado. São trechos encontrados, não uma
+      síntese verificada.
+    </p>
+    <p v-if="answer.status === 'abstained'" role="status">
+      Abstenção conservadora do servidor:
+      {{ abstentionMessages[answer.reason] }}
+    </p>
+    <template v-else>
+      <p class="evidence-notice">
+        Publicação das evidências conferida ao final da consulta. Elas podem
+        mudar depois. Nenhuma resposta foi solicitada ao modelo.
+      </p>
+      <section
+        v-for="(item, index) in answer.evidence"
+        :key="index"
+        class="evidence-source"
+        :aria-label="`Trecho documental ${index + 1}`"
+      >
+        <p>Trecho documental {{ index + 1 }}</p>
+        <blockquote>{{ item.text }}</blockquote>
+        <dl>
+          <dt>Fonte (UUID)</dt>
+          <dd>{{ item.reference.knowledgeSourceId }}</dd>
+          <dt>Geração recuperada</dt>
+          <dd>{{ item.reference.generationId }}</dd>
+          <dt>Índice / intervalo UTF-16</dt>
+          <dd>
+            {{ item.reference.index }} / [{{ item.reference.startOffset }},
+            {{ item.reference.endOffset }})
+          </dd>
+        </dl>
+      </section>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.extractive-answer {
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.evidence-notice,
+dl {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.evidence-source {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0.8rem;
+  margin-top: 0.8rem;
+}
+blockquote {
+  white-space: pre-wrap;
+  margin: 0.7rem 0;
+  padding-left: 0.7rem;
+  border-left: 2px solid var(--accent);
+}
+dd {
+  margin: 0 0 0.5rem;
+}
+</style>

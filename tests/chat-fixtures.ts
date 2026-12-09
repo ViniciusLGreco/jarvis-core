@@ -1,4 +1,17 @@
-import type { ChatAnswer, SourceReference } from '../src/lib/chat-contract.ts'
+import type {
+  ExtractiveAnswer,
+  LegacyChatAnswer,
+  SourceReference,
+} from '../src/lib/chat-contract.ts'
+export function extractiveAnswer(): ExtractiveAnswer {
+  const text = '# SETOR-123\nAção 😀. <script>Não executar.</script>'
+  return {
+    status: 'extractive',
+    support: 'unverified',
+    consistency: 'unchanged',
+    evidence: [{ text, reference: { ...source1, endOffset: text.length } }],
+  }
+}
 export const source1: SourceReference = {
   knowledgeSourceId: '10000000-0000-4000-8000-000000000001',
   generationId: '20000000-0000-4000-8000-000000000001',
@@ -14,7 +27,7 @@ export const source2: SourceReference = {
 }
 export function chatAnswer(
   cited = true,
-): Exclude<ChatAnswer, { status: 'no_evidence' }> {
+): Exclude<LegacyChatAnswer, { status: 'no_evidence' }> {
   const provided = [
     { citationId: 'R1', reference: source1 },
     { citationId: 'R2', reference: source2 },
@@ -35,7 +48,7 @@ export function chatAnswer(
     },
   }
 }
-export function noEvidence(): ChatAnswer {
+export function noEvidence(): LegacyChatAnswer {
   return {
     status: 'no_evidence',
     references: {

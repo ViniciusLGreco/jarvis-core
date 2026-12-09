@@ -1,10 +1,15 @@
 <script setup lang="ts">
+import ExtractiveEvidence from './ExtractiveEvidence.vue'
 import type { ChatAnswer } from '../lib/chat-contract.ts'
 const { answer } = defineProps<{ answer: ChatAnswer }>()
 </script>
 
 <template>
-  <div class="chat-answer">
+  <ExtractiveEvidence
+    v-if="answer.status === 'extractive' || answer.status === 'abstained'"
+    :answer="answer"
+  />
+  <div v-else class="chat-answer">
     <p v-if="answer.status === 'no_evidence'" class="answer-state">
       Não encontrei evidências disponíveis para esta pergunta. Nenhuma resposta
       foi solicitada ao modelo.

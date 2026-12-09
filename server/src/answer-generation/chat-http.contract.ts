@@ -4,8 +4,15 @@ import {
   llmResultSchema,
   questionSchema,
 } from './llm-contract.js';
+import {
+  extractiveAnswerSchema,
+  abstainedAnswerSchema,
+} from './extractive-answer.js';
 
-export const chatQuestionSchema = z.strictObject({ question: questionSchema });
+export const chatQuestionSchema = z.strictObject({
+  question: questionSchema,
+  mode: z.literal('extractive').optional(),
+});
 const answer = {
   text: llmResultSchema.shape.text,
   usage: llmResultSchema.shape.usage,
@@ -14,6 +21,8 @@ const answer = {
 
 /** Public projection only; never return provider identity or configuration. */
 export const chatAnswerSchema = z.discriminatedUnion('status', [
+  extractiveAnswerSchema,
+  abstainedAnswerSchema,
   z.strictObject({
     status: z.literal('no_evidence'),
     references: ragAnswerReferencesSchema,

@@ -81,7 +81,11 @@ export function createChatState(client = createChatClient()) {
     active = controller
     pending.value = true
     try {
-      const answer = await client.answer(question, controller.signal)
+      const answer = await client.answer(
+        question,
+        controller.signal,
+        'extractive',
+      )
       if (disposed || version !== generation) return
       const entry = turns.value.find((item) => item.id === turn.id)
       if (entry) entry.answer = answer

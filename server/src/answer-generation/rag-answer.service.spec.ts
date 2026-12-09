@@ -218,6 +218,167 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
     expect(f.close).not.toHaveBeenCalled();
   });
 
+  function extractiveRows() {
+    return rows()
+      .slice(0, 2)
+      .map((row, index) => {
+        const text = `# SETOR-${index + 1}\nAbre às ${index + 8}h.`;
+        return {
+          ...row,
+          text,
+          index: 0,
+          startOffset: 0,
+          endOffset: text.length,
+        };
+      });
+  }
+  it('extracts literal blocks and checks only their exact generations without calling the LLM', async () => {
+    const f = fixture(),
+      matches = extractiveRows();
+    f.search.mockResolvedValue(matches);
+    const output = await f.service.answer('SETOR-1 e SETOR-2?', {
+      mode: 'extractive',
+    });
+    expect(output).toEqual({
+      status: 'extractive',
+      support: 'unverified',
+      consistency: 'unchanged',
+      evidence: matches.map(
+        ({
+          text,
+          similarity: _similarity,
+          sourceType: _sourceType,
+          ...reference
+        }) => ({ text, reference }),
+      ),
+    });
+    expect(f.generate).not.toHaveBeenCalled();
+    expect(f.checkReferences).toHaveBeenCalledTimes(1);
+    expect(f.checkReferences.mock.calls[0][0]).toEqual(
+      matches.map(({ knowledgeSourceId, generationId }) => ({
+        knowledgeSourceId,
+        generationId,
+      })),
+    );
+    expect(output).not.toHaveProperty('references');
+    expect(output).not.toHaveProperty('usage');
+    await f.service.close();
+  });
+  it.each(['unsupported', 'absent', 'ambiguous', 'budget'] as const)(
+    'abstains for %s without final SQL or LLM',
+    async (kind) => {
+      const f = fixture(kind === 'budget' ? { maxContextBytes: 256 } : {});
+      const matches = extractiveRows();
+      if (kind === 'ambiguous') matches[0]!.text += ' Ele não abre.';
+      matches[0]!.endOffset = matches[0]!.text.length;
+      f.search.mockResolvedValue(matches);
+      const output = await f.service.answer(
+        kind === 'unsupported'
+          ? '?'
+          : kind === 'absent'
+            ? 'SETOR-99?'
+            : 'SETOR-1 e SETOR-2?',
+        { mode: 'extractive' },
+      );
+      expect(output.status).toBe('abstained');
+      expect(f.checkReferences).not.toHaveBeenCalled();
+      expect(f.generate).not.toHaveBeenCalled();
+      await f.service.close();
+    },
+  );
+  it.each(['soft-delete', 'update', 'generation-replaced'])(
+    'withholds every block after concurrent %s',
+    async () => {
+      const f = fixture(),
+        entered = deferred<void>(),
+        complete = deferred<PublishedSource[]>();
+      f.search.mockResolvedValue(extractiveRows());
+      f.checkReferences.mockImplementation(() => {
+        entered.resolve();
+        return complete.promise;
+      });
+      const work = f.service.answer('SETOR-1 e SETOR-2?', {
+        mode: 'extractive',
+      });
+      await entered.promise;
+      // The existing publication query reports either deletion, stale revision/hash,
+      // or replaced generation by excluding the exact pair. Do not substitute it.
+      complete.resolve([extractiveRows()[1]!]);
+      expect(await work).toEqual({
+        status: 'abstained',
+        support: 'unverified',
+        reason: 'stale_evidence',
+      });
+      expect(f.search).toHaveBeenCalledTimes(1);
+      expect(f.generate).not.toHaveBeenCalled();
+      await f.service.close();
+    },
+  );
+  it('keeps extraction verification errors sanitized instead of converting them to abstention', async () => {
+    const f = fixture();
+    f.search.mockResolvedValue(extractiveRows());
+    f.checkReferences.mockRejectedValue(new Error('PRIVATE_SQL'));
+    await expect(
+      f.service.answer('SETOR-1?', { mode: 'extractive' }),
+    ).rejects.toEqual(new RagAnswerError('VERIFICATION_FAILED'));
+    expect(f.generate).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+  it.each(['abort', 'timeout', 'close'] as const)(
+    'retains shared SQL admission and drains after extractive %s',
+    async (mode) => {
+      vi.useFakeTimers();
+      const f = sharedFixture(),
+        entered = deferred<void>(),
+        sql = deferred<unknown>(),
+        controller = new AbortController();
+      f.query.mockImplementation((statement) => {
+        if (statement.includes('FROM unnest')) {
+          entered.resolve();
+          return sql.promise;
+        }
+        return Promise.resolve(extractiveRows());
+      });
+      const work = f.service.answer('SETOR-1?', {
+        mode: 'extractive',
+        timeoutMs: 100,
+        signal: controller.signal,
+      });
+      const assertion = expect(work).rejects.toMatchObject({
+        code:
+          mode === 'abort'
+            ? 'ABORTED'
+            : mode === 'timeout'
+              ? 'TIMEOUT'
+              : 'CLOSED',
+      });
+      await entered.promise;
+      const closing = mode === 'close' ? f.service.close() : undefined;
+      if (mode === 'abort') controller.abort();
+      else if (mode === 'timeout') await vi.advanceTimersByTimeAsync(100);
+      await assertion;
+      await expect(
+        f.service.answer('SETOR-1?', { mode: 'extractive' }),
+      ).rejects.toMatchObject({ code: mode === 'close' ? 'CLOSED' : 'BUSY' });
+      await expect(f.retrieval.checkReferences([])).rejects.toMatchObject({
+        code: 'BUSY',
+      });
+      let idle = false;
+      const drained = f.service.whenIdle().then(() => {
+        idle = true;
+      });
+      await tick();
+      expect(idle).toBe(false);
+      sql.resolve([]);
+      await drained;
+      await closing;
+      expect(f.generate).not.toHaveBeenCalled();
+      expect(f.query).toHaveBeenCalledTimes(2);
+      await f.service.close();
+      await f.retrieval.close();
+    },
+  );
+
   it.each([
     { text: 'Abre às 09h.', status: 'missing', count: 0, unknown: [] },
     {

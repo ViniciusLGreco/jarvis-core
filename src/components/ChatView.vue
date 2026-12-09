@@ -39,6 +39,11 @@ onBeforeUnmount(() => {
         Cada pergunta consulta a Biblioteca de forma independente. A conversa
         fica apenas nesta tela e não é enviada como memória.
       </p>
+      <p>
+        Modo extrativo conservador: use identificadores explícitos como
+        SETOR-123. São exibidos trechos literais com identificação documental;
+        não há síntese ou fallback automático para o modelo.
+      </p>
     </header>
     <div v-if="session !== 'authorized'" class="chat-access" aria-live="polite">
       <p v-if="session === 'checking'" role="status">

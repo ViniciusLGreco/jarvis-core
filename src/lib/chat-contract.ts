@@ -46,7 +46,31 @@ export type AnswerReferences = {
   cited: ProvidedReference[]
   unresolved: string[]
 }
-export type ChatAnswer =
+export const abstentionMessages = {
+  unsupported_question:
+    'Use de um a quatro identificadores explícitos no formato LETRAS-123, com letras maiúsculas e hífen simples.',
+  ambiguous_scope:
+    'Os trechos ou a pergunta não têm atribuição documental suficientemente explícita para este modo.',
+  insufficient_evidence:
+    'Não encontrei trechos identificáveis para todos os identificadores solicitados.',
+  context_budget:
+    'Os blocos necessários não couberam integralmente no contexto selecionado.',
+  stale_evidence:
+    'Uma fonte foi alterada ou invalidada antes da conferência final. Nenhuma evidência foi entregue.',
+} as const
+export type ExtractiveAnswer = {
+  status: 'extractive'
+  support: 'unverified'
+  evidence: { reference: SourceReference; text: string }[]
+  consistency: 'unchanged'
+}
+export type AbstainedAnswer = {
+  status: 'abstained'
+  support: 'unverified'
+  reason: keyof typeof abstentionMessages
+}
+export type ChatAnswer = LegacyChatAnswer | ExtractiveAnswer | AbstainedAnswer
+export type LegacyChatAnswer =
   | { status: 'no_evidence'; references: AnswerReferences }
   | {
       status: 'generated' | 'incomplete' | 'refused'
@@ -72,11 +96,21 @@ function validText(value: unknown, max: number): string {
     throw new Error('INVALID_DATA')
   return value
 }
-export function parseChatQuestion(value: unknown): { question: string } {
+export function parseChatQuestion(value: unknown): {
+  question: string
+  mode?: 'extractive'
+} {
   const data = object(value)
-  if (Object.keys(data).length !== 1 || !Object.hasOwn(data, 'question'))
+  if (
+    Object.keys(data).some((key) => !['question', 'mode'].includes(key)) ||
+    !Object.hasOwn(data, 'question') ||
+    (Object.hasOwn(data, 'mode') && data.mode !== 'extractive')
+  )
     throw new Error('INVALID_DATA')
-  return { question: validText(data.question, MAX_QUESTION_LENGTH) }
+  return {
+    question: validText(data.question, MAX_QUESTION_LENGTH),
+    ...(data.mode === 'extractive' ? { mode: 'extractive' as const } : {}),
+  }
 }
 function count(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
@@ -120,9 +154,59 @@ function provided(value: unknown): ProvidedReference {
     throw new Error('INVALID_DATA')
   return { citationId: data.citationId, reference: reference(data.reference) }
 }
-export function parseChatAnswer(value: unknown): ChatAnswer {
-  const data = object(value),
-    raw = object(data.references)
+export function parseChatAnswer(
+  value: unknown,
+  mode?: 'extractive',
+): ChatAnswer {
+  const data = object(value)
+  if (
+    mode === 'extractive' &&
+    data.status !== 'extractive' &&
+    data.status !== 'abstained'
+  )
+    throw new Error('INVALID_DATA')
+  if (data.status === 'extractive' || data.status === 'abstained') {
+    const keys =
+      data.status === 'extractive'
+        ? ['status', 'support', 'evidence', 'consistency']
+        : ['status', 'support', 'reason']
+    if (
+      Object.keys(data).some((key) => !keys.includes(key)) ||
+      data.support !== 'unverified'
+    )
+      throw new Error('INVALID_DATA')
+    if (data.status === 'abstained') {
+      if (
+        typeof data.reason !== 'string' ||
+        !Object.hasOwn(abstentionMessages, data.reason)
+      )
+        throw new Error('INVALID_DATA')
+      return {
+        status: 'abstained',
+        support: 'unverified',
+        reason: data.reason as AbstainedAnswer['reason'],
+      }
+    }
+    if (data.consistency !== 'unchanged') throw new Error('INVALID_DATA')
+    const evidence = array(data.evidence, 20, (item) => {
+      const raw = object(item)
+      if (Object.keys(raw).some((key) => !['reference', 'text'].includes(key)))
+        throw new Error('INVALID_DATA')
+      const ref = reference(raw.reference),
+        text = validText(raw.text, 65_536)
+      if (ref.endOffset - ref.startOffset !== text.length)
+        throw new Error('INVALID_DATA')
+      return { reference: ref, text }
+    })
+    if (!evidence.length) throw new Error('INVALID_DATA')
+    return {
+      status: 'extractive',
+      support: 'unverified',
+      evidence,
+      consistency: 'unchanged',
+    }
+  }
+  const raw = object(data.references)
   if (
     !['missing', 'invalid', 'present', 'no_evidence'].includes(
       String(raw.status),
@@ -201,7 +285,7 @@ export function parseChatAnswer(value: unknown): ChatAnswer {
     data.completion !== completion[data.status as keyof typeof completion]
   )
     throw new Error('INVALID_DATA')
-  let usage: Exclude<ChatAnswer, { status: 'no_evidence' }>['usage']
+  let usage: Exclude<LegacyChatAnswer, { status: 'no_evidence' }>['usage']
   if (data.usage !== undefined) {
     const rawUsage = object(data.usage)
     usage = {}
