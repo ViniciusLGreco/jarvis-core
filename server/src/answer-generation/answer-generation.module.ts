@@ -11,20 +11,21 @@ export function createChatRag(
   retrieval: KnowledgeRetrievalService,
 ): RagAnswerService | null {
   const model = config.get<string>('CHAT_OLLAMA_MODEL');
-  if (
-    model === undefined ||
-    config.get<string>('KNOWLEDGE_E5_MODEL_DIRECTORY') === undefined
-  )
+  if (config.get<string>('KNOWLEDGE_E5_MODEL_DIRECTORY') === undefined)
     return null;
   return new RagAnswerService(retrieval, {
-    ollama: {
-      host: '127.0.0.1',
-      port: 11434,
-      model,
-      contextWindowTokens: 2048,
-      maxPromptBytes: 4096,
-      maxOutputTokens: 256,
-    },
+    ...(model === undefined
+      ? {}
+      : {
+          ollama: {
+            host: '127.0.0.1',
+            port: 11434,
+            model,
+            contextWindowTokens: 2048,
+            maxPromptBytes: 4096,
+            maxOutputTokens: 256,
+          },
+        }),
     maxContextBytes: 2048,
     minSimilarity: 0.7,
   });

@@ -2,16 +2,16 @@
 
 A tela **Conversa** consulta `RagAnswerService` pela ponte local já existente. Cada pergunta é independente: somente a pergunta atual é enviada. Até vinte interações ficam em memória na tela; sair da seção, iniciar nova conversa ou perder a sessão limpa esse conteúdo e cancela a requisição ativa. Não há histórico persistente, memória conversacional, ferramentas ou nova infraestrutura.
 
-A avaliação das Etapas 7.7/7.8 reprovou a geração livre por mistura factual. A implementação posterior acrescenta o [modo extrativo conservador](#modo-extrativo-conservador), validado automaticamente e ainda pendente de homologação operacional C/D. Ela não corrige nem aprova o Qwen3. [Estado do aceite e evidências](MVP_ACCEPTANCE.md). O procedimento manual de operação está ao final deste documento; os registros das entregas anteriores preservam seu contexto histórico.
+A avaliação das Etapas 7.7/7.8 reprovou a geração livre por mistura factual. O [modo extrativo conservador](#modo-extrativo-conservador) acrescentado depois foi ampliado na 7.9 para perguntas naturais, com testes determinísticos e homologação operacional dessa ampliação pendente. O responsável informou MVP extrativo operacional, migração aplicada e três gerações publicadas no persistente; esse banco não foi acessado nesta etapa. A extração não corrige nem aprova o Qwen3. [Estado do aceite e evidências](MVP_ACCEPTANCE.md). O procedimento manual de operação está ao final deste documento; os registros das entregas anteriores preservam seu contexto histórico.
 
 ## HTTP e ativação
 
 `POST /api/v1/chat/answers` exige o Bearer de proprietário único do guard global. Aceita `{ "question": "…" }` para o caminho anterior e `{ "question": "…", "mode": "extractive" }` para o modo fechado. A pergunta continua não vazia, até 4.096 unidades UTF-16, sem controles binários ou substitutos Unicode isolados. Entradas inválidas recebem `400 / CHAT_INVALID_QUESTION`, sem ecoar dados. Não aceita outros modos, provedor, host, modelo, filtros, deadline ou parâmetros de inferência do navegador. A tela Conversa agora envia explicitamente `mode: extractive` em cada pergunta.
 
-O módulo é registrado no runtime e na composição E2E, com a recuperação singleton de `KnowledgeModule`. A composição E2E não recebe a configuração runtime de chat. O endpoint permanece autenticado e retorna `503 / CHAT_UNAVAILABLE` até ambos os parâmetros do servidor existirem:
+O módulo é registrado no runtime e na composição E2E, com a recuperação singleton de `KnowledgeModule`. A composição E2E não recebe a configuração runtime de chat. Na 7.9, a ativação separa extração de geração; o endpoint permanece autenticado:
 
-- `KNOWLEDGE_E5_MODEL_DIRECTORY`: diretório absoluto dos artefatos E5 já instalados e verificados pelo adaptador.
-- `CHAT_OLLAMA_MODEL`: identidade explícita com tag convencional, por exemplo `jarvis-qwen3:teste`; sem URL, registry, namespace, curinga ou seletores `:local`/`:cloud`.
+- `KNOWLEDGE_E5_MODEL_DIRECTORY`: diretório absoluto dos artefatos E5 já instalados e verificados pelo adaptador. Necessário para ambos os caminhos; sem ele, `503 / CHAT_UNAVAILABLE`.
+- `CHAT_OLLAMA_MODEL`: necessário somente para pedidos sem `mode` (geração experimental). Identidade explícita com tag convencional, por exemplo `jarvis-qwen3:teste`; sem URL, registry, namespace, curinga ou seletores `:local`/`:cloud`. Ausente, o serviço não constrói cliente/provedor LLM, permite `mode: extractive` e responde `503 / CHAT_UNAVAILABLE` aos pedidos generativos antes de recuperar ou carregar E5. Configuração presente e inválida continua rejeitada.
 
 Construir o serviço não carrega modelos nem consulta Ollama. Cada geração preserva preflight de versão autorizada (`0.40.19`/`0.40.21`), cloud efetivamente desabilitado, metadados/identidade exatos e loopback. O consumidor fixa `127.0.0.1:11434`, janela 2.048, teto de mensagens 4.096 bytes, saída até 256 tokens, contexto 2.048 bytes, limiar 0,7, cinco resultados e temperatura zero. `think`, `truncate` e `shift` continuam falsos, `keep_alive: 0`, sem ferramentas, downloads ou provedores remotos. Pergunta válida no HTTP ainda pode exceder o orçamento total do prompt e ser recusada pelo serviço.
 
@@ -21,13 +21,25 @@ O deadline global é 60 segundos, incluindo recuperação, eventual geração e 
 
 O servidor usa recuperação e montagem de contexto existentes, seleciona blocos literais e confere a publicação de suas fontes antes da entrega. Nesse caminho não chama o LLM nem suas rotas de preflight, não acrescenta frases factuais ou títulos por entidade e não faz fallback para geração livre. Endpoint, ponte e cliente recusam respostas antigas de geração quando o pedido exige extração. Clientes que omitem `mode` continuam no caminho anterior; seus estados e avisos são preservados.
 
-### Seleção lexical admitida
+### Seleção por identificadores (preservada)
 
 - Identificador: `[A-Z][A-Z0-9]{0,31}-[0-9]{1,8}`, sensível a maiúsculas, somente ASCII e hífen simples. Deve estar delimitado: não pode tocar letras/dígitos Unicode, sublinhado ou outro hífen. Há de um a quatro identificadores distintos na pergunta; grafias malformadas com hífen e número também impedem a seleção. Não há resolução de aliases.
 - Bloco: somente o primeiro trecho da fonte, `index: 0` e `startOffset: 0`, com um único identificador distinto no texto inteiro. A primeira linha não vazia precisa ter cabeçalho Markdown ATX (`# ` até `###### `) contendo o identificador, ou rótulo textual com identificador antes de `:` nos primeiros 80 caracteres. Cabeçalhos ausentes, continuações e documentos com vários identificadores não são reinterpretados.
 - São ignorados candidatos abaixo do limiar existente ou sem um identificador pedido. Todos os candidatos pertinentes às regras acima devem estar completos no contexto selecionado; se algum bloco for omitido ou dividido pelo montador, o servidor se abstém. Todos os identificadores pedidos precisam ter evidência. Não há busca adicional, alteração de ranking, top-k ou limiar.
 - Pergunta e blocos passam por veto lexical finito. Após minúsculas e remoção de acentos somente para essa inspeção, são recusadas as palavras: `ele ela eles elas seu sua seus suas dele dela deles delas nele nela neles nelas este esta estes estas esse essa esses essas deste desta desse dessa aquele aquela aqueles aquelas ambos ambas respectivamente igual iguais diferente diferentes exceto salvo mesmo mesma mesmos mesmas comparar compare comparacao comparado versus vs`. É uma regra explícita conservadora, não um detector geral de pronomes, comparações ou ambiguidade semântica.
 - O texto exibido não é normalizado ou reescrito. Cada bloco é conferido contra o recorte UTF-16 do resultado de recuperação, incluindo UUID da fonte, geração, índice e intervalo. Referências iguais são deduplicadas; documentos diferentes nunca são mesclados. O orçamento de contexto continua 2.048 bytes no consumidor HTTP.
+
+### Perguntas naturais — Etapa 7.9
+
+A causa da abstenção era `!requested.length` em `selectExtractiveEvidence`, após a recuperação E5/pgvector e a montagem de contexto. A mudança acrescenta um ramo puro nesse seletor, sem novo recuperador, consulta SQL, contrato HTTP, reranking ou geração. Perguntas com IDs continuam no ramo anterior; IDs malformados não migram para o caminho natural.
+
+1. Aplicar os vetos existentes de grafia de identificador e ambiguidade da pergunta. Para perguntas sem IDs, extrair palavras/números em minúsculas, retirando acentos somente para comparação. Descartar uma lista fechada de palavras de formulação da pergunta, definida em `questionWords` no seletor; por exemplo, “O que é um Design System?” produz `design`, `system`. Nenhum termo restante resulta em `unsupported_question`.
+2. Usar apenas os resultados da recuperação semântica existente sobre a visão publicada. Cada trecho candidato precisa atingir o piso **já existente de 0,7** e conter **todos** os termos restantes como palavras completas no próprio texto. Não somar termos entre trechos ou documentos. Nenhum candidato resulta em `insufficient_evidence`. O piso foi mantido por compatibilidade, não calibrado nesta etapa; não há novo limiar ou margem e o score não comprova relevância, resposta ou verdade.
+3. Exigir uma única fonte UUID entre todos os candidatos. Mais de uma causa `ambiguous_scope`, mesmo com scores diferentes ou textos concordantes. Não escolher uma versão vencedora, detectar/resolver contradições ou misturar atribuições. O veto lexical de ambiguidade continua nos blocos. Blocos que contêm IDs também precisam cumprir as guardas anteriores de identificador único, cabeçalho e início da fonte.
+4. Para blocos sem IDs, permitir qualquer índice/offset recuperado, sem exigir cabeçalho. Copiar somente trechos completos, mantendo cada referência separada; não concatenar, reescrever ou completar sentenças. Igualdade literal e pertencimento ao resultado recuperado são obrigatórios. Se qualquer candidato foi omitido/dividido pelo montador de contexto, abster com `context_budget`; deduplicar somente referências iguais.
+5. Reutilizar a conferência final dos pares fonte/geração, incluindo estado publicado, fonte ativa e revisão/hash atuais. Qualquer par invalidado impede toda a entrega (`stale_evidence`). Erros de verificação não viram abstenção; permanecem erros sanitizados. Cancelamento, deadline e drenagem são os existentes.
+
+O resultado segue `support: unverified`, sem texto gerado ou campos de consumo/citação LLM. A tela permite perguntas naturais e explica abstenção sem exigir IDs em todos os casos.
 
 ### Novos estados HTTP 200
 
@@ -44,11 +56,15 @@ Os motivos fechados são `unsupported_question`, `ambiguous_scope`, `insufficien
 
 A garantia é fidelidade literal ao resultado de recuperação confiável e publicação conferida no snapshot final. Não há comparação independente com o documento original fora dessa fronteira. O filtro lexical não verifica a relação sujeito–atributo, a pertinência dos atributos pedidos, contradições ou verdade das fontes. Pode recusar documentos válidos e deixar passar ambiguidades que não correspondem ao veto finito. O texto original pode conter erros; uma fonte ainda pode mudar depois da consulta final.
 
-Trechos contextuais podem incluir fechamento ou regras adicionais, inclusive a regra de caixas dentro do bloco AZUL-17. O modo não promete responder apenas com os quatro valores de C, nem faz síntese ou cobertura semântica geral. C/D passaram em fixtures; validação operacional desse caminho ainda não foi executada. [Critérios e procedimento mínimo](MVP_ACCEPTANCE.md#homologação-operacional-extrativa-pendente).
+Trechos contextuais podem incluir fechamento ou regras adicionais, inclusive a regra de caixas dentro do bloco AZUL-17. O modo não promete responder apenas com os quatro valores de C, nem faz síntese ou cobertura semântica geral. A guarda natural é lexical: pode recusar sinônimos, flexões, perguntas com termos não literais ou termos distribuídos por vários trechos. Pode aceitar uma mera menção ao assunto, sem que o documento responda à pergunta. Não analisa contradições dentro da mesma fonte. Fontes concordantes também podem causar abstenção. Ambiguidade só é observada nos cinco resultados retornados ao consumidor HTTP e acima do piso existente; não é avaliação exaustiva do corpus. O orçamento pode ser ocupado por resultados irrelevantes antes dos candidatos, causando abstenção conservadora.
 
-A composição de ativação não mudou: ainda exige diretório E5 e a configuração `CHAT_OLLAMA_MODEL` válidos. O modo extrativo não precisa consultar um daemon Ollama ativo, mas continua usando E5 e PostgreSQL. Não foi medida uma nova faixa de RAM; mantenha as guardas operacionais existentes. Nenhum serviço deve ser iniciado como consequência da validação automática desta entrega.
+C/D e as perguntas naturais passaram em fixtures, com adaptadores E5/SQL simulados; isso não mede precisão/recall reais. A operação anterior do MVP extrativo foi informada pelo responsável, sem repetição nesta rodada. [Registro da 7.9](PROJECT_STATUS.md#etapa-79--recuperação-semântica-geral-10122026) e [procedimento anterior](MVP_ACCEPTANCE.md#homologação-operacional-extrativa-pendente).
+
+O modo extrativo requer E5 e PostgreSQL, sem modelo ou daemon Ollama obrigatório. Não foi medida uma nova faixa de RAM; mantenha as guardas operacionais existentes. Nenhum serviço foi iniciado para validar esta entrega.
 
 ## Respostas e erros
+
+Falhas de recuperação/contexto/seleção permanecem erros sanitizados, sem conversão em abstenção. Falha na conferência final impede a entrega; fonte invalidada produz `stale_evidence`. A instrumentação e o visualizador temporários da investigação foram removidos na consolidação; não há marcador de ativação, captura lexical ou utilitário externo. [Resultados e limitações observados](PROJECT_STATUS.md#consolidação-da-etapa-79--10122026).
 
 A tabela e o contrato de referências abaixo descrevem o caminho anterior, sem `mode`. Os estados extrativos estão na seção própria acima. Respostas HTTP 200 projetam somente os campos públicos, sem identidade/configuração de provedor ou discriminante interno `purpose`:
 
@@ -113,7 +129,7 @@ Para as verificações complementares, em rodada separada autorizada, reutilizar
 
 ## Operação cotidiana do MVP — Etapa 7.8
 
-Este procedimento é manual e não depende do Codex. Requer Node/dependências já instalados, Docker Desktop em modo Linux, PostgreSQL/pgvector previamente preparado e autorizado, Ollama `0.40.21`, modelo `jarvis-qwen3:teste` e artefatos E5 locais. Não baixa modelos, instala serviços ou aplica migrações.
+Este procedimento é manual e não depende do Codex. Requer Node/dependências já instalados, Docker Desktop em modo Linux, PostgreSQL/pgvector previamente preparado e autorizado e artefatos E5 locais. Na 7.9, Ollama `0.40.21`/modelo `jarvis-qwen3:teste` são necessários somente para geração experimental; a tela usa extração. Para uso exclusivamente extrativo, dispense o passo 4 e as verificações/encerramento do daemon. Não baixa modelos, instala serviços ou aplica migrações.
 
 ### Antes de iniciar
 
@@ -133,11 +149,14 @@ $env:NODE_ENV = 'development'
 $env:PORT = '3000'
 $env:API_AUTH_TOKEN_FILE = Read-Host 'Caminho absoluto do token externo autorizado'
 $env:KNOWLEDGE_E5_MODEL_DIRECTORY = Read-Host 'Diretório absoluto do E5 local verificado'
-$env:CHAT_OLLAMA_MODEL = 'jarvis-qwen3:teste'
+# Exclusivamente extrativo: remover apenas a variável do processo atual.
+Remove-Item Env:CHAT_OLLAMA_MODEL -ErrorAction SilentlyContinue
 npm.cmd run start:dev
 ```
 
 Ativar E5 também ativa indexação/reconciliação e pode escrever no banco escolhido. O destino precisa estar preparado e autorizado para essas operações. API e migrador preservam `synchronize: false` e `migrationsRun: false`.
+
+Se `CHAT_OLLAMA_MODEL` também estiver definido no arquivo de configuração carregado pelo backend, removê-lo do processo não substitui essa configuração; cabe ao responsável revisar sua ativação. Não altere arquivos com credenciais durante a validação desta etapa. Para geração experimental explicitamente configurada, mantenha o procedimento Ollama e defina o modelo no processo antes de iniciar a API.
 
 Em outro PowerShell interativo:
 

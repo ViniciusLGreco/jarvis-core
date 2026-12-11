@@ -1,5 +1,7 @@
 # Aceite do primeiro MVP — Etapas 7.7 e 7.8
 
+Atualização 7.9 em 10/12/2026: o responsável informou MVP extrativo operacional e três gerações publicadas no banco persistente. Essa informação não foi revalidada nesta rodada. Implementadas perguntas naturais e ativação extrativa sem Ollama, com testes determinísticos de seleção e proveniência. [Contrato e limites atuais](CHAT.md#perguntas-naturais--etapa-79), [validações da 7.9](PROJECT_STATUS.md#etapa-79--recuperação-semântica-geral-10122026). Os registros abaixo são históricos; não se aprova geração livre nem precisão semântica geral.
+
 ## Retomada em 08/12/2026 — modo extrativo conservador
 
 Encontrados `main`, HEAD `e87f2ee`, 17 arquivos de implementação/testes modificados e nenhuma suíte completa em execução. Preservado integralmente o trabalho interrompido: a revisão não exigiu reimplementação ou correção de código. A documentação abaixo acrescenta o caminho extrativo; o relatório posterior nesta página sobre geração livre é histórico e seu resultado reprovado permanece válido.

@@ -116,7 +116,7 @@ function fixture(changes = {}) {
     generate,
   };
 }
-function sharedFixture() {
+function sharedFixture(changes = {}) {
   const embed = vi.fn().mockResolvedValue([1, ...Array<number>(383).fill(0)]);
   const client = new EmbeddingClient(
     { model: LOCAL_E5_MODEL, embed },
@@ -151,7 +151,7 @@ function sharedFixture() {
   const generate = vi
     .spyOn(OllamaLlmProvider.prototype, 'generate')
     .mockImplementation(async (request) => result(request));
-  const service = new RagAnswerService(retrieval, config);
+  const service = new RagAnswerService(retrieval, { ...config, ...changes });
   return { service, retrieval, loader, embed, query, closeModel, generate };
 }
 
@@ -232,6 +232,150 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
         };
       });
   }
+  const naturalQuestion = 'O que é um Design System?';
+  function naturalRows() {
+    const text = 'Um Design System reúne componentes e padrões de interface.';
+    return [{ ...rows()[0]!, text, endOffset: 20 + text.length }];
+  }
+  it.each([
+    {
+      code: 'MULTIPLE_SOURCES',
+      text: 'Design System: componentes.',
+      multiple: true,
+    },
+    {
+      code: 'LEXICAL_AMBIGUITY',
+      text: 'Design System está documentado.',
+      multiple: false,
+    },
+    {
+      code: 'MALFORMED_IDENTIFIER',
+      text: 'Design System: versão v2-0.',
+      multiple: false,
+    },
+    {
+      code: 'INVALID_BLOCK_SCOPE',
+      text: 'Design System SETOR-123.',
+      multiple: false,
+    },
+  ])(
+    'keeps natural guard $code as a public abstention',
+    async ({ text, multiple }) => {
+      const f = fixture({ ollama: undefined });
+      const match = { ...naturalRows()[0]!, text, endOffset: 20 + text.length };
+      f.search.mockResolvedValue(
+        multiple
+          ? [
+              match,
+              {
+                ...match,
+                knowledgeSourceId: rows()[1]!.knowledgeSourceId,
+                generationId: rows()[1]!.generationId,
+              },
+            ]
+          : [match],
+      );
+      expect(
+        await f.service.answer(naturalQuestion, { mode: 'extractive' }),
+      ).toEqual({
+        status: 'abstained',
+        support: 'unverified',
+        reason: 'ambiguous_scope',
+      });
+      expect(f.checkReferences).not.toHaveBeenCalled();
+      expect(f.generate).not.toHaveBeenCalled();
+      await f.service.close();
+    },
+  );
+  it('routes a natural question through shared E5/SQL composition without any Ollama configuration or calls', async () => {
+    const f = sharedFixture({ ollama: undefined });
+    const httpCall = vi.spyOn(http, 'request').mockImplementation(() => {
+      throw new Error('No LLM transport allowed');
+    });
+    const httpsCall = vi.spyOn(https, 'request').mockImplementation(() => {
+      throw new Error('No remote transport allowed');
+    });
+    const matches = naturalRows();
+    f.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM unnest')
+        ? matches.map(({ knowledgeSourceId, generationId }) => ({
+            knowledgeSourceId,
+            generationId,
+          }))
+        : [...matches, { ...rows()[1]!, similarity: 1 }],
+    );
+    await expect(f.service.answer(naturalQuestion)).rejects.toMatchObject({
+      code: 'UNAVAILABLE',
+    });
+    expect(f.loader).not.toHaveBeenCalled();
+    expect(f.query).not.toHaveBeenCalled();
+    const output = await f.service.answer(naturalQuestion, {
+      mode: 'extractive',
+    });
+    expect(output).toEqual({
+      status: 'extractive',
+      support: 'unverified',
+      consistency: 'unchanged',
+      evidence: [
+        {
+          text: matches[0]!.text,
+          reference: {
+            knowledgeSourceId: matches[0]!.knowledgeSourceId,
+            generationId: matches[0]!.generationId,
+            index: 2,
+            startOffset: 20,
+            endOffset: matches[0]!.endOffset,
+          },
+        },
+      ],
+    });
+    expect(f.loader).toHaveBeenCalledTimes(1);
+    expect(f.embed).toHaveBeenCalledTimes(1);
+    expect(f.embed.mock.calls[0]![0]).toMatchObject({
+      kind: 'query',
+      text: `query: ${naturalQuestion}`,
+    });
+    expect(f.query).toHaveBeenCalledTimes(2);
+    expect(f.query.mock.calls[0]![0]).toContain(
+      'FROM app.published_knowledge_embeddings',
+    );
+    expect(f.query.mock.calls[1]![1]).toEqual([
+      [matches[0]!.knowledgeSourceId],
+      [matches[0]!.generationId],
+    ]);
+    expect(f.generate).not.toHaveBeenCalled();
+    expect(httpCall).not.toHaveBeenCalled();
+    expect(httpsCall).not.toHaveBeenCalled();
+    await f.service.close();
+    await f.retrieval.close();
+  });
+  it.each(['absent', 'conflict'] as const)(
+    'abstains on natural %s without final verification or LLM',
+    async (kind) => {
+      const f = fixture({ ollama: undefined });
+      const competing = {
+        ...naturalRows()[0]!,
+        knowledgeSourceId: rows()[1]!.knowledgeSourceId,
+        generationId: rows()[1]!.generationId,
+      };
+      const text = 'Um Design System proíbe componentes compartilhados.';
+      competing.text = text;
+      competing.endOffset = competing.startOffset + text.length;
+      f.search.mockResolvedValue(
+        kind === 'absent' ? rows() : [...naturalRows(), competing],
+      );
+      expect(
+        await f.service.answer(naturalQuestion, { mode: 'extractive' }),
+      ).toEqual({
+        status: 'abstained',
+        support: 'unverified',
+        reason: kind === 'absent' ? 'insufficient_evidence' : 'ambiguous_scope',
+      });
+      expect(f.checkReferences).not.toHaveBeenCalled();
+      expect(f.generate).not.toHaveBeenCalled();
+      await f.service.close();
+    },
+  );
   it('extracts literal blocks and checks only their exact generations without calling the LLM', async () => {
     const f = fixture(),
       matches = extractiveRows();
@@ -286,24 +430,31 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
       await f.service.close();
     },
   );
-  it.each(['soft-delete', 'update', 'generation-replaced'])(
-    'withholds every block after concurrent %s',
-    async () => {
+  it.each(
+    ['soft-delete', 'update', 'generation-replaced'].flatMap((change) =>
+      [false, true].map((natural) => ({ change, natural })),
+    ),
+  )(
+    'withholds every block after concurrent $change (natural: $natural)',
+    async ({ natural }) => {
       const f = fixture(),
         entered = deferred<void>(),
         complete = deferred<PublishedSource[]>();
-      f.search.mockResolvedValue(extractiveRows());
+      f.search.mockResolvedValue(natural ? naturalRows() : extractiveRows());
       f.checkReferences.mockImplementation(() => {
         entered.resolve();
         return complete.promise;
       });
-      const work = f.service.answer('SETOR-1 e SETOR-2?', {
-        mode: 'extractive',
-      });
+      const work = f.service.answer(
+        natural ? naturalQuestion : 'SETOR-1 e SETOR-2?',
+        {
+          mode: 'extractive',
+        },
+      );
       await entered.promise;
       // The existing publication query reports either deletion, stale revision/hash,
       // or replaced generation by excluding the exact pair. Do not substitute it.
-      complete.resolve([extractiveRows()[1]!]);
+      complete.resolve(natural ? [] : [extractiveRows()[1]!]);
       expect(await work).toEqual({
         status: 'abstained',
         support: 'unverified',
@@ -324,11 +475,15 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
     expect(f.generate).not.toHaveBeenCalled();
     await f.service.close();
   });
-  it.each(['abort', 'timeout', 'close'] as const)(
-    'retains shared SQL admission and drains after extractive %s',
-    async (mode) => {
+  it.each(
+    (['abort', 'timeout', 'close'] as const).flatMap((mode) =>
+      [false, true].map((natural) => ({ mode, natural })),
+    ),
+  )(
+    'retains shared SQL admission and drains after extractive $mode (natural: $natural)',
+    async ({ mode, natural }) => {
       vi.useFakeTimers();
-      const f = sharedFixture(),
+      const f = sharedFixture(natural ? { ollama: undefined } : {}),
         entered = deferred<void>(),
         sql = deferred<unknown>(),
         controller = new AbortController();
@@ -337,9 +492,9 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
           entered.resolve();
           return sql.promise;
         }
-        return Promise.resolve(extractiveRows());
+        return Promise.resolve(natural ? naturalRows() : extractiveRows());
       });
-      const work = f.service.answer('SETOR-1?', {
+      const work = f.service.answer(natural ? naturalQuestion : 'SETOR-1?', {
         mode: 'extractive',
         timeoutMs: 100,
         signal: controller.signal,
@@ -607,7 +762,6 @@ describe('Internal RAG orchestration with deterministic dependencies', () => {
   it.each([
     { maxContextBytes: 255 },
     { minSimilarity: NaN },
-    { ollama: undefined },
     { ollama: { ...config.ollama, host: 'external.invalid' } },
     { ollama: { ...config.ollama, model: 'model:cloud' } },
     { provider: 'remote' },

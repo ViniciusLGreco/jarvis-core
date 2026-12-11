@@ -48,11 +48,11 @@ export type AnswerReferences = {
 }
 export const abstentionMessages = {
   unsupported_question:
-    'Use de um a quatro identificadores explícitos no formato LETRAS-123, com letras maiúsculas e hífen simples.',
+    'Informe um assunto explícito na pergunta ou use de um a quatro identificadores no formato LETRAS-123.',
   ambiguous_scope:
     'Os trechos ou a pergunta não têm atribuição documental suficientemente explícita para este modo.',
   insufficient_evidence:
-    'Não encontrei trechos identificáveis para todos os identificadores solicitados.',
+    'Não encontrei trechos que atendam aos critérios de seleção para o assunto ou os identificadores solicitados.',
   context_budget:
     'Os blocos necessários não couberam integralmente no contexto selecionado.',
   stale_evidence:

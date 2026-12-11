@@ -40,8 +40,9 @@ onBeforeUnmount(() => {
         fica apenas nesta tela e não é enviada como memória.
       </p>
       <p>
-        Modo extrativo conservador: use identificadores explícitos como
-        SETOR-123. São exibidos trechos literais com identificação documental;
+        Modo extrativo conservador: pergunte sobre um assunto, como
+        “O que é um Design System?”, ou use identificadores como SETOR-123.
+        São exibidos trechos literais com identificação documental;
         não há síntese ou fallback automático para o modelo.
       </p>
     </header>

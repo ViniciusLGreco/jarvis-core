@@ -78,7 +78,6 @@ describe('closed extractive selection (pure, no models or database)', () => {
     });
   });
   it.each([
-    'Qual horário?',
     'azul-17?',
     'AZUL–17?',
     'XAZUL-17x?',
@@ -90,6 +89,11 @@ describe('closed extractive selection (pure, no models or database)', () => {
     'A-1 B-2 C-3 D-4 E-5',
   ])('abstains outside the explicit grammar: %s', (question) => {
     expect(select(question)).toEqual({ reason: 'unsupported_question' });
+  });
+  it('does not supply unrelated ID blocks for a natural question', () => {
+    expect(select('Qual horário?')).toEqual({
+      reason: 'insufficient_evidence',
+    });
   });
   it.each([
     'Qual seu código AZUL-17?',
@@ -210,4 +214,188 @@ describe('closed extractive selection (pure, no models or database)', () => {
       }).success,
     ).toBe(false);
   });
+});
+
+describe('natural questions over semantic retrieval candidates', () => {
+  const question = 'O que é um Design System?';
+  const text =
+    'Um Design System é um conjunto de componentes e padrões para interfaces consistentes.';
+
+  it('returns a pertinent literal chunk with exact provenance, including nonzero offsets', () => {
+    const matches = rows([text]).map((row) => ({
+      ...row,
+      index: 3,
+      startOffset: 412,
+      endOffset: 412 + row.text.length,
+    }));
+    expect(select(question, matches)).toEqual({
+      evidence: [
+        {
+          text,
+          reference: {
+            knowledgeSourceId: matches[0]!.knowledgeSourceId,
+            generationId: matches[0]!.generationId,
+            index: 3,
+            startOffset: 412,
+            endOffset: 412 + text.length,
+          },
+        },
+      ],
+    });
+  });
+  it.each([
+    { texts: [] },
+    { texts: ['O cultivo de tomates exige irrigação.'] },
+    { texts: ['O design de interfaces exige testes.'] },
+    { texts: ['O redesign do Systematic é planejado.'] },
+  ])(
+    'abstains when retrieval has no complete lexical anchor coverage: $texts',
+    ({ texts }) => {
+      expect(select(question, rows(texts))).toEqual({
+        reason: 'insufficient_evidence',
+      });
+    },
+  );
+  it('does not accept high cosine similarity alone or collect anchors across sources', () => {
+    const matches = rows([
+      'O design utiliza componentes.',
+      'O system utiliza padrões.',
+    ]).map((row) => ({ ...row, similarity: 1 }));
+    expect(select(question, matches)).toEqual({
+      reason: 'insufficient_evidence',
+    });
+  });
+  it('reuses the existing floor without interpreting it as calibrated confidence', () => {
+    expect(
+      select(
+        question,
+        rows([text]).map((r) => ({ ...r, similarity: 0.69 })),
+      ),
+    ).toEqual({ reason: 'insufficient_evidence' });
+    expect(
+      select(
+        question,
+        rows([text]).map((r) => ({ ...r, similarity: 0.7 })),
+      ),
+    ).toHaveProperty('evidence');
+  });
+  it('abstains for conflicting accounts regardless of score difference and input order', () => {
+    const matches = rows([
+      text,
+      'Um Design System é apenas um arquivo de cores; componentes são proibidos.',
+    ]);
+    matches[0]!.similarity = 0.99;
+    matches[1]!.similarity = 0.71;
+    expect(select(question, matches)).toEqual({ reason: 'ambiguous_scope' });
+    expect(select(question, [...matches].reverse())).toEqual({
+      reason: 'ambiguous_scope',
+    });
+  });
+  it('also abstains for agreeing sources instead of assuming semantic equivalence', () => {
+    expect(select(question, rows([text, text]))).toEqual({
+      reason: 'ambiguous_scope',
+    });
+  });
+  it('ignores nearby topics lacking the complete anchors and preserves source attribution', () => {
+    const matches = rows(['O design gráfico utiliza cores.', text]);
+    const result = select(question, matches);
+    expect(result).toMatchObject({
+      evidence: [
+        {
+          text,
+          reference: {
+            knowledgeSourceId: matches[1]!.knowledgeSourceId,
+          },
+        },
+      ],
+    });
+    if ('evidence' in result) expect(result.evidence).toHaveLength(1);
+  });
+  it('normalizes only matching terms, preserving literal accents and Unicode', () => {
+    const original = 'A documentação contém ação, padrões e emoji 😀.';
+    expect(select('O que é DOCUMENTACAO?', rows([original]))).toMatchObject({
+      evidence: [{ text: original }],
+    });
+  });
+  it.each(['O que é?', '???'])('requires informative anchors: %s', (q) => {
+    expect(select(q, rows([text]))).toEqual({ reason: 'unsupported_question' });
+  });
+  it('preserves the finite ambiguity veto for questions and evidence', () => {
+    expect(select('Compare Design System.', rows([text]))).toEqual({
+      reason: 'ambiguous_scope',
+    });
+    expect(
+      select(question, rows(['Design System: ele define padrões.'])),
+    ).toEqual({ reason: 'ambiguous_scope' });
+  });
+  it('cannot use natural questions to bypass identifier scope guards', () => {
+    expect(
+      select('Quais horários?', rows(['AZUL-17: horários de VERDE-23.'])),
+    ).toEqual({ reason: 'ambiguous_scope' });
+    expect(
+      select('Quais horários?', rows(['# AZUL-17\nHorários: 09h.'])),
+    ).toHaveProperty('evidence');
+  });
+  it('withholds all evidence when the complete pertinent block exceeds context budget', () => {
+    expect(
+      select(question, rows([text]), { ...options, maxContextBytes: 256 }),
+    ).toEqual({ reason: 'context_budget' });
+  });
+  it('keeps distinct chunks of one source separate, deduplicating only exact references', () => {
+    const first = rows([text])[0]!;
+    const secondText = 'Design System: padrões documentados para interfaces.';
+    const second = {
+      ...first,
+      index: 1,
+      startOffset: 200,
+      endOffset: 200 + secondText.length,
+      text: secondText,
+    };
+    const result = select(question, [first, first, second]);
+    expect(result).toMatchObject({
+      evidence: [{ text }, { text: secondText }],
+    });
+    if ('evidence' in result) expect(result.evidence).toHaveLength(2);
+  });
+  it('does not return a partial overlapping block as complete evidence', () => {
+    const first = rows([text])[0]!;
+    const second = { ...first, index: 1, startOffset: 3, text: text.slice(3) };
+    expect(select(question, [first, second])).toEqual({
+      reason: 'context_budget',
+    });
+  });
+});
+
+describe('natural ambiguity guard regressions', () => {
+  const question = 'O que é um Design System?';
+  const definition = 'Um Design System reúne componentes e padrões.';
+  it.each([
+    { guard: 'multiple sources', texts: [definition, definition] },
+    {
+      guard: 'lexical ambiguity',
+      texts: ['Um Design System está documentado.'],
+    },
+    { guard: 'malformed identifier', texts: ['Design System: versão v2-0.'] },
+    { guard: 'invalid block scope', texts: ['Design System para SETOR-123.'] },
+    {
+      guard: 'multiple simultaneous vetoes',
+      texts: ['Design System: seus padrões v2-0.', definition],
+    },
+    {
+      guard: 'lexical and identifier vetoes',
+      texts: ['Design System: seus padrões v2-0.'],
+    },
+    {
+      guard: 'identifier and scope vetoes',
+      texts: ['Design System SETOR-123 e v2-0.'],
+    },
+  ])(
+    'preserves conservative abstention for $guard without mutating retrieval',
+    ({ texts }) => {
+      const matches = rows(texts);
+      const original = structuredClone(matches);
+      expect(select(question, matches)).toEqual({ reason: 'ambiguous_scope' });
+      expect(matches).toEqual(original);
+    },
+  );
 });

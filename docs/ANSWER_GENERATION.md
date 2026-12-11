@@ -1,5 +1,7 @@
 # Geração de respostas — Etapas 7.1 a 7.4
 
+Atualização 7.9: a composição RAG também permite extração documental por perguntas naturais sem configuração Ollama, sem construir cliente/provedor LLM nesse caso. A configuração `ollama` é opcional somente para extração; pedidos generativos sem ela são indisponíveis antes da recuperação. [Contrato atual, critérios e limites](CHAT.md#perguntas-naturais--etapa-79). O modo generativo experimental não recebeu mudanças de prompt ou modelo nesta etapa.
+
 Atualização 7.7/7.8: acrescentada somente a instrução curta solicitada ao sistema exclusivo do Ollama: “Responda somente aos itens solicitados. Preserve a associação entre cada entidade e suas informações. Não acrescente regras, políticas ou fatos não solicitados.” Ela entra no orçamento existente das mensagens, sem duplicação no sistema comum ou nos documentos. A única geração C real após essa alteração repetiu a mistura factual; D não executado. **MVP não aprovado**. [Avaliação final e evidências atuais](MVP_ACCEPTANCE.md); os registros de entregas anteriores abaixo são históricos.
 
 A Etapa 7.4 acrescenta o primeiro consumidor HTTP autenticado e a tela Vue de chat, com ativação explícita no servidor e os contratos internos abaixo preservados. A 7.3 foi tecnicamente homologada nos cenários sintéticos executados; cobertura de citações continua não aprovada. O histórico abaixo descreve a composição interna antes desse consumidor. Endpoint, ponte, estados públicos e procedimento real mínimo em [CHAT.md](CHAT.md).

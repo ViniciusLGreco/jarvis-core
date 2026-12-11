@@ -24,7 +24,7 @@ import {
 } from './extractive-answer.js';
 
 const configSchema = z.strictObject({
-  ollama: z.unknown(),
+  ollama: z.unknown().optional(),
   maxContextBytes: z.int().min(256).max(65_536),
   minSimilarity: z.number().finite().min(-1).max(1),
 });
@@ -44,6 +44,7 @@ const errorCodeSchema = z.enum([
   'INVALID_QUESTION',
   'INVALID_OPTIONS',
   'INVALID_CONFIGURATION',
+  'UNAVAILABLE',
   'RETRIEVAL_FAILED',
   'LLM_FAILED',
   'VERIFICATION_FAILED',
@@ -82,7 +83,7 @@ const admitted = new WeakSet<Retrieval>();
 /** Explicit internal composition only: no Nest registration, model load or I/O. */
 export class RagAnswerService implements OnModuleDestroy {
   private readonly config: z.infer<typeof configSchema>;
-  private readonly llm: LlmClient;
+  private readonly llm?: LlmClient;
   private active?: Promise<unknown>;
   private cancelActive?: () => void;
   private closing?: Promise<void>;
@@ -103,7 +104,8 @@ export class RagAnswerService implements OnModuleDestroy {
       throw new RagAnswerError('INVALID_CONFIGURATION');
     this.config = parsed.data;
     try {
-      this.llm = new LlmClient(new OllamaLlmProvider(this.config.ollama));
+      if (this.config.ollama !== undefined)
+        this.llm = new LlmClient(new OllamaLlmProvider(this.config.ollama));
     } catch {
       throw new RagAnswerError('INVALID_CONFIGURATION');
     }
@@ -131,6 +133,8 @@ export class RagAnswerService implements OnModuleDestroy {
     const parsed = optionsSchema.safeParse(options);
     if (!parsed.success) throw new RagAnswerError('INVALID_OPTIONS');
     if (this.closed) throw new RagAnswerError('CLOSED');
+    if (parsed.data.mode !== 'extractive' && !this.llm)
+      throw new RagAnswerError('UNAVAILABLE');
     const { signal, timeoutMs, limit, sourceType, settings } = parsed.data;
     if (signal?.aborted) throw new RagAnswerError('ABORTED');
     if (this.active || admitted.has(this.retrieval))
@@ -259,16 +263,18 @@ export class RagAnswerService implements OnModuleDestroy {
             };
           }
           phase = 'generation';
+          const llm = this.llm;
+          if (!llm) throw new RagAnswerError('UNAVAILABLE');
           let response;
           try {
-            response = await this.llm.generate({
+            response = await llm.generate({
               prompt,
               settings,
               signal: controller.signal,
               timeoutMs: remaining(),
             });
           } finally {
-            await drain(() => this.llm.whenIdle());
+            await drain(() => llm.whenIdle());
           }
           check();
           if (!response.references) throw new RagAnswerError('LLM_FAILED');

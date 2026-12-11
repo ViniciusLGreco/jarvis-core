@@ -88,7 +88,11 @@ export class ChatController {
           throw new HttpException({ error: 'CHAT_CANCELLED' }, 409);
         if (error.code === 'BUSY')
           throw new HttpException({ error: 'CHAT_BUSY' }, 429);
-        if (error.code === 'CLOSED' || error.code === 'DRAIN_FAILED')
+        if (
+          error.code === 'CLOSED' ||
+          error.code === 'DRAIN_FAILED' ||
+          error.code === 'UNAVAILABLE'
+        )
           throw new HttpException({ error: 'CHAT_UNAVAILABLE' }, 503);
       }
       // No cause, raw exception, response text, model or configuration is logged.

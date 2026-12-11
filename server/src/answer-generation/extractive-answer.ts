@@ -135,7 +135,74 @@ function framed(text: string): boolean {
   );
 }
 
-/** Copies only complete selected source prefixes; never resolves entities semantically. */
+// Question scaffolding only. No stemming, synonyms, score calibration or LLM.
+const questionWords = new Set(
+  (
+    'a as o os um uma uns umas de da das do dos em na nas no nos ' +
+    'ao aos para por com e ou que qual quais como quando onde quanto quantos ' +
+    'quanta quantas porque sobre me diga explique descreva significa ' +
+    'e eh sao ser the a an what is are of in on about'
+  ).split(' '),
+);
+function terms(text: string): string[] {
+  return Array.from(
+    text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .matchAll(/[\p{L}\p{N}]+/gu),
+    (match) => match[0],
+  );
+}
+function selectNaturalEvidence(
+  prompt: RagPrompt,
+  matches: readonly SemanticKnowledgeMatch[],
+  minSimilarity: number,
+): Selection {
+  const anchors = [...new Set(terms(prompt.question.text))].filter(
+    (term) => !questionWords.has(term),
+  );
+  if (!anchors.length) return { reason: 'unsupported_question' };
+  // Reuse the existing floor only as an eligibility guard, never factual proof.
+  // Every informative term must occur in each complete retrieved block itself.
+  const candidates = matches.filter((row) => {
+    const words = new Set(terms(row.text));
+    return (
+      row.similarity >= minSimilarity &&
+      anchors.every((term) => words.has(term))
+    );
+  });
+  if (!candidates.length) return { reason: 'insufficient_evidence' };
+  // Do not choose a winner by score/margin or reconcile concurrent accounts.
+  if (new Set(candidates.map((row) => row.knowledgeSourceId)).size !== 1)
+    return { reason: 'ambiguous_scope' };
+  const evidence: ExtractiveAnswer['evidence'] = [];
+  for (const row of candidates) {
+    const ids = identifiers(row.text);
+    if (ambiguous(row.text)) return { reason: 'ambiguous_scope' };
+    if (malformedIdentifier(row.text)) return { reason: 'ambiguous_scope' };
+    if (
+      ids.length > 0 &&
+      (ids.length !== 1 ||
+        row.index !== 0 ||
+        row.startOffset !== 0 ||
+        !framed(row.text))
+    )
+      return { reason: 'ambiguous_scope' };
+    const reference = referenceOf(row);
+    const selected = prompt.context.excerpts.find(
+      (excerpt) =>
+        sameReference(reference, excerpt.reference) &&
+        excerpt.text === row.text,
+    );
+    if (!selected) return { reason: 'context_budget' };
+    if (!evidence.some((item) => sameReference(item.reference, reference)))
+      evidence.push(structuredClone(selected));
+  }
+  return { evidence };
+}
+
+/** Copies complete retrieved blocks; never resolves entities or generates claims. */
 export function selectExtractiveEvidence(
   value: unknown,
   matches: readonly SemanticKnowledgeMatch[],
@@ -165,13 +232,11 @@ export function selectExtractiveEvidence(
       throw new GenerationError('INVALID_CONTEXT');
   }
   const requested = identifiers(prompt.question.text);
-  if (
-    !requested.length ||
-    requested.length > 4 ||
-    malformedIdentifier(prompt.question.text)
-  )
+  if (requested.length > 4 || malformedIdentifier(prompt.question.text))
     return { reason: 'unsupported_question' };
   if (ambiguous(prompt.question.text)) return { reason: 'ambiguous_scope' };
+  if (!requested.length)
+    return selectNaturalEvidence(prompt, matches, minSimilarity);
   const evidence: ExtractiveAnswer['evidence'] = [];
   const found = new Set<string>();
   for (const row of matches) {

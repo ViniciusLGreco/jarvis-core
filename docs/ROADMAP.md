@@ -2,6 +2,8 @@
 
 Planejamento não representa funcionalidade disponível nem autorização para implementar. O estado atual está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
+Atualização 7.9 em 10/12/2026: perguntas naturais no modo extrativo e ativação sem Ollama implementadas e validadas com fixtures, preservando o caminho por IDs. Homologação operacional da ampliação e avaliação de qualidade no corpus real pendentes; principal não acessado. [Critérios e limites](CHAT.md#perguntas-naturais--etapa-79).
+
 Atualização 7.7/7.8 em 08/12/2026: instrução pontual e procedimento operacional documentados; **primeiro MVP não aprovado**. A única geração C após a correção repetiu a atribuição cruzada; D não executado, sem retry. O fluxo técnico não aprova robustez factual. [Relatório de aceite](MVP_ACCEPTANCE.md).
 
 Atualização 7.4: cenários técnicos 7.3 homologados em descartável; citações permanecem não aprovadas e suporte factual não verificado. Implementado primeiro chat HTTP/Vue sobre a sessão local existente, validado com mocks e sem nova inferência real. [Escopo e teste mínimo](CHAT.md).
@@ -39,6 +41,7 @@ Atualização na abertura da 7.3: a 7.2 foi homologada na rodada operacional ant
 | 7.6 | Consistência das fontes durante geração | Conferência final parametrizada e aviso implementados; testes determinísticos. Evidência anterior de uma exclusão lógica sincronizada e aviso `stale` no navegador inspecionada na finalização; demais cenários operacionais permanecem parciais. [Política e procedimento](CHAT.md) |
 | 7.7 | Avaliação factual do primeiro MVP | Reavaliado C uma vez após a instrução curta: mistura factual persistente; robustez não aprovada e D não executado. [Evidências](MVP_ACCEPTANCE.md) |
 | 7.8 | Operação e aceite final | Procedimento manual consolidado, principal preservado e relatório concluído; aceite funcional integral bloqueado pela reprovação de C. Sem ampliar produto ou infraestrutura |
+| 7.9 | Recuperação semântica geral extrativa | Implementada com guarda lexical sobre candidatos E5/pgvector, fonte única, blocos literais e consistência final; testes determinísticos aprovados, validação operacional dessa ampliação pendente. Sem geração livre |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 
 ## Frentes progressivas

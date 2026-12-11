@@ -328,6 +328,7 @@ describe('authenticated chat HTTP (mocked RAG, no database/models)', () => {
     ['BUSY', 429, 'CHAT_BUSY'],
     ['CLOSED', 503, 'CHAT_UNAVAILABLE'],
     ['DRAIN_FAILED', 503, 'CHAT_UNAVAILABLE'],
+    ['UNAVAILABLE', 503, 'CHAT_UNAVAILABLE'],
     ['LLM_FAILED', 502, 'CHAT_FAILED'],
     ['VERIFICATION_FAILED', 502, 'CHAT_FAILED'],
   ] as const)('sanitizes %s', async (code, status, error) => {
@@ -356,6 +357,101 @@ describe('authenticated chat HTTP (mocked RAG, no database/models)', () => {
     const response = await post();
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ error: 'CHAT_UNAVAILABLE' });
+  });
+  it('keeps vetoed lexical evidence out of HTTP and logs', async () => {
+    const text = 'Design System: seus componentes PRIVATE_DOCUMENT.';
+    const retrieval = {
+      search: vi.fn().mockResolvedValue([
+        {
+          knowledgeSourceId: id,
+          generationId: generation,
+          sourceType: 'document',
+          index: 0,
+          startOffset: 0,
+          endOffset: text.length,
+          text,
+          similarity: 0.9,
+        },
+      ]),
+      checkReferences: vi.fn(),
+      whenIdle: vi.fn().mockResolvedValue(undefined),
+    };
+    const rag = new RagAnswerService(retrieval, {
+      maxContextBytes: 2048,
+      minSimilarity: 0.7,
+    });
+    await start(rag);
+    const response = await post({
+      question: 'O que é um Design System?',
+      mode: 'extractive',
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      status: 'abstained',
+      support: 'unverified',
+      reason: 'ambiguous_scope',
+    });
+    expect(retrieval.search).toHaveBeenCalledTimes(1);
+    expect(retrieval.checkReferences).not.toHaveBeenCalled();
+    expect(response.text + JSON.stringify(logs)).not.toContain(
+      'PRIVATE_DOCUMENT',
+    );
+    expect(response.text + JSON.stringify(logs)).not.toContain('componentes');
+    expect(response.text + JSON.stringify(logs)).not.toContain(id);
+  });
+  it('serves natural extractive requests with E5 only and keeps generation unavailable', async () => {
+    const text = 'Um Design System reúne componentes de interface.';
+    const row = {
+      knowledgeSourceId: id,
+      generationId: generation,
+      index: 1,
+      startOffset: 100,
+      endOffset: 100 + text.length,
+      text,
+      sourceType: 'document',
+      similarity: 0.9,
+    };
+    const retrieval = {
+      search: vi.fn().mockResolvedValue([row]),
+      checkReferences: vi
+        .fn()
+        .mockResolvedValue([
+          { knowledgeSourceId: id, generationId: generation },
+        ]),
+      whenIdle: vi.fn().mockResolvedValue(undefined),
+    };
+    const rag = createChatRag(
+      new ConfigService({ KNOWLEDGE_E5_MODEL_DIRECTORY: 'unit' }),
+      retrieval as unknown as KnowledgeRetrievalService,
+    );
+    await start(rag);
+    const unavailable = await post({ question: 'O que é um Design System?' });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body).toEqual({ error: 'CHAT_UNAVAILABLE' });
+    expect(retrieval.search).not.toHaveBeenCalled();
+    const response = await post({
+      question: 'O que é um Design System?',
+      mode: 'extractive',
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      status: 'extractive',
+      support: 'unverified',
+      consistency: 'unchanged',
+      evidence: [
+        {
+          text,
+          reference: {
+            knowledgeSourceId: id,
+            generationId: generation,
+            index: 1,
+            startOffset: 100,
+            endOffset: 100 + text.length,
+          },
+        },
+      ],
+    });
+    expect(retrieval.checkReferences).toHaveBeenCalledTimes(1);
   });
   it('disconnect aborts RAG and existing admission remains closed until actual retrieval drains', async () => {
     const work = deferred<never[]>(),
@@ -413,7 +509,7 @@ describe('chat composition opt-in', () => {
     checkReferences: vi.fn(),
     whenIdle: vi.fn(),
   } as unknown as KnowledgeRetrievalService;
-  it('remains disabled without both explicit model and existing E5 configuration', () => {
+  it('remains disabled without E5 and enables extraction independently of Ollama', async () => {
     expect(createChatRag(new ConfigService(), retrieval)).toBeNull();
     expect(
       createChatRag(
@@ -421,6 +517,14 @@ describe('chat composition opt-in', () => {
         retrieval,
       ),
     ).toBeNull();
+    const extractive = createChatRag(
+      new ConfigService({ KNOWLEDGE_E5_MODEL_DIRECTORY: 'unit' }),
+      retrieval,
+    );
+    expect(extractive).toBeInstanceOf(RagAnswerService);
+    await expect(extractive!.answer('Pergunta')).rejects.toMatchObject({
+      code: 'UNAVAILABLE',
+    });
     const rag = createChatRag(
       new ConfigService({
         CHAT_OLLAMA_MODEL: 'synthetic:tag',
@@ -430,7 +534,8 @@ describe('chat composition opt-in', () => {
     );
     expect(rag).toBeInstanceOf(RagAnswerService);
     expect(search).not.toHaveBeenCalled();
-    void rag?.close();
+    await rag?.close();
+    await extractive?.close();
   });
   it.each([
     'model',

@@ -138,6 +138,12 @@ Escolhida composição explícita de `KnowledgeRetrievalService` existente, mont
 
 Escolhidos resultados `no_evidence`, `generated`, `incomplete` e `refused`, preservando texto original, referências e consumo sem estimativas. Ausência de evidência não inicia geração nem inventa resposta. Referências da 7.2 permanecem separadas e com `support: unverified`; geração completa não aprova fatos ou citações. Falhas são diferenciadas por fase e sanitizadas, com timeout/cancelamento próprios. Não revalidar publicação/soft delete durante geração nesta etapa: a consulta existente filtra a elegibilidade na recuperação. A extensão da garantia temporal depende de decisão futura. Sem infraestrutura, dependências, migrações, interface ou provedor remoto. [Contrato e limites](ANSWER_GENERATION.md#orquestração-rag-interna--etapa-73).
 
+## Recuperação extrativa para perguntas naturais — Etapa 7.9
+
+A exigência de IDs no seletor impedia consultas documentais naturais, apesar da recuperação E5/pgvector existente. Escolhido acrescentar um ramo puro de seleção para perguntas sem IDs, preservando o ramo por identificadores e o contrato HTTP: termos informativos literais em cada candidato, fonte única, blocos completos e conferência final de publicação. A alternativa de escolher fontes concorrentes por maior score/margem foi evitada por ausência de calibração e verificação de contradições. Mantido o piso anterior de 0,7 por compatibilidade, sem declará-lo garantia de relevância. Não há síntese ou geração livre.
+
+Separada a ativação: E5 configurado permite extração sem criar cliente/provedor LLM; Ollama permanece obrigatório para pedidos generativos, indisponíveis com o mesmo HTTP 503 se não configurado. Sem migração, nova consulta, dependência ou serviço. Testes determinísticos verificam rastreabilidade, abstenção e regressões; não homologam o corpus persistente nem qualidade semântica geral. [Critérios e limitações](CHAT.md#perguntas-naturais--etapa-79).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).

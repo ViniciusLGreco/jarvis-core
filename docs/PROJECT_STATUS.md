@@ -1,5 +1,47 @@
 # Estado do projeto
 
+## Consolidação da Etapa 7.9 — 10/12/2026
+
+Removidos os componentes temporários de diagnóstico: logs de fase/decisão/carga E5, callbacks de captura lexical, observador de marcador, visualizador PowerShell e utilitário externo aposentado. Preservados os testes funcionais, inclusive decodificação pg, offsets UTF-16, erros sanitizados e guardas de inicialização E5; os testes exclusivos de instrumentação foram removidos ou adaptados. Nenhuma mudança da política lexical, do piso de similaridade, do veto de múltiplas fontes ou da arquitetura funcional.
+
+Registro histórico da investigação: o responsável forneceu falha de recuperação MODEL_FAILED, seguida de consultas que passaram a abster. Não foi demonstrada a causa específica da falha E5; uma segunda sessão no utilitário externo poderia disputar memória, sem comprovação de que essa foi a causa real. O visualizador teve falha de visibilidade reproduzida e corrigida com dados sintéticos antes de ser retirado. Depois, o responsável informou veto lexical e, após cadastrar outra nota, veto por múltiplas fontes; o último caso não chegou à captura lexical. Não houve inspeção do contexto documental real que permitisse concluir qual token causou o veto anterior.
+
+A flexibilização para textos idênticos foi proposta e recusada, sem implementação. A separação futura entre extração estrita por IDs e consulta semântica com trechos de várias fontes permanece apenas planejamento: sem síntese e sem presumir concordância factual.
+
+A consolidação não acessa credenciais, banco principal, embeddings ou inferência real; não executa migrações, reindexação ou downloads. O commit local foi autorizado, sem push. Validação desta consolidação em `server/`: **287/287 testes direcionados aprovados**, sete arquivos (`extractive-answer`, `rag-answer.service`, `chat.controller`, `chat-extractive-integration`, `knowledge-retrieval.service`, `knowledge-retrieval-loader` e `local-e5-initialization`); **93/93 testes RAG reconferidos** após retirar as fases internas exclusivas do diagnóstico; `npm.cmd run build` e TypeScript sem emissão aprovados. Os resultados abaixo pertencem às rodadas anteriores e não comprovam qualidade semântica no corpus real.
+
+## Etapa 7.9 — recuperação semântica geral (10/12/2026)
+
+Implementado o caminho de perguntas naturais no modo `extractive`, sem geração livre. A causa era a recusa de perguntas sem IDs em `selectExtractiveEvidence`, depois da recuperação existente. O ramo por IDs preserva gramática, cabeçalhos, início da fonte, vetos e cobertura de todos os identificadores. O novo ramo consome candidatos E5/pgvector e exige todos os termos informativos no próprio trecho, uma única fonte candidata e blocos completos no contexto. Mantido o piso anterior de 0,7 sem nova calibração ou garantia factual; fontes concorrentes causam abstenção, sem eleger vencedor por score. UUID, geração, índice e offsets UTF-16 são preservados com conferência literal e consulta final de publicação/revisão/hash. [Política e limitações](CHAT.md#perguntas-naturais--etapa-79).
+
+`CHAT_OLLAMA_MODEL` era obrigatório na fábrica do chat e no construtor do RAG. Agora a configuração Ollama é opcional para extração: com E5 configurado, o serviço funciona sem construir cliente/provedor LLM. Pedidos generativos sem modelo continuam indisponíveis (`503 / CHAT_UNAVAILABLE`), antes de recuperação/inferência. Quando configurado, o modo generativo conserva provedor, prompt, limites e preflight existentes. A tela e as mensagens de abstenção foram ajustadas para não exigir IDs em toda pergunta.
+
+Arquivos modificados:
+
+- Em `server/src/answer-generation/`: `extractive-answer.ts`, `rag-answer.service.ts`, `answer-generation.module.ts`, `chat.controller.ts`, `extractive-answer.spec.ts`, `rag-answer.service.spec.ts` e `chat.controller.spec.ts`.
+- Interface: `src/components/ChatView.vue` e `src/lib/chat-contract.ts`.
+- Documentação em `docs/`: `CHAT.md`, `ANSWER_GENERATION.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `MVP_ACCEPTANCE.md`, `PROJECT_STATUS.md` e `ROADMAP.md`.
+
+Informação fornecida pelo responsável: MVP extrativo operacional, migração de embeddings aplicada ao persistente e três gerações publicadas. Não houve acesso ao PostgreSQL principal ou a credenciais para verificar esses dados. Não foram iniciados banco, Docker, E5/Ollama reais ou Observe; não houve migração, instalação, download, commit ou push nesta etapa. As duas instruções `AGENTS.md` foram preservadas.
+
+Validações executadas, com fixtures/adaptadores simulados e HTTP local sintético:
+
+| Comando | Resultado |
+| --- | --- |
+| Em `server/`: `npm.cmd test -- src/answer-generation/extractive-answer.spec.ts src/answer-generation/rag-answer.service.spec.ts src/answer-generation/chat.controller.spec.ts src/answer-generation/rag-context.spec.ts src/knowledge/knowledge-semantic-search.service.spec.ts --maxWorkers=1 --reporter=dot` | **303/303**, cinco arquivos, sem skips; 6,32 s |
+| Na raiz: `node --test tests/chat.test.ts tests/local-bridge.test.ts` | **99/99**, sem skips; 2,39 s |
+| Em `server/`: `node_modules/.bin/tsc.cmd --noEmit --incremental false` | Aprovado |
+| `npm.cmd run build` e `npm.cmd run lint`, nos dois pacotes | Aprovados; build frontend inclui `vue-tsc`; aviso existente SAX/`stream` preservado |
+| Revisão documental e Git | `git diff --check` aprovado; 112 destinos de links locais existentes nos sete documentos, sem arquivo ausente |
+
+A primeira execução dos três arquivos de seleção/RAG/HTTP teve 187 aprovados e três falhas em uma fixture nova: `it.each` desestruturava as listas de textos. O TypeScript também identificou essa parametrização incorreta. Corrigida para casos com campo `texts`; a rodada de cinco arquivos e a checagem TypeScript acima passaram depois da correção. Não houve repetição de suítes completas nem E2E que grava no banco.
+
+Cobertura: pergunta “O que é um Design System?” com trecho pertinente; resultado ausente/irrelevante mesmo com score alto; termos não reunidos entre documentos; assuntos próximos e fontes conflitantes; fontes concordantes concorrentes; piso existente; offsets não nulos; grafia Unicode; blocos omitidos/sobrepostos; vetos de escopo; regressão AZUL-17/VERDE-23 e política sem prazo; invalidação após recuperação; cancelamento/timeout/shutdown durante conferência SQL e drenagem; HTTP autenticado sem modelo; ausência de chamadas LLM/transportes HTTP na composição E5/SQL simulada.
+
+Limitações: não houve inferência E5 real ou avaliação de precisão/recall nesta rodada, nem validação das três gerações persistentes. A guarda lexical pode recusar paráfrases e aceitar menções sem resposta; não detecta contradições internas à fonte. Observa somente candidatos retornados, sem prova de completude do corpus; orçamento/overlap podem provocar abstenção conservadora. O snapshot final não bloqueia alterações posteriores e `support` continua `unverified`. Implementação e validação determinística concluídas; homologação operacional da ampliação permanece pendente.
+
+Git: início limpo em `main`, HEAD `38f1ab1`; entrega com 16 arquivos rastreados modificados e nenhum arquivo novo não rastreado. Sem commit ou push.
+
 ## Atualização em 08/12/2026 — Etapas 7.7/7.8: avaliação final do primeiro MVP
 
 **MVP não aprovado por mistura factual persistente.** Partida em `main`, HEAD `321cf0f`, Git limpo. Implementada somente a instrução curta solicitada no sistema exclusivo do Ollama para restringir itens e preservar associações entre entidades, com regressão determinística; E5, pgvector, modelo, top-k, limiar e contratos preservados. Procedimento manual de início, sessão, uso e encerramento consolidado em [CHAT.md](CHAT.md#operação-cotidiana-do-mvp--etapa-78), sem nova infraestrutura ou launcher.
