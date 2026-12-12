@@ -178,6 +178,12 @@ Implementado candidato isolado `linguistic-packed-e5-prototype-v1`, preservando 
 
 Escolhida política conservadora de prefixo estrutural para primeiro cabeçalho identificado: seção ATX/subtítulos e seções que repetem o mesmo ID, ou fonte inteira no caso de rótulo. O primeiro bloco pode se estender, mas não dividir o registro obrigatório ou replicar cabeçalhos. A mesma gramática de IDs atende qualquer valor compatível, sem exceções de negócio. Exceder a representação do primeiro bloco ou misturar entidades exige recusa, não relaxamento do extrator. Aceitar evidência de vários blocos da mesma fonte depende de decisão arquitetural futura; nenhuma alteração desse contrato foi implementada. [Comparação, riscos e congelamento restrito](LINGUISTIC_CHUNKING_PACKING.md).
 
+## Eficiência exata e recusas estritas — Etapa 7.12E
+
+Mantidas as três recusas investigadas: partições literais existem, mas a entrega de todos os atributos anotados exigiria um primeiro bloco acima de 256 ou violaria o veto de múltiplos IDs/continuação. O extrator não foi alterado; compatibilidade de evidência com vários blocos continua dependência arquitetural futura, sem confundir aceitação parcial com cobertura suficiente.
+
+Implementadas sondagens intermediárias como ordem de tentativa, com contagens exatas e fallback de todos os términos não testados, sem assumir monotonicidade como regra de validade. Acrescentada memoização de texto exato por invocação, sem normalizar, limitada a 384 entradas/65.536 bytes estimados de chaves; mantidos os limites existentes de trabalho e formato. Mudança identificada como `linguistic-packed-e5-prototype-v2`, pois outra ordem pode escolher partições diferentes em entradas não medidas. Ganhos direcionados não aprovam integração, congelamento geral ou afirmações de precisão/recall. [Evidências e limitações](LINGUISTIC_CHUNKING_EFFICIENCY.md).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).

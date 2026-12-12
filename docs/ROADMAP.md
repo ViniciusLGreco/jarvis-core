@@ -2,6 +2,10 @@
 
 Planejamento não representa funcionalidade disponível nem autorização para implementar. O estado atual está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
+Atualização 7.12E em 12/12/2026: causas das três recusas comprovadas como incompatibilidade de evidência estrita completa, sem relaxar o seletor. Candidato experimental v2 reduz exploração redundante com sondagens exatas/fallback e cache textual limitada: 137→16 chamadas no caso de emojis, mantendo saída. Nove fixtures comparadas, sem refazer benchmark completo ou iniciar integração. [Resultados e limites](LINGUISTIC_CHUNKING_EFFICIENCY.md).
+
+Atualização 7.12D em 12/12/2026: avaliação comparativa sintética concluída, com 30 fontes principais e oito de estresse, tokenizer real e sem inferência. Menos cortes/tokens nos pares aceitos, mas mais tempo de planejamento e três recusas adicionais de identificados; recomendação é revisar antes de integrar. Nenhuma alteração dos algoritmos ou indexação persistente. [Evidências e limitações](LINGUISTIC_CHUNKING_EVALUATION.md).
+
 Atualização 7.12C em 12/12/2026: candidato isolado de empacotamento reduziu 500→334 blocos no contraexemplo, com tokenizer exato, mesmo teto 384 e registro inicial identificado protegido. Foram aprovados 31 testes novos, incluindo chamadas ao extrator real sem alterá-lo. Congelamento geral ainda depende de política de escopo/recusas e medição; integração não iniciada. [Resultados e decisão arquitetural](LINGUISTIC_CHUNKING_PACKING.md).
 
 Atualização 7.12B em 12/12/2026: correção de recusas evitáveis de whitespace e mecanismo experimental de subdivisão/recusa por tokenizer E5 concluídos, com grafemas íntegros, 101 testes distintos e sem integração. Capacidade 384, cabeçalhos/atributos e custo foram analisados; não houve aumento de limites ou mudança no worker/extrator. [Contrato e riscos](LINGUISTIC_CHUNKING_PROTOTYPE.md).
@@ -57,6 +61,8 @@ Atualização na abertura da 7.3: a 7.2 foi homologada na rodada operacional ant
 | 7.12A | Projeto e protótipo de fragmentação inteligente | Protótipo puro e comparação local concluídos, sem integração. Perfil ativo e gerações preservados; schema/versionamento/rollout/reversão descritos como propostas dependentes de etapa autorizada |
 | 7.12B | Robustez do protótipo e política E5 | Whitespace corrigido e modo experimental de orçamento exato implementado/testado, sem quebrar grafemas ou integrar. Capacidade/cabeçalhos e persistência permanecem decisões futuras |
 | 7.12C | Capacidade e compatibilidade do fragmentador | Novo candidato isolado com empacotamento e registro inicial, 334 blocos na fixture e extrator preservado. Recusas estruturais/custo exigem revisão antes de congelamento geral; persistência não iniciada |
+| 7.12D | Avaliação comparativa do fragmentador | Corpus sintético e benchmark local concluídos; ganhos de fronteira/tokens e regressões de admissão/custo documentados. Revisão recomendada antes da integração, sem evidência de precisão/recall |
+| 7.12E | Compatibilidade e eficiência do fragmentador | Recusas estritas diagnosticadas e mantidas; exploração exata otimizada em v2 com cache limitada. Ganhos e regressões de custo no recorte documentados, sem integração persistente |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 
 ## Frentes progressivas

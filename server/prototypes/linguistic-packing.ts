@@ -15,7 +15,9 @@ import {
 } from './linguistic-boundaries.js';
 import { LINGUISTIC_CHUNKING_PROTOTYPE_VERSION } from './linguistic-chunker.js';
 
-export const LINGUISTIC_PACKING_VERSION = 'linguistic-packed-e5-prototype-v1';
+export const LINGUISTIC_PACKING_VERSION = 'linguistic-packed-e5-prototype-v2';
+const TEXT_CACHE_MAX_BYTES = 65_536;
+const TEXT_CACHE_MAX_ENTRIES = 384;
 const optionsSchema = z.strictObject({
   maxChunkSize: z.int().min(1).max(256).default(256),
   maxChunks: z.int().min(1).max(384).default(384),
@@ -185,8 +187,15 @@ export async function chunkLinguisticTextPacked(
     throw new LinguisticPackingError('CAPACITY_IMPOSSIBLE');
   const maximum = maximumFeasibleEnds(context);
   const linguistic = [...new Set(context.groups.flat())].sort((a, b) => a - b);
+  const linguisticSet = new Set(linguistic);
   const failed = new Set<string>();
   const counts = new Map<string, number | null>();
+  // Exact code-unit text equality only. Model, prefix and encode options are fixed
+  // within this invocation; neither normalization nor cross-document reuse is allowed.
+  const textCounts = new Map<string, number | null>();
+  let textCacheBytes = 0,
+    textCacheHits = 0,
+    intervalCacheHits = 0;
   const chunks: (KnowledgeTextChunk & { tokenCount: number })[] = [];
   let workUnits = 0,
     tokenizationCalls = 0;
@@ -198,7 +207,18 @@ export async function chunkLinguisticTextPacked(
   };
   const count = async (start: number, end: number): Promise<number | null> => {
     const key = `${start}:${end}`;
-    if (counts.has(key)) return counts.get(key) ?? null;
+    check();
+    if (counts.has(key)) {
+      intervalCacheHits++;
+      return counts.get(key) ?? null;
+    }
+    const text = literalChunk(context, start, end, 0).text;
+    if (textCounts.has(text)) {
+      textCacheHits++;
+      const value = textCounts.get(text) ?? null;
+      counts.set(key, value);
+      return value;
+    }
     tokenizationCalls++;
     let value: number | null;
     try {
@@ -206,7 +226,7 @@ export async function chunkLinguisticTextPacked(
         await prepareEmbeddingInput(
           LOCAL_E5_MODEL,
           tokenizer,
-          { kind: 'document', text: literalChunk(context, start, end, 0).text },
+          { kind: 'document', text },
           signal,
         )
       ).tokenCount;
@@ -219,6 +239,16 @@ export async function chunkLinguisticTextPacked(
       else throw error;
     }
     counts.set(key, value);
+    // Conservative UTF-16 key payload accounting; Map overhead is bounded by
+    // the entry cap. When full, stop storing: a miss never changes acceptance.
+    const bytes = text.length * 2;
+    if (
+      textCounts.size < TEXT_CACHE_MAX_ENTRIES &&
+      textCacheBytes + bytes <= TEXT_CACHE_MAX_BYTES
+    ) {
+      textCounts.set(text, value);
+      textCacheBytes += bytes;
+    }
     return value;
   };
   const search = async (start: number, remaining: number): Promise<boolean> => {
@@ -231,6 +261,24 @@ export async function chunkLinguisticTextPacked(
       return false;
     const key = `${start}:${remaining}`;
     if (failed.has(key)) return false;
+    const visited = new Set<number>();
+    let probed = false;
+    const admissible = (end: number) =>
+      context.hasText(start, end) &&
+      (end === context.length || maximum[end]! >= 0) &&
+      Math.ceil((context.length - end) / maxChunkSize) <= remaining - 1;
+    const tryEnd = async (
+      end: number,
+      tokenCount: number,
+    ): Promise<boolean> => {
+      chunks.push({
+        ...literalChunk(context, start, end, chunks.length),
+        tokenCount,
+      });
+      if (await search(end, remaining - 1)) return true;
+      chunks.pop();
+      return false;
+    };
     function* ends() {
       if (start === 0 && protectedEnd !== undefined) yield protectedEnd;
       for (const end of packedEnds(context, linguistic, start))
@@ -238,21 +286,52 @@ export async function chunkLinguisticTextPacked(
           yield end;
     }
     for (const end of ends()) {
+      if (visited.has(end)) continue;
       consume();
-      if (
-        !context.hasText(start, end) ||
-        (end !== context.length && maximum[end]! < 0) ||
-        Math.ceil((context.length - end) / maxChunkSize) > remaining - 1
-      )
-        continue;
+      if (!admissible(end)) continue;
+      visited.add(end);
       const tokenCount = await count(start, end);
-      if (tokenCount === null) continue;
-      chunks.push({
-        ...literalChunk(context, start, end, chunks.length),
-        tokenCount,
-      });
-      if (await search(end, remaining - 1)) return true;
-      chunks.pop();
+      if (tokenCount !== null) {
+        if (await tryEnd(end, tokenCount)) return true;
+        continue;
+      }
+      if (probed) continue;
+      const minimum =
+        start === 0 && protectedEnd !== undefined ? protectedEnd : start + 1;
+      let points: number[] = [];
+      for (let point = minimum; point < end; point++)
+        if (
+          linguisticSet.has(point) &&
+          !visited.has(point) &&
+          admissible(point)
+        )
+          points.push(point);
+      // Preserve linguistic boundaries whenever available. A long indivisible
+      // word may require probing the remaining grapheme boundaries instead.
+      if (!points.length)
+        for (let point = minimum; point < end; point++)
+          if (!visited.has(point) && admissible(point)) points.push(point);
+      if (!points.length) continue;
+      probed = true;
+      const fitting: { end: number; tokens: number }[] = [];
+      let left = 0,
+        right = points.length - 1;
+      while (left <= right) {
+        const middle = Math.floor((left + right) / 2),
+          point = points[middle]!;
+        consume();
+        visited.add(point);
+        const tokens = await count(start, point);
+        if (tokens === null) right = middle - 1;
+        else {
+          fitting.push({ end: point, tokens });
+          left = middle + 1;
+        }
+      }
+      for (const fit of fitting.sort((a, b) => b.end - a.end))
+        if (await tryEnd(fit.end, fit.tokens)) return true;
+      // The probes determine attempt order only. Unvisited ends remain in ends(),
+      // including those above an oversized probe: no monotonicity-based pruning.
     }
     failed.add(key);
     return false;
@@ -277,11 +356,21 @@ export async function chunkLinguisticTextPacked(
       ...settings.data,
       maxContentBytes: 65_536,
       overlapPolicy: 'none' as const,
-      packingPolicy: 'farthest-linguistic-capacity-search-v1' as const,
+      packingPolicy: 'linguistic-exact-budget-probes-v2' as const,
+      tokenCachePolicy: 'invocation-exact-text-bounded-v1' as const,
+      textCacheMaxBytes: TEXT_CACHE_MAX_BYTES,
+      textCacheMaxEntries: TEXT_CACHE_MAX_ENTRIES,
       initialRecordPolicy: 'identified-root-minimum-or-label-v1' as const,
     },
     workUnits,
     tokenizationCalls,
+    cache: {
+      intervalHits: intervalCacheHits,
+      textHits: textCacheHits,
+      textEntries: textCounts.size,
+      textKeyBytes: textCacheBytes,
+      intervalEntries: counts.size,
+    },
     protectedInitialEndOffset:
       protectedEnd === undefined ? null : context.offsets[protectedEnd]!,
     chunks,

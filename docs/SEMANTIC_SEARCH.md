@@ -1,5 +1,13 @@
 # Preparação da busca semântica — Etapas 6.1 a 6.6
 
+## Compatibilidade e eficiência do protótipo — Etapa 7.12E
+
+Candidato atual `linguistic-packed-e5-prototype-v2`, ainda isolado: sondagens exatas reorganizam tentativas sem podar soluções por monotonicidade, com fallback completo e cache local de texto idêntico limitada. No recorte comparativo, 137→16 chamadas para 256 emojis, mantendo blocos/tokens/offsets. As três fontes identificadas da 7.12D têm partições literais possíveis, mas continuam incompatíveis com a evidência estrita completa; não houve relaxamento do extrator ou ganho de atributos. Benchmark completo e dados 7.12D permanecem históricos de v1, sem integração ou inferência. [Diagnóstico e validação direcionada](LINGUISTIC_CHUNKING_EFFICIENCY.md).
+
+## Avaliação comparativa do fragmentador — Etapa 7.12D
+
+Comparados v1 256/32 e candidato 256/0 em 38 fixtures sintéticas, com tokenizer E5 local verificado e sem pesos/inferência. O relatório separa produção de recortes, envelope teórico de bytes/blocos/tokens, recusas e compatibilidade estrita, sem confundi-los com publicação ou relevância. Nos 27 pares principais elegíveis, blocos 357→324 e tokens 24.129→21.194, com menos cortes internos; a soma das medianas de pipeline aumentou 15,41% e o candidato recusou três fontes identificadas. Recomendação de revisão antes da integração, sem modificar o protótipo ou inferir precisão/recall. [Corpus, métricas por documento/categoria, sensibilidade e reprodução](LINGUISTIC_CHUNKING_EVALUATION.md).
+
 ## Capacidade e compatibilidade do protótipo — Etapa 7.12C
 
 Novo candidato isolado `linguistic-packed-e5-prototype-v1`: a fixture de 64.500 bytes passou de 500 para 334 blocos, com contagem exata E5 dentro de 512 e tetos 256/384 preservados. Busca considera capacidade restante, reutiliza contagens e distingue impossibilidade comprovada de guarda de trabalho. Um prefixo estrutural protege cabeçalho/atributos de registros identificados; testes chamam o extrator real sem alterá-lo. Casos que exigem vários blocos associados continuam sujeitos a decisão arquitetural, sem integração, migração ou reindexação. [Resultados, 31 testes novos e prontidão restrita](LINGUISTIC_CHUNKING_PACKING.md).

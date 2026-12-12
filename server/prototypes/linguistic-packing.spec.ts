@@ -61,7 +61,7 @@ describe('7.12C capacity-aware isolated packing', () => {
     const f = fixture();
     const result = await pack(source(content), f.tokenizer);
     expect(result.profile).toMatchObject({
-      version: 'linguistic-packed-e5-prototype-v1',
+      version: 'linguistic-packed-e5-prototype-v2',
       boundaryVersion: 'linguistic-boundaries-prototype-v2',
       maxChunkSize: 256,
       maxChunks: 384,

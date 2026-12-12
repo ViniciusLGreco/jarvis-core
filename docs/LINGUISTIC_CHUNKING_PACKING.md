@@ -1,5 +1,7 @@
 # Capacidade e compatibilidade do fragmentador — Etapa 7.12C
 
+Atualização posterior: a [7.12E](LINGUISTIC_CHUNKING_EFFICIENCY.md) mantém as políticas de compatibilidade aqui descritas e otimiza a avaliação do orçamento em `linguistic-packed-e5-prototype-v2`. Os resultados numéricos abaixo registram o candidato v1 da 7.12C; a comparação direcionada atual reproduz esse código por Git/SHA-256, sem reinterpretar a identidade anterior.
+
 Implementação isolada em `server/prototypes`, em 12/12/2026, no HEAD `17a3f6379a47c6c9704194bc153b3bf8a86e1c3f`, branch `main`, com mudanças locais das etapas anteriores. Novo candidato: `chunkLinguisticTextPacked`, em `linguistic-packing.ts`, perfil `linguistic-packed-e5-prototype-v1`. As funções e identidades da [7.12B](LINGUISTIC_CHUNKING_PROTOTYPE.md) foram preservadas como linhas de comparação; o candidato combina empacotamento, proteção de registro inicial e orçamento exato E5.
 
 Não há importação pelo runtime da aplicação nem inclusão no build da API. Nenhum arquivo em `server/src`, frontend, contrato HTTP, dependência, credencial ou migração foi modificado. Não houve PostgreSQL, publicação, reindexação, inferência, carga de pesos, download, telemetria, commit ou push.
