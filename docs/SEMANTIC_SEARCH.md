@@ -1,5 +1,83 @@
 # Preparação da busca semântica — Etapas 6.1 a 6.6
 
+## Capacidade e compatibilidade do protótipo — Etapa 7.12C
+
+Novo candidato isolado `linguistic-packed-e5-prototype-v1`: a fixture de 64.500 bytes passou de 500 para 334 blocos, com contagem exata E5 dentro de 512 e tetos 256/384 preservados. Busca considera capacidade restante, reutiliza contagens e distingue impossibilidade comprovada de guarda de trabalho. Um prefixo estrutural protege cabeçalho/atributos de registros identificados; testes chamam o extrator real sem alterá-lo. Casos que exigem vários blocos associados continuam sujeitos a decisão arquitetural, sem integração, migração ou reindexação. [Resultados, 31 testes novos e prontidão restrita](LINGUISTIC_CHUNKING_PACKING.md).
+
+## Robustez do protótipo — Etapa 7.12B
+
+O protótipo atual usa identidade `linguistic-boundaries-prototype-v2` e reconsidera fronteiras por viabilidade do sufixo, corrigindo recusas evitáveis de whitespace. Um modo separado `linguistic-e5-budget-prototype-v1` utiliza o tokenizer E5 existente para subdividir passagens completas ou recusá-las sem quebrar grafemas; tem sobreposição zero e limites operacionais explícitos. Ambos permanecem somente em `server/prototypes`, fora do build e sem alteração de `server/src`, indexação ou PostgreSQL. Capacidade e cabeçalhos foram analisados sem modificar worker/extrator. [Implementação, casos impossíveis, 101 testes distintos e riscos](LINGUISTIC_CHUNKING_PROTOTYPE.md).
+
+As especificações, contagens e resultados da seção 7.12A abaixo registram a versão experimental anterior, não a implementação atual da 7.12B. Os 123 testes anteriores são históricos; novas validações estão documentadas separadamente.
+
+## Projeto e protótipo de fragmentação linguística — Etapa 7.12A
+
+### Inspeção e riscos registrados antes do protótipo
+
+Base esperada confirmada: `main`, `17a3f6379a47c6c9704194bc153b3bf8a86e1c3f`, árvore limpa. O escopo é função pura e testes isolados, sem registro no Nest, alteração do perfil ativo ou uso de banco/modelos. O comportamento observado em produção foi informado pelo responsável; esta inspeção usa código e fixtures, sem telemetria ou acesso ao corpus.
+
+- `text-chunker.ts` produz janelas de grafemas por `Intl.Segmenter('pt')`; `index` é a posição no array e os offsets são índices UTF-16 do texto original, com fim exclusivo. `INDEXING_LIMITS` define 256 grafemas e sobreposição exata de 32, portanto passo 224; não há preferência por palavras/frases. Grafemas podem ocupar várias unidades UTF-16.
+- `KnowledgeEmbeddingsService.prepare` bloqueia a fonte, calcula SHA-256 do conteúdo original e registra geração com revisão temporal exata, modelo/revisões, preprocessing, dimensões, teto de tokens, versão/runtime do chunker, tamanho/sobreposição e quantidade esperada. O worker gera E5 fora da transação. O tokenizer exato valida cada passagem completa, sem truncamento; tamanho em grafemas não garante o teto de 512 tokens.
+- `publish` reconstrói os blocos pelo fragmentador atual e compara cada campo antes do primeiro INSERT. A transação confere fonte ativa/revisão/hash e perfil, grava todos os vetores, invalida outras gerações da fonte e publica o lote. SQL também valida recortes UTF-16, hash, índices consecutivos, início zero, cobertura, início/fim crescentes e fim no tamanho da fonte. Não é seguro trocar apenas offsets ou a implementação sob a mesma versão.
+- A visão publicada filtra revisão/hash e fonte ativa. Recuperação e `requireGenerationProfile` exigem a versão/runtime atuais. `findPending`, reconciliação, cache e teste de geração atual do worker também dependem da política; mudar uma constante pode ocultar gerações ou disparar novas indexações. Seletores e frontend consomem referências literais; não serão alterados.
+- Testes de `text-chunker`, `knowledge-embeddings`, `knowledge-semantic-search`, `knowledge-pending-query`, `knowledge-indexing`, `knowledge-reconciliation`, `knowledge-retrieval` e integrações do chat fixam versão, limites, offsets, reconstrução ou política atual. Permanecem como regressões do perfil antigo.
+
+**Incompatibilidades relevantes, sem integração:** a migração `1795867200000` contém `CHECK (chunking_version = 'grapheme-window-v1')`, índice único de fonte para `state = 'published'` e trigger que permite somente `preparing → published/invalidated` e `published → invalidated`. Assim, o schema atual não aceita o perfil novo, não permite dois perfis publicados simultaneamente por fonte e não permite ressuscitar uma geração invalidada. Migrações existentes e serviços ativos serão preservados; somente o protótipo isolado pode prosseguir nesta etapa.
+
+### Especificação registrada antes da implementação
+
+Identidade experimental `linguistic-boundaries-prototype-v1`, separada de `TEXT_CHUNKING_VERSION`. Entrada estrita: UUID e texto original, com `maxChunkSize` em grafemas e `maxOverlap` como **teto**, não promessa de sobreposição exata; valores de comparação 256/32. Saída inclui descritor de perfil/runtime e blocos com a mesma forma de referência local do fragmentador anterior. Não cria UUID de geração, embeddings ou persistência.
+
+Quando o restante couber, usar o fim da fonte. Caso contrário, preferir o último limite de parágrafo que caiba; depois frase (`Intl.Segmenter('pt')`), linha, palavra e finalmente limite rígido por grafema. Separadores/espaços permanecem nos recortes. Uma extensão somente sobre whitespace até o teto evita deixar separadores desnecessariamente isolados. A próxima janela pode sobrepor um sufixo começando em uma fronteira completa dentro do teto, com preferência linguística equivalente; sem fronteira admissível, usar zero sobreposição. Início e fim precisam avançar e cada bloco deve acrescentar conteúdo à cobertura, sem cauda composta apenas de sobreposição. Texto igual em posições diferentes não será deduplicado.
+
+Cobertura exata exige manter whitespace. Se uma janela obrigatória ficar composta somente de whitespace, recusar a operação integralmente com erro fixo, em vez de emitir bloco vazio, pular caracteres ou exceder limites. Texto vazio/somente whitespace, NUL, substitutos isolados e opções inválidas serão recusados. A função não normaliza, não aplica trim aos recortes, não completa frases e não usa LLM. Determinismo depende também do runtime ICU/Unicode, registrado no descritor; frases/abreviações são segmentação linguística aproximada, não compreensão semântica.
+
+### Protótipo concluído — sem integração
+
+Arquivos em `server/prototypes/`, fora de `server/src` e do include do build da API: `linguistic-chunker.ts`, `linguistic-chunker.spec.ts` e `linguistic-chunker.fixtures.ts`. `chunkLinguisticText(source, options?)` retorna `{ profile, chunks }`, não o array diretamente, exigindo adaptação deliberada de um chamador futuro. `profile` contém identidade experimental, locale `pt`, unidade `graphemes`, política `at-most-complete-units`, runtime ICU/Unicode e opções exatas. Não há registro no Nest nem importação pelo runtime; apenas o tipo `KnowledgeTextChunk` vem do fragmentador anterior, sem efeito em execução.
+
+A implementação segue a especificação acima, com um refinamento após a comparação inicial: a sobreposição respeita **o nível mais alto da fronteira de término**. Um fim de parágrafo só sobrepõe parágrafos completos; um fim de frase, frases completas; depois linha/palavra. Se a unidade inteira não couber no teto, usa zero sobreposição, sem descer a palavras apenas para preenchê-lo. Inícios/fins crescem estritamente, cada bloco acrescenta cobertura e não há cauda só de sobreposição. Primeira janela em zero, última no tamanho UTF-16 da fonte e todos os recortes são literais. Texto igual em posições diferentes é preservado, sem deduplicação por conteúdo.
+
+Exemplo, tamanho 15/teto 5: `Aaa. Bbb. Ccc. Ddd. Eee.` produz `Aaa. Bbb. Ccc. ` e `Ccc. Ddd. Eee.`, intervalos UTF-16 `[0,15)` e `[10,24)`. Uma sequência de 14 `x`, tamanho 5/teto 3, produz `[0,5)`, `[5,10)` e `[10,14)`; não há limite linguístico interno adequado e o fallback preserva o teto, com zero sobreposição.
+
+### Comparação local executada
+
+Cinco fixtures sintéticas em `linguistic-chunker.fixtures.ts`, Node **26.13.0**, ICU **78.3**, Unicode **17.0**. Ambos usam limite de 256 grafemas; anterior com sobreposição exata de 32, protótipo com teto 32. A tabela conta posições UTF-16 internas **distintas** de início/fim: corte de palavra dentro de segmento `word` marcado `isWordLike`; corte de frase fora das fronteiras de `Intl.Segmenter('pt', sentence)` sobre a fonte inteira. Grafemas repetidos = soma dos tamanhos dos blocos menos tamanho da fonte.
+
+| Fixture | Blocos anterior → protótipo | Cortes em palavras | Cortes em frases | Grafemas repetidos |
+| --- | --- | --- | --- | --- |
+| Português em parágrafos | 3 → 3 | 3 → 0 | 4 → 0 | 64 → 0 |
+| Títulos e listas | 3 → 3 | 4 → 0 | 4 → 0 | 64 → 28 |
+| Frase longa sem pontuação | 5 → 5 | 7 → 0 | 8 → 8 | 128 → 91 |
+| Sequência sem separadores | 4 → 4 | 6 → 3 | 6 → 3 | 96 → 0 |
+| Unicode misto | 3 → 3 | 3 → 0 | 4 → 0 | 64 → 0 |
+
+Ambos preservaram cobertura/literalidade nas cinco fixtures. A redução de cortes na sequência contínua decorre em parte de não criar duas fronteiras deslocadas pela sobreposição, não de encontrar palavras inexistentes. Frases maiores que o limite continuam divididas. Não foram medidos embeddings, tokens E5, latência, precisão/recall ou utilidade das respostas; os resultados não provam superioridade geral. Menos sobreposição pode reduzir contexto; preferir parágrafos pode criar blocos menores e mais numerosos em outros documentos.
+
+### Coexistência e publicação futura — proposta, não integração
+
+1. Congelar uma versão estável futura, distinta do identificador experimental e de `grapheme-window-v1`. Despachar reconstrução/validação por versão, runtime e opções armazenados: v1 sempre usa o fragmentador anterior. A nova versão pode interpretar sobreposição como teto, mas jamais reinterpretar as opções de v1.
+2. Habilitar primeiro leitor/validador dos dois perfis, com runtime compatível. Preservar E5, revisões, preprocessing, dimensões e contagem exata dos 512 tokens por trecho; grafemas não substituem tokenizer. Não adicionar o identificador experimental silenciosamente aos perfis aceitos.
+3. Definir destino por fonte e rollout explícito para worker/reconciliação, além de cache por perfil/runtime/modelo/conteúdo. Com o índice único atual, coexistência pode significar **v1 e v2 em fontes diferentes**, mantendo uma publicação por fonte. A reconciliação não pode tratar v2 como pendência de v1 nem reindexar o corpus ao trocar uma constante.
+4. Preparar uma nova geração invisível, mantendo a anterior publicada se a revisão da fonte continua válida. Na publicação, sob bloqueio da fonte e mesma transação, conferir revisão/hash, reconstruir pelo perfil da geração, inserir lote completo, invalidar a publicação anterior e publicar a nova. Falha reverte a transação; atomicidade por fonte, não por corpus. Referências antigas mantêm geração/índice/offsets e passam a ser invalidadas na conferência final, sem remapeamento para novos blocos.
+5. Homologar em descartável autorizado coexistência entre fontes, atualização/exclusão concorrente, cancelamento, falha de publicação, limites do worker e reversão. Os testes puros não atestam publicação persistente.
+
+**Reversão segura proposta:** manter o leitor dos dois perfis durante a transição. Geração invalidada não volta a `published`, e a aplicação não tem SELECT sobre trechos brutos invalidados; não contar com copiar vetores antigos. Reverter uma fonte exige preparar/publicar uma **nova geração v1**, com revisão atual e normalmente novo E5, mantendo v2 até o swap se ainda válida. Só depois de todas as fontes necessárias voltarem a v1 se considera retornar ao binário antigo. Voltar apenas o código pode ocultar v2; o `down` atual exige tabelas derivadas vazias e não é rollback funcional. Nenhuma exclusão física, ressurreição de geração ou uso administrativo pela API faz parte desta proposta.
+
+### Proposta separada de schema — não executada
+
+Persistir outro perfil **exige migração nova**, pois o CHECK atual só aceita v1. Para a coexistência mínima entre fontes, propõe-se ampliar o CHECK para versões explicitamente aceitas, preservando metadados imutáveis, unicidade por fonte, validação UTF-16/hash/cobertura e privilégios mínimos. Em princípio versão/runtime/tamanho/sobreposição existentes podem representar o perfil; a versão define a semântica de teto, decisão ainda necessária antes de ativar. Não editar migrações aplicadas.
+
+Publicar **dois perfis simultaneamente na mesma fonte** é outra decisão: exigiria rever índice único, supersede que invalida todos os candidatos da fonte e regra de publicação ativa/seleção por perfil para evitar mistura. Não é necessário para o plano mínimo e não foi escolhido ou implementado. Nenhuma migração foi criada ou executada.
+
+### Riscos e decisões pendentes
+
+Congelar perfil/locale/runtime/sobreposição; avaliar abreviações, Markdown, URLs e outros idiomas; medir menor contexto repetido, blocos pequenos, limites de bytes/quantidade do worker e tokens E5; decidir rollout/rollback, CPU e armazenamento; autorizar migração, testes descartáveis e reindexação em etapa própria. A extração estrita exige cabeçalho e primeiro bloco: um novo perfil pode separar título e atributos, portanto AZUL-17/VERDE-23 precisam de homologação antes da ativação. Não houve alteração dos seletores para compensar isso.
+
+A função recusa janelas obrigatórias de whitespace e não promete aceitar todo documento sob qualquer limite. Faz três segmentações e mantém fronteiras/prefixos em memória; não houve benchmark de escala nem teto global de documento nessa função pura. Os tetos do worker e tokenizer exato terão de permanecer na integração futura. **Integração interrompida/fora de escopo** pelas incompatibilidades registradas; protótipo/testes não autorizam ativação.
+
+### Registros anteriores
+
 Atualização 7.11: confirmado que o perfil de indexação de 256/32 grafemas pode interromper palavras/frases; não são necessariamente 256 unidades UTF-16. Fragmentador, versão, publicação e gerações foram preservados. Títulos são lidos pelo JOIN existente e a consulta semântica prioriza proximidade lexical após recuperar, sem modificar embeddings, top-k ou SQL de ordenação. [Causas, compatibilidade e proposta de fragmentação futura](CHAT.md#qualidade-das-evidências--etapa-711).
 
 ## Implementado

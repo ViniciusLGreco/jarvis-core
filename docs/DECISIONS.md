@@ -160,6 +160,24 @@ Escolhida uma prioridade lexical explícita somente entre candidatos já elegív
 
 Ler `s.title` pelo JOIN existente evita consultas adicionais. `sourceTitle` opcional é exibido separadamente do texto/referência e incluído no orçamento serializado. Não acessar URL, etiquetas ou metadados privados; fonte permanece na conferência temporal existente e toda a entrega é retida se um selecionado for invalidado. Contratos atualizados aceitam ausência dos campos novos; clientes antigos estritos precisam da atualização correspondente. Sem modelo, dependência, migração ou síntese. [Contrato e proposta adiada](CHAT.md#qualidade-das-evidências--etapa-711).
 
+## Protótipo isolado de fragmentação linguística — Etapa 7.12A
+
+Escolhido protótipo em `server/prototypes/`, fora de `server/src`/build da API, com retorno explícito de perfil experimental e blocos literais. Prioridade por fim da fonte quando couber, depois parágrafo, frase, linha, palavra e grafema. Tamanho é um limite em grafemas; sobreposição é teto de unidades completas no nível da fronteira final, podendo ser zero. Cobertura/inícios/fins crescentes e offsets UTF-16 são verificados; whitespace obrigatório que não caiba em blocos não vazios recusa a operação completa. Não alterar janelas 256/32, perfil, worker, persistência, seletores ou frontend atuais.
+
+Inspeção anterior ao código encontrou CHECK limitado a `grapheme-window-v1`, unicidade de publicação por fonte e proibição de reativar gerações invalidadas. O protótipo não pode ser integrado apenas trocando a constante. Versionamento estável, despacho por perfil, compatibilidade de leitura/reconciliação e migração nova para aceitar outro perfil continuam propostas. O plano mínimo admite fontes com versões diferentes, uma publicação por fonte; perfis simultâneos na mesma fonte exigiriam outra evolução de schema, não escolhida. Rollback exige novas gerações v1 e leitor compatível durante a transição, sem ressuscitar gerações ou editar migrações aplicadas. [Diagnóstico, comparação, plano e riscos](SEMANTIC_SEARCH.md#projeto-e-protótipo-de-fragmentação-linguística--etapa-712a).
+
+## Robustez e orçamento do protótipo — Etapa 7.12B
+
+Corrigidas recusas evitáveis de whitespace por planejamento de continuação viável, incluindo sobreposição completa quando necessária. Mudança versionada como `linguistic-boundaries-prototype-v2`, sem tocar em `grapheme-window-v1`. Mantidos grafemas indivisíveis, recortes literais e offsets UTF-16.
+
+Escolhido experimento separado `linguistic-e5-budget-prototype-v1`: sobreposição zero explícita, tokenizer local exato já existente, contagem total com `passage: ` e especiais, exploração determinística de cortes sem presumir monotonicidade, recusa de grafema indivisível que não caiba. Não há truncamento, tokenizer alternativo ou inferência. Mantidos envelopes 256 grafemas/384 blocos/65.536 bytes, com guarda experimental finita de trabalho distinta de impossibilidade matemática. Capacidade, redistribuição de separadores e unidade inicial cabeçalho/atributos continuam análise/proposta; worker e extrator preservados. [Contrato, resultados e limites](LINGUISTIC_CHUNKING_PROTOTYPE.md).
+
+## Capacidade e registro inicial do protótipo — Etapa 7.12C
+
+Implementado candidato isolado `linguistic-packed-e5-prototype-v1`, preservando os perfis anteriores para comparação e `grapheme-window-v1` de produção. Priorizado maior preenchimento entre fronteiras linguísticas, com busca condicionada à capacidade restante e fallback por grafemas. Não aumentar 256 grafemas/512 tokens/384 blocos/64 KiB; trabalho finito e recusa inconclusiva são distintos de impossibilidade sob o contrato.
+
+Escolhida política conservadora de prefixo estrutural para primeiro cabeçalho identificado: seção ATX/subtítulos e seções que repetem o mesmo ID, ou fonte inteira no caso de rótulo. O primeiro bloco pode se estender, mas não dividir o registro obrigatório ou replicar cabeçalhos. A mesma gramática de IDs atende qualquer valor compatível, sem exceções de negócio. Exceder a representação do primeiro bloco ou misturar entidades exige recusa, não relaxamento do extrator. Aceitar evidência de vários blocos da mesma fonte depende de decisão arquitetural futura; nenhuma alteração desse contrato foi implementada. [Comparação, riscos e congelamento restrito](LINGUISTIC_CHUNKING_PACKING.md).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).
