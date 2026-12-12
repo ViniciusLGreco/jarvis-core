@@ -3,6 +3,8 @@ import {
   contextBytes,
   GenerationError,
   questionSchema,
+  excerptSchema,
+  validTextSchema,
 } from './llm-contract.js';
 import {
   extractiveAnswerSchema,
@@ -10,11 +12,20 @@ import {
   type AbstainedAnswer,
 } from './extractive-answer.js';
 import { validateRetrievedMatches } from './rag-context.js';
+import { prioritizeEvidence } from './evidence-priority.js';
+
+const semanticExcerptSchema = excerptSchema.safeExtend({
+  sourceTitle: validTextSchema.max(200).optional(),
+});
 
 export const semanticEvidenceSchema = extractiveAnswerSchema
   .extend({
     status: z.literal('evidence'),
-    selection: z.strictObject({ omittedForBudget: z.int().min(0).max(19) }),
+    evidence: z.array(semanticExcerptSchema).min(1).max(20),
+    selection: z.strictObject({
+      omittedForBudget: z.int().min(0).max(19),
+      ordering: z.literal('term_proximity').optional(),
+    }),
   })
   .refine(
     (answer) =>
@@ -26,7 +37,7 @@ const optionsSchema = z.strictObject({
   minSimilarity: z.number().finite().min(-1).max(1),
 });
 
-/** Complete blocks in retrieval order. Neither overlaps nor equal texts merge references. */
+/** Whole blocks prioritized by term proximity, without altering their provenance. */
 export function selectSemanticEvidence(
   question: unknown,
   results: unknown,
@@ -39,16 +50,20 @@ export function selectSemanticEvidence(
   if (!input.success || !settings.success)
     throw new GenerationError('INVALID_CONTEXT');
   const matches = validateRetrievedMatches(results);
+  const naturalQuestion = input.data.replace(
+    /^\s*para\s+que\s+serve(?=\s|\?|$)\s*/iu,
+    '',
+  );
   const candidates = naturalEvidenceCandidates(
     // Narrow question scaffolding adjustment, only for semantic evidence.
     // Keep every subject/qualifier term; do not globally discard "serve".
-    input.data.replace(/^\s*para\s+que\s+serve(?=\s|\?|$)\s*/iu, ''),
+    naturalQuestion,
     matches,
     settings.data.minSimilarity,
   );
   if (!candidates) return { reason: 'unsupported_question' };
   if (!candidates.length) return { reason: 'insufficient_evidence' };
-  const blocks = candidates.map(
+  const blocks = prioritizeEvidence(naturalQuestion, candidates).map(
     ({
       knowledgeSourceId,
       generationId,
@@ -56,6 +71,7 @@ export function selectSemanticEvidence(
       startOffset,
       endOffset,
       text,
+      sourceTitle,
     }) => ({
       reference: {
         knowledgeSourceId,
@@ -65,12 +81,13 @@ export function selectSemanticEvidence(
         endOffset,
       },
       text,
+      ...(sourceTitle === undefined ? {} : { sourceTitle }),
     }),
   );
   const evidence: SemanticEvidence['evidence'] = [];
   let omittedForBudget = 0;
   for (const block of blocks) {
-    // Preserve retrieval order and complete blocks; later smaller blocks may fit.
+    // Keep priority order and complete blocks; later smaller blocks may fit.
     // Omitted candidates never enter the final publication check or the response.
     if (
       contextBytes({
@@ -85,5 +102,8 @@ export function selectSemanticEvidence(
     evidence.push(block);
   }
   if (!evidence.length) return { reason: 'context_budget' };
-  return { evidence, selection: { omittedForBudget } };
+  return {
+    evidence,
+    selection: { omittedForBudget, ordering: 'term_proximity' },
+  };
 }

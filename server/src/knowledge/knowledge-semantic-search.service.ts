@@ -24,6 +24,12 @@ const matchSchema = z
     knowledgeSourceId: z.uuid(),
     generationId: z.uuid(),
     sourceType: z.enum(KNOWLEDGE_SOURCE_TYPES),
+    sourceTitle: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine((title) => title.trim().length > 0)
+      .optional(),
     index: z.int().min(0),
     startOffset: z.int().min(0),
     endOffset: z.int().min(1),
@@ -141,7 +147,7 @@ export class KnowledgeSemanticSearchService {
       const rows: unknown = await this.dataSource.query(
         `SELECT
         p.knowledge_source_id AS "knowledgeSourceId", p.generation_id AS "generationId",
-        s.source_type AS "sourceType", p.position AS index,
+        s.source_type AS "sourceType", s.title AS "sourceTitle", p.position AS index,
         p.start_offset AS "startOffset", p.end_offset AS "endOffset", p.content AS text,
         1 - (p.embedding OPERATOR(public.<=>) $1::public.vector(384)) AS similarity
         FROM app.published_knowledge_embeddings p

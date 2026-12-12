@@ -8,6 +8,11 @@ import type {
 const { answer } = defineProps<{
   answer: ExtractiveAnswer | SemanticEvidence | AbstainedAnswer
 }>()
+function sourceLabel(
+  item: ExtractiveAnswer['evidence'][number] & { sourceTitle?: string },
+) {
+  return item.sourceTitle ?? `Fonte ${item.reference.knowledgeSourceId}`
+}
 </script>
 
 <template>
@@ -31,6 +36,20 @@ const { answer } = defineProps<{
       </p>
       <p
         v-if="
+          answer.status === 'evidence' &&
+          answer.selection.ordering === 'term_proximity'
+        "
+        class="evidence-notice"
+      >
+        Termos do assunto próximos entre si têm prioridade na seleção. Isso não
+        verifica a utilidade de cada trecho ou se ele responde à pergunta.
+      </p>
+      <p v-if="answer.status === 'evidence'" class="evidence-notice">
+        Os blocos da indexação podem começar ou terminar no meio de palavras ou
+        frases. O texto original e seus limites foram preservados.
+      </p>
+      <p
+        v-if="
           answer.status === 'evidence' && answer.selection.omittedForBudget > 0
         "
         class="evidence-notice"
@@ -51,9 +70,35 @@ const { answer } = defineProps<{
         class="evidence-source"
         :aria-label="`Trecho documental ${index + 1}`"
       >
-        <p>Trecho documental {{ index + 1 }}</p>
+        <template v-if="answer.status === 'evidence'">
+          <h3>{{ sourceLabel(item) }}</h3>
+          <p>Trecho documental {{ index + 1 }}</p>
+          <p v-if="item.reference.startOffset > 0" class="excerpt-boundary">
+            Há texto anterior na fonte.
+          </p>
+        </template>
+        <p v-else>Trecho documental {{ index + 1 }}</p>
         <blockquote>{{ item.text }}</blockquote>
-        <dl>
+        <p v-if="answer.status === 'evidence'" class="excerpt-boundary">
+          Fim do bloco recuperado; a fonte pode continuar.
+        </p>
+        <details v-if="answer.status === 'evidence'">
+          <summary>
+            Referência técnica · trecho {{ item.reference.index }}
+          </summary>
+          <dl>
+            <dt>Fonte (UUID)</dt>
+            <dd>{{ item.reference.knowledgeSourceId }}</dd>
+            <dt>Geração recuperada</dt>
+            <dd>{{ item.reference.generationId }}</dd>
+            <dt>Índice / intervalo UTF-16</dt>
+            <dd>
+              {{ item.reference.index }} / [{{ item.reference.startOffset }},
+              {{ item.reference.endOffset }})
+            </dd>
+          </dl>
+        </details>
+        <dl v-else>
           <dt>Fonte (UUID)</dt>
           <dd>{{ item.reference.knowledgeSourceId }}</dd>
           <dt>Geração recuperada</dt>
@@ -75,9 +120,18 @@ const { answer } = defineProps<{
   overflow-wrap: anywhere;
 }
 .evidence-notice,
+.excerpt-boundary,
 dl {
   color: var(--muted);
   font-size: 0.85rem;
+}
+h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+summary {
+  cursor: pointer;
+  color: var(--accent);
 }
 .evidence-source {
   border: 1px solid var(--line);

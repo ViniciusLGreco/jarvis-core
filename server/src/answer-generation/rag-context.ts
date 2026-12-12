@@ -16,6 +16,8 @@ const matchesSchema = z
     referenceSchema
       .extend({
         sourceType: z.enum(KNOWLEDGE_SOURCE_TYPES),
+        // Legacy contexts do not consume titles; semantic evidence validates them below.
+        sourceTitle: z.string().max(200).optional(),
         text: validTextSchema.max(65_536),
         similarity: z.number().finite().min(-1).max(1),
       })
@@ -34,14 +36,15 @@ const sameSource = (a: Match, b: Match) =>
   a.generationId === b.generationId;
 
 /** Reject contradictory provenance rather than guessing which text is current. */
-function validateProvenance(matches: Match[]): void {
+function validateProvenance(matches: Match[], includeTitles = false): void {
   for (let i = 0; i < matches.length; i++) {
     for (const other of matches.slice(i + 1)) {
       const match = matches[i];
       if (match.knowledgeSourceId !== other.knowledgeSourceId) continue;
       if (
         match.generationId !== other.generationId ||
-        match.sourceType !== other.sourceType
+        match.sourceType !== other.sourceType ||
+        (includeTitles && match.sourceTitle !== other.sourceTitle)
       )
         throw new GenerationError('INVALID_CONTEXT');
       if (
@@ -66,7 +69,15 @@ function validateProvenance(matches: Match[]): void {
 export function validateRetrievedMatches(results: unknown): Match[] {
   const matches = matchesSchema.safeParse(results);
   if (!matches.success) throw new GenerationError('INVALID_CONTEXT');
-  validateProvenance(matches.data);
+  if (
+    matches.data.some(
+      (row) =>
+        row.sourceTitle !== undefined &&
+        !validTextSchema.max(200).safeParse(row.sourceTitle).success,
+    )
+  )
+    throw new GenerationError('INVALID_CONTEXT');
+  validateProvenance(matches.data, true);
   return matches.data;
 }
 

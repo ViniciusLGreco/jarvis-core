@@ -1,5 +1,7 @@
 # Preparação da busca semântica — Etapas 6.1 a 6.6
 
+Atualização 7.11: confirmado que o perfil de indexação de 256/32 grafemas pode interromper palavras/frases; não são necessariamente 256 unidades UTF-16. Fragmentador, versão, publicação e gerações foram preservados. Títulos são lidos pelo JOIN existente e a consulta semântica prioriza proximidade lexical após recuperar, sem modificar embeddings, top-k ou SQL de ordenação. [Causas, compatibilidade e proposta de fragmentação futura](CHAT.md#qualidade-das-evidências--etapa-711).
+
 ## Implementado
 
 `server/src/knowledge/text-chunker.ts` exporta `chunkKnowledgeText(source, options?)`, uma função pura sem integração ao CRUD, banco, filesystem ou modelos. Usa somente Zod já instalado e `Intl.Segmenter('pt', { granularity: 'grapheme' })` do Node. Não exige módulo Nest, dependência nova ou mudança de arquitetura.

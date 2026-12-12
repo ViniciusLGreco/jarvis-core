@@ -73,7 +73,7 @@ describe('semantic evidence, isolated retrieval fixtures', () => {
         original = structuredClone(matches);
       const selected = selectSemanticEvidence(question, matches, options);
       expect(selected).toEqual({
-        selection: { omittedForBudget: 0 },
+        selection: { omittedForBudget: 0, ordering: 'term_proximity' },
         evidence: matches.map(
           ({
             text,
@@ -169,7 +169,7 @@ describe('semantic evidence, isolated retrieval fixtures', () => {
       }),
     ).toEqual({
       evidence: [selected.evidence[0]],
-      selection: { omittedForBudget: 1 },
+      selection: { omittedForBudget: 1, ordering: 'term_proximity' },
     });
     const singleSize = contextBytes({
       trust: 'untrusted',
@@ -234,6 +234,108 @@ describe('semantic evidence, isolated retrieval fixtures', () => {
     expect(selectSemanticEvidence('Para que serve?', rows(), options)).toEqual({
       reason: 'unsupported_question',
     });
+  });
+  it('prioritizes nearby subject terms before packing the unchanged budget and reports displaced candidates', () => {
+    const matches = rows([
+      'Design citado em vários parágrafos sobre outra questão antes de System.',
+      'Design System: definição 😀.',
+    ]);
+    matches[0]!.similarity = 0.99;
+    matches[1]!.similarity = 0.7;
+    const selected = selectSemanticEvidence(question, matches, options);
+    if (!('evidence' in selected)) throw new Error('fixture');
+    expect(selected.evidence.map((e) => e.text)).toEqual([
+      matches[1]!.text,
+      matches[0]!.text,
+    ]);
+    const maxContextBytes = Math.max(
+      ...selected.evidence.map((e) =>
+        contextBytes({
+          trust: 'untrusted',
+          status: 'available',
+          excerpts: [e],
+        }),
+      ),
+    );
+    expect(
+      selectSemanticEvidence(question, matches, {
+        ...options,
+        maxContextBytes,
+      }),
+    ).toEqual({
+      evidence: [selected.evidence[0]],
+      selection: { omittedForBudget: 1, ordering: 'term_proximity' },
+    });
+    matches[1]!.similarity = 0.699999;
+    expect(selectSemanticEvidence(question, matches, options)).toMatchObject({
+      evidence: [{ text: matches[0]!.text }],
+    });
+  });
+  it('keeps title metadata outside factual text, counts its serialized bytes and preserves legacy references', () => {
+    const matches = rows()
+      .slice(0, 1)
+      .map((row) => ({ ...row, sourceTitle: 'Definição: "Design System" 😀' }));
+    const selected = selectSemanticEvidence(question, matches, options);
+    if (!('evidence' in selected)) throw new Error('fixture');
+    expect(selected.evidence[0]).toMatchObject({
+      sourceTitle: matches[0]!.sourceTitle,
+      text: matches[0]!.text,
+      reference: {
+        startOffset: 51,
+        endOffset: matches[0]!.endOffset,
+        index: 2,
+      },
+    });
+    const maxContextBytes = contextBytes({
+      trust: 'untrusted',
+      status: 'available',
+      excerpts: selected.evidence,
+    });
+    expect(
+      selectSemanticEvidence(question, matches, {
+        ...options,
+        maxContextBytes,
+      }),
+    ).toEqual(selected);
+    expect(
+      selectSemanticEvidence(question, matches, {
+        ...options,
+        maxContextBytes: maxContextBytes - 1,
+      }),
+    ).toEqual({ reason: 'context_budget' });
+    expect(
+      selectSemanticEvidence(
+        question,
+        [
+          {
+            ...matches[0],
+            text: 'Outro assunto.',
+            endOffset: 51 + 'Outro assunto.'.length,
+          },
+        ],
+        options,
+      ),
+    ).toEqual({ reason: 'insufficient_evidence' });
+  });
+  it('rejects inconsistent or unsafe title metadata before delivering any evidence', () => {
+    expect(() =>
+      selectSemanticEvidence(
+        question,
+        [{ ...rows()[0], sourceTitle: 'Texto\u000cprivado' }],
+        options,
+      ),
+    ).toThrow('INVALID_CONTEXT');
+    const matches = rows(['Design System: A.', 'Design System: A.']).map(
+      (row, i) => ({
+        ...row,
+        knowledgeSourceId: rows()[0]!.knowledgeSourceId,
+        generationId: rows()[0]!.generationId,
+        sourceTitle: i ? 'Título B' : 'Título A',
+      }),
+    );
+    expect(() => selectSemanticEvidence(question, matches, options)).toThrow(
+      'INVALID_CONTEXT',
+    );
   });
   it.each([
     'Qual é a senha do meu roteador?',

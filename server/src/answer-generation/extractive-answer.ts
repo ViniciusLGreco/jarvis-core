@@ -144,7 +144,7 @@ const questionWords = new Set(
     'e eh sao ser the a an what is are of in on about'
   ).split(' '),
 );
-function terms(text: string): string[] {
+export function terms(text: string): string[] {
   return Array.from(
     text
       .toLowerCase()
@@ -164,9 +164,7 @@ export function naturalEvidenceCandidates(
   matches: readonly SemanticKnowledgeMatch[],
   minSimilarity: number,
 ): SemanticKnowledgeMatch[] | undefined {
-  const anchors = [...new Set(terms(question))].filter(
-    (term) => !questionWords.has(term),
-  );
+  const anchors = naturalEvidenceTerms(question);
   if (!anchors.length) return undefined;
   return matches.filter((row) => {
     const words = new Set(terms(row.text));
@@ -175,6 +173,12 @@ export function naturalEvidenceCandidates(
       anchors.every((term) => words.has(term))
     );
   });
+}
+/** Same informational terms for eligibility and semantic ordering; strict policy unchanged. */
+export function naturalEvidenceTerms(question: string): string[] {
+  return [...new Set(terms(question))].filter(
+    (term) => !questionWords.has(term),
+  );
 }
 function selectNaturalEvidence(
   prompt: RagPrompt,

@@ -1,5 +1,7 @@
 # Geração de respostas — Etapas 7.1 a 7.4
 
+Atualização 7.11: prioridade lexical explícita entre candidatos semânticos já elegíveis e título por evidência, contado no orçamento. Preservados blocos completos, referências, conferência final, extrativo estrito e ausência de chamadas LLM; nenhuma alteração de prompt ou configuração generativa. [Contrato e proposta de fragmentação adiada](CHAT.md#qualidade-das-evidências--etapa-711).
+
 Atualização 7.10, ajustada após homologação relatada: `mode: semantic` seleciona evidências literais de múltiplas fontes em seletor separado, sem LLM. Mantém blocos completos que caibam no orçamento existente, informa omissões em `selection.omittedForBudget` e confere a publicação de todos os exibidos; não verifica fontes omitidas. Reconhece somente o prefixo funcional `Para que serve` antes da guarda lexical. `extractive` e pedidos sem modo preservam seus contratos; perguntas com IDs continuam estritas. A configuração Ollama permanece dispensável para ambos os modos documentais. [Contrato e limitações](CHAT.md#consulta-semântica-com-evidências--etapa-710).
 
 Atualização 7.9: a composição RAG também permite extração documental por perguntas naturais sem configuração Ollama, sem construir cliente/provedor LLM nesse caso. A configuração `ollama` é opcional somente para extração; pedidos generativos sem ela são indisponíveis antes da recuperação. [Contrato atual, critérios e limites](CHAT.md#perguntas-naturais--etapa-79). O modo generativo experimental não recebeu mudanças de prompt ou modelo nesta etapa.

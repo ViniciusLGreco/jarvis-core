@@ -1,5 +1,64 @@
 # Estado do projeto
 
+## Consolidação e aceite funcional com ressalvas da Etapa 7.11 — 12/12/2026
+
+O responsável informou a homologação prática e aprovou funcionalmente a etapa, com ressalvas:
+
+| Pergunta | Resultado informado pelo responsável |
+| --- | --- |
+| “O que é um Design System?” | Evidências apresentadas, títulos corretos e referências técnicas disponíveis |
+| “Para que serve um Design System?” | Evidências recuperadas, com relevância variável |
+| “Qual é a senha do meu roteador?” | Abstenção conservadora correta |
+
+Permanecem três limitações explícitas: **fragmentação das gerações atuais**, **benefício não comprovado da nova ordenação** e **ausência de síntese**. A homologação confirma o funcionamento observado de apresentação e abstenção, mas não demonstra melhora de relevância causada pela prioridade lexical nem verifica fatos, concordância ou resposta integral. Não foram feitos novos ajustes de relevância/fragmentação. A proposta de versionar outra fragmentação e criar novas gerações permanece adiada e não autoriza migrações ou reindexação.
+
+Nesta consolidação, somente documentação foi atualizada. Implementação e testes aprovados foram preservados; os resultados de 295 testes distintos de servidor, 101 testes de consumidor, TypeScript, builds e lints abaixo são históricos da implementação e não novas execuções. As verificações finais se limitam a diff/status, arquivos novos, ausência de indícios de credenciais/caches/temporários no conjunto destinado ao commit, links locais e `git diff --check`. A homologação é informação fornecida pelo responsável, sem repetição pelo agente ou acesso a corpus, credenciais, banco principal, modelos ou telemetria. Autorizado um único commit local: `feat: improve semantic evidence relevance and presentation`, sem push, migrações ou reindexação.
+
+Verificações finais executadas: 21 arquivos revisados, incluindo os dois novos; nenhum caminho de credencial/cache/temporário ou indício de credencial no conjunto; 131 destinos de links locais existentes nos sete documentos; offsets UTF-16 do exemplo JSON e `git diff --check` aprovados. Os hashes dos 14 arquivos de implementação/testes foram conferidos antes e depois da atualização documental e permaneceram iguais. Nenhuma suíte foi repetida e nenhum cache local ignorado foi removido.
+
+Pendências não bloqueantes do aceite: avaliação controlada do benefício da ordenação e eventual evolução da fragmentação, ambas dependentes de escopo futuro. A ausência de síntese é uma limitação deliberada da etapa. Os registros abaixo de homologação pendente representam o estado anterior a este aceite com ressalvas.
+
+## Etapa 7.11 — qualidade das evidências (12/12/2026)
+
+Registro histórico da implementação, anterior à homologação prática informada na consolidação acima.
+
+Base `main`, HEAD `538bd1324d811a24b67ea1d65f802f70e9d33df4`, árvore inicialmente limpa. O responsável relatou trechos interrompidos, utilidade variável e identificação pouco compreensível na homologação 7.10. A investigação desta etapa foi feita no código/testes, sem ler corpus ou credenciais, conectar PostgreSQL principal, executar E5/LLM reais ou instalar telemetria. [Contrato, justificativas e proposta adiada](CHAT.md#qualidade-das-evidências--etapa-711).
+
+Causas comprovadas com fixtures:
+
+- `INDEXING_LIMITS.maxChunkSize: 256`, `overlap: 32`, com `Intl.Segmenter` por **grafema**, não palavra/frase ou unidade UTF-16. O passo é 224 grafemas; em ASCII um bloco pode ter 256 unidades UTF-16 e terminar em `palavr`, mas emojis podem produzir 512 unidades. Prepare/publish validam e persistem esse recorte literal junto da geração; SQL, seletor semântico e Vue reproduzem o material já fragmentado.
+- SQL ordena por cosseno e a seleção 7.10 preservava essa ordem após uma guarda de presença de termos. Nem o vetor nem a mera presença de todas as palavras distinguem uma expressão de assunto próxima de menções dispersas, tampouco comprovam resposta ou verdade.
+- A recuperação já fazia JOIN com a fonte, mas não selecionava o título. A projeção semântica e a UI exibiam somente a identidade técnica por bloco.
+
+Implementado: prioridade apenas entre candidatos já elegíveis do modo semântico pela menor janela de palavras/números que contém todos os termos obrigatórios, com empate na ordem recuperada. Compartilha a normalização/lista lexical existentes, sem mudar sua semântica no extrator estrito, piso 0,7, top-k ou SQL de ranking. Não há pesos calibrados ou avaliação factual; um único termo mantém a ordem. `selection.ordering: term_proximity` informa a política e `omittedForBudget` conserva transparência sobre omissões. A seleção ainda mantém blocos completos e só confere publicação dos exibidos, retendo todos se um for invalidado.
+
+`sourceTitle` opcional é lido de `s.title` no mesmo JOIN, sem nova consulta, URL, etiquetas ou metadados JSON. É validado, separado do texto/referência, escapado no Vue e contado no orçamento serializado existente de 2.048 bytes; pode aumentar omissões. A revisão/hash/publicação final continuam protegendo a entrega; títulos inconsistentes para o mesmo par fonte/geração são recusados. O frontend exibe título com fallback para UUID e referências técnicas expansíveis. Indica texto anterior quando o offset é positivo e possível continuidade ao fim, fora do bloco literal, sem reticências inventadas, cortes ou alteração de offsets. Contratos atualizados aceitam respostas 7.10 sem título/ordenação; consumidores antigos estritos precisam ser atualizados junto da API. Extrativo estrito e contratos generativos não recebem os campos novos.
+
+**Adiado:** corrigir fronteiras dos blocos indexados por palavras/frases. Isso requer definir/versionar outro perfil, tratar frases/palavras acima do limite E5, comprovar reconstrução/offsets e criar novas gerações/embeddings. A SQL de recuperação, validação de publicação e reconciliação hoje reconhecem o perfil atual; uma transição precisa planejar leitura compatível e evitar ocultar/substituir gerações sem autorização. Não basta alterar offsets/versão de dados publicados. Fragmentador de produção, worker, persistência, versão `grapheme-window-v1`, banco e gerações não foram modificados. Nenhuma migração, reindexação, download, dependência, instrumento temporário, commit ou push nesta etapa.
+
+Arquivos alterados:
+
+- Novos: `server/src/answer-generation/evidence-priority.ts` e `evidence-priority.spec.ts`.
+- Em `server/src/answer-generation/`: `semantic-evidence.ts`, `semantic-evidence.spec.ts`, `extractive-answer.ts` (exportação/refatoração equivalente dos termos), `rag-context.ts` e `chat-extractive-integration.spec.ts`.
+- Em `server/src/knowledge/`: `knowledge-semantic-search.service.ts`, sua spec e `text-chunker.spec.ts` (reprodução do perfil atual, sem alterar o fragmentador).
+- `src/lib/chat-contract.ts`, `src/components/ExtractiveEvidence.vue`, `tests/chat.test.ts` e `tests/local-bridge.test.ts`.
+- Documentação: `docs/CHAT.md`, `docs/SEMANTIC_SEARCH.md`, `docs/ANSWER_GENERATION.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/ROADMAP.md` e este arquivo.
+
+Validações executadas nesta rodada, sem banco/modelo real:
+
+| Comando / escopo | Resultado |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/answer-generation/evidence-priority.spec.ts src/answer-generation/semantic-evidence.spec.ts src/answer-generation/extractive-answer.spec.ts src/answer-generation/chat-extractive-integration.spec.ts src/answer-generation/rag-context.spec.ts src/knowledge/text-chunker.spec.ts src/knowledge/knowledge-semantic-search.service.spec.ts --maxWorkers=1 --reporter=dot` | **294/294**, sete arquivos, sem skips; sem repetição da rodada |
+| `server/`: `npm.cmd test -- src/answer-generation/semantic-evidence.spec.ts src/answer-generation/chat-extractive-integration.spec.ts src/answer-generation/rag-context.spec.ts --maxWorkers=1 --reporter=dot` | **88/88**, após isolar validação de títulos no caminho semântico e acrescentar a regressão de título com controle permitido na Biblioteca, ignorado pelo extrator. **295 testes distintos aprovados** entre as duas rodadas |
+| Raiz: `node --test tests/chat.test.ts tests/local-bridge.test.ts` | **101/101**, incluindo SSR Vue e ponte autenticada com transporte sintético |
+| `server/`: `node_modules/.bin/tsc.cmd --noEmit --incremental false` | Aprovado, incluindo testes |
+| `npm.cmd run build` e `npm.cmd run lint`, nos dois pacotes | Aprovados; build Vue inclui checagem de tipos; aviso SAX/`stream` existente preservado |
+| Revisão final | `git diff --check` aprovado; 130 destinos de links locais existentes nos sete documentos e offsets do exemplo JSON conferidos; dois arquivos novos revisados; nenhum cache/temporário/credencial no conjunto alterado |
+
+Cobertura: reprodução de cortes por grafemas e diferença UTF-16; literalidade/índices/offsets de gerações atuais; prioridade de termos próximos versus dispersos com score maior, empates, repetição, qualificadores e Unicode; nenhum benefício por título se o corpo é irrelevante; guarda/piso mantidos; orçamento incluindo título/escapes e omissões; título ausente/inválido/inconsistente; SQL sem consulta adicional/metadados privados; invalidação retendo texto e título; erro sanitizado; timeout/cancelamento e drenagem com ausência de chamadas LLM; AZUL-17/VERDE-23 e contrato extrativo preservados; escape HTML, continuidade fora da citação e detalhes auditáveis no Vue.
+
+Limitações: fragmentação original permanece; avisos visuais não reconstroem palavras/frases. Prioridade lexical não garante utilidade ou pertinência factual e pode favorecer uma menção incidental próxima; não reconhece sinônimos/atribuição/negação/contradição nem melhora a recuperação fora do top-k. Títulos podem reduzir quantidade de blocos que cabe no orçamento. Não há homologação operacional da nova prioridade ou medição de qualidade no corpus real. Implementação/validação direcionada concluídas, com essas limitações e proposta de fragmentação futura sem execução. Git permanece no commit base, com alterações locais para revisão, sem commit/push.
+
 ## Consolidação e aceite funcional da Etapa 7.10 — 12/12/2026
 
 O responsável informou a conclusão da homologação real e considerou atendidos os critérios funcionais principais da etapa:

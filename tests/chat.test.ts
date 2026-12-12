@@ -108,6 +108,41 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
       { code: 'INVALID_RESPONSE' },
     )
     assert.throws(() => parseChatAnswer(noEvidence(), 'semantic'))
+    const withTitle = semanticEvidence()
+    withTitle.evidence[0]!.sourceTitle = 'Título 😀'
+    withTitle.selection.ordering = 'term_proximity'
+    assert.deepEqual(parseChatAnswer(withTitle, 'semantic'), withTitle)
+    for (const sourceTitle of ['', ' ', 'x'.repeat(201), '\u000c', '\ud800']) {
+      assert.throws(() =>
+        parseChatAnswer(
+          {
+            ...withTitle,
+            evidence: [{ ...withTitle.evidence[0], sourceTitle }],
+          },
+          'semantic',
+        ),
+      )
+    }
+    assert.throws(() =>
+      parseChatAnswer(
+        {
+          ...withTitle,
+          selection: { omittedForBudget: 0, ordering: 'verified_relevance' },
+        },
+        'semantic',
+      ),
+    )
+    assert.throws(() =>
+      parseChatAnswer(
+        {
+          ...extractiveAnswer(),
+          evidence: [
+            { ...extractiveAnswer().evidence[0], sourceTitle: 'Título' },
+          ],
+        },
+        'extractive',
+      ),
+    )
     state.dispose()
   })
   it('validates separate extraction/abstention contracts without inventing LLM references', () => {
@@ -575,6 +610,35 @@ it('renders original text, separate source states and all safety notices through
   const missing = await render(chatAnswer(false))
   const extracted = await render(extractiveAnswer())
   const semanticHtml = await render(semanticEvidence())
+  const titled = semanticEvidence()
+  titled.evidence[0]!.sourceTitle =
+    'Minha fonte <script>não executar</script> 😀'
+  titled.selection.ordering = 'term_proximity'
+  const titledHtml = await render(titled)
+  for (const text of [
+    'Minha fonte &lt;script&gt;não executar&lt;/script&gt; 😀',
+    'Referência técnica',
+    'Há texto anterior na fonte',
+    'Fim do bloco recuperado',
+    'começar ou terminar no meio de palavras',
+    'prioridade na seleção',
+  ])
+    assert.ok(titledHtml.includes(text), text)
+  assert.ok(titledHtml.includes(titled.evidence[0]!.reference.generationId))
+  assert.ok(!titledHtml.includes('<script>'))
+  assert.ok(
+    semanticHtml.includes(
+      'Fonte ' + semanticEvidence().evidence[0]!.reference.knowledgeSourceId,
+    ),
+  )
+  const originalQuotes = [
+    ...semanticHtml.matchAll(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/g),
+  ].map((m) => m[1])
+  const titledQuotes = [
+    ...titledHtml.matchAll(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/g),
+  ].map((m) => m[1])
+  assert.deepEqual(titledQuotes, originalQuotes)
+  assert.ok(!extracted.includes('Fim do bloco recuperado'))
   const partialEvidence = {
     ...semanticEvidence(),
     selection: { omittedForBudget: 2 },

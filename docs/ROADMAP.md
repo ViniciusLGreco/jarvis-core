@@ -2,6 +2,8 @@
 
 Planejamento não representa funcionalidade disponível nem autorização para implementar. O estado atual está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
+Atualização 7.11 em 12/12/2026: prioridade lexical, títulos e referências expansíveis implementados; homologação prática informada pelo responsável e **aceite funcional com ressalvas**. Títulos corretos e referências disponíveis na definição de Design System, relevância variável na pergunta de finalidade e abstenção conservadora para senha de roteador. Permanecem fragmentação das gerações atuais, benefício não comprovado da nova ordenação e ausência de síntese. Evolução da fragmentação continua proposta, sem novos ajustes, migrações ou reindexação nesta consolidação. [Critérios e limites](CHAT.md#qualidade-das-evidências--etapa-711) e [aceite informado](PROJECT_STATUS.md).
+
 Atualização 7.10 em 12/12/2026: implementado modo semântico separado, com evidências literais de múltiplas fontes e atribuições independentes, sem concordância presumida ou LLM. Após ajuste de orçamento e reconhecimento restrito de `Para que serve`, o responsável informou homologação real concluída e aceite dos critérios funcionais principais: quatro evidências nas duas perguntas de Design System, uma omissão por orçamento em cada, e abstenção correta para senha de roteador. IDs e modo extrativo preservados; invalidação de um exibido retém todos os exibidos. Permanecem fragmentação, relevância variável e ausência de síntese. [Contrato](CHAT.md#consulta-semântica-com-evidências--etapa-710) e [aceite informado](PROJECT_STATUS.md).
 
 Atualização 7.9 em 10/12/2026: perguntas naturais no modo extrativo e ativação sem Ollama implementadas e validadas com fixtures, preservando o caminho por IDs. Homologação operacional da ampliação e avaliação de qualidade no corpus real pendentes; principal não acessado. [Critérios e limites](CHAT.md#perguntas-naturais--etapa-79).
@@ -45,6 +47,7 @@ Atualização na abertura da 7.3: a 7.2 foi homologada na rodada operacional ant
 | 7.8 | Operação e aceite final | Procedimento manual consolidado, principal preservado e relatório concluído; aceite funcional integral bloqueado pela reprovação de C. Sem ampliar produto ou infraestrutura |
 | 7.9 | Recuperação semântica geral extrativa | Implementada com guarda lexical sobre candidatos E5/pgvector, fonte única, blocos literais e consistência final; testes determinísticos aprovados, validação operacional dessa ampliação pendente. Sem geração livre |
 | 7.10 | Consulta semântica com evidências | Implementada e critérios funcionais principais aceitos pelo responsável após homologação real relatada. Múltiplas fontes, referências preservadas, omissões explícitas e abstenção correta; fragmentação, relevância variável e ausência de síntese permanecem limitações |
+| 7.11 | Qualidade das evidências | Aprovada funcionalmente pelo responsável, com ressalvas, após homologação prática informada. Títulos/referências disponíveis e abstenção correta; fragmentação atual, benefício não comprovado da ordenação e ausência de síntese permanecem limitações |
 | 8 | Memórias, aprendizados, agentes e ferramentas | Persistência, revisão e execução com permissões, autorização e auditoria |
 
 ## Frentes progressivas

@@ -31,6 +31,25 @@ function expectLossless(
 }
 
 describe('chunkKnowledgeText (pure, without persistence)', () => {
+  it('documents the published 256/32 profile: grapheme windows can split words and sentences', () => {
+    const content =
+      'A'.repeat(250) + 'palavrainteira segue na frase. ' + 'B'.repeat(300);
+    const chunks = chunkKnowledgeText(source(content), {
+      maxChunkSize: 256,
+      overlap: 32,
+    });
+    expect(chunks[0]!.text).toBe('A'.repeat(250) + 'palavr');
+    expect(chunks[1]!.startOffset).toBe(224);
+    expectLossless(content, chunks, 256);
+    expect(TEXT_CHUNKING_VERSION).toBe('grapheme-window-v1');
+    const unicode = chunkKnowledgeText(source('😀'.repeat(257)), {
+      maxChunkSize: 256,
+      overlap: 32,
+    });
+    expect(unicode[0]!.endOffset).toBe(512);
+    expect(unicode[1]!.startOffset).toBe(448);
+    expectLossless('😀'.repeat(257), unicode, 256);
+  });
   it('returns short Portuguese text verbatim with its source and offsets', () => {
     const content = '  Ação, coração e informação.\n';
     expect(chunkKnowledgeText(source(content))).toEqual([

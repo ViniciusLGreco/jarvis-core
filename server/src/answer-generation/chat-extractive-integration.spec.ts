@@ -166,7 +166,7 @@ describe('extractive HTTP contracts with production chunking and pg decoders (no
       expect(response.status).toBe(200);
       expect(response.body).toEqual({
         status: 'evidence',
-        selection: { omittedForBudget: 0 },
+        selection: { omittedForBudget: 0, ordering: 'term_proximity' },
         support: 'unverified',
         consistency: 'unchanged',
         evidence: rows.map(
@@ -236,6 +236,7 @@ describe('extractive HTTP contracts with production chunking and pg decoders (no
     expect(response.body.evidence.length).toBeLessThan(5);
     expect(response.body.selection).toEqual({
       omittedForBudget: 5 - response.body.evidence.length,
+      ordering: 'term_proximity',
     });
     expect(f.query.mock.calls[1]![1][0]).toEqual(
       response.body.evidence.map(
@@ -254,6 +255,58 @@ describe('extractive HTTP contracts with production chunking and pg decoders (no
     }
     expect(logged).not.toHaveBeenCalled();
   });
+  it('delivers source titles in the same retrieval/check lifecycle and withholds them on invalidation', async () => {
+    await start();
+    const row = {
+      ...databaseRows()[1]!,
+      sourceTitle: decode('TEXT', 'O que é Design System? 😀'),
+    };
+    f.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM unnest')
+        ? [{ knowledgeSourceId: id, generationId: generation }]
+        : [row],
+    );
+    const response = await post(question, 'semantic');
+    expect(response.status).toBe(200);
+    expect(response.body.evidence[0]).toMatchObject({
+      text: row.text,
+      sourceTitle: row.sourceTitle,
+      reference: {
+        index: row.index,
+        startOffset: row.startOffset,
+        endOffset: row.endOffset,
+      },
+    });
+    expect(f.query).toHaveBeenCalledTimes(2);
+    f.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM unnest') ? [] : [row],
+    );
+    const stale = await post(question, 'semantic');
+    expect(stale.body).toEqual({
+      status: 'abstained',
+      support: 'unverified',
+      reason: 'stale_evidence',
+    });
+    expect(stale.text).not.toContain(row.sourceTitle);
+    expect(logged).not.toHaveBeenCalled();
+  });
+  it.each(['Título descritivo', 'Título\u000cdescritivo'])(
+    'keeps unused source titles out of the strict extractive contract: %j',
+    async (sourceTitle) => {
+      await start();
+      const row = { ...databaseRows()[1]!, sourceTitle };
+      f.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM unnest')
+          ? [{ knowledgeSourceId: id, generationId: generation }]
+          : [row],
+      );
+      const response = await post();
+      expect(response.status).toBe(200);
+      expect(response.body.status).toBe('extractive');
+      expect(response.body.evidence[0]).not.toHaveProperty('sourceTitle');
+      expect(response.body).not.toHaveProperty('selection');
+    },
+  );
 
   it('does not leak generative output on a semantic request or semantic output on strict extraction', async () => {
     await start();

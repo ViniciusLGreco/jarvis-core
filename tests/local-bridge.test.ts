@@ -164,6 +164,14 @@ describe('chat through the existing authenticated bridge', () => {
     for (const value of [
       semanticEvidence(),
       { ...semanticEvidence(), selection: { omittedForBudget: 2 } },
+      {
+        ...semanticEvidence(),
+        selection: { omittedForBudget: 0, ordering: 'term_proximity' },
+        evidence: semanticEvidence().evidence.map((item) => ({
+          ...item,
+          sourceTitle: 'Título <script> 😀',
+        })),
+      },
       extractiveAnswer(),
       { status: 'abstained', support: 'unverified', reason: 'stale_evidence' },
     ]) {

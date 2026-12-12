@@ -158,6 +158,23 @@ describe('Knowledge semantic retrieval — offline SQL and service contracts', (
       /\b(HNSW|IVFFlat|CREATE|INSERT|UPDATE|DELETE)\b/i,
     );
   });
+  it('reads the source title in the existing join without extra queries or private metadata', async () => {
+    const expected = [{ ...row(), sourceTitle: 'Título da fonte 😀' }];
+    const f = fixture(expected);
+    expect(await f.service.search(queryInput())).toEqual(expected);
+    expect(f.sql()).toContain('s.title AS "sourceTitle"');
+    expect(f.sql()).not.toMatch(/s\.(metadata|source_url|tags)/i);
+    expect(f.query).toHaveBeenCalledTimes(1);
+  });
+  it.each(['', ' ', 'x'.repeat(201)])(
+    'rejects invalid source title without exposing it',
+    async (sourceTitle) => {
+      const f = fixture([{ ...row(), sourceTitle }]);
+      await expect(f.service.search(queryInput())).rejects.toMatchObject({
+        code: 'DATABASE_FAILED',
+      });
+    },
+  );
 
   it('orders ties by knowledge UUID, chunk position, then generation UUID', async () => {
     const expected = [

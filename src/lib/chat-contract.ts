@@ -65,9 +65,10 @@ export type ExtractiveAnswer = {
   consistency: 'unchanged'
 }
 export type ChatMode = 'extractive' | 'semantic'
-export type SemanticEvidence = Omit<ExtractiveAnswer, 'status'> & {
+export type SemanticEvidence = Omit<ExtractiveAnswer, 'status' | 'evidence'> & {
   status: 'evidence'
-  selection: { omittedForBudget: number }
+  evidence: (ExtractiveAnswer['evidence'][number] & { sourceTitle?: string })[]
+  selection: { omittedForBudget: number; ordering?: 'term_proximity' }
 }
 export type AbstainedAnswer = {
   status: 'abstained'
@@ -208,20 +209,35 @@ export function parseChatAnswer(value: unknown, mode?: ChatMode): ChatAnswer {
     if (data.consistency !== 'unchanged') throw new Error('INVALID_DATA')
     const evidence = array(data.evidence, 20, (item) => {
       const raw = object(item)
-      if (Object.keys(raw).some((key) => !['reference', 'text'].includes(key)))
+      const keys = [
+        'reference',
+        'text',
+        ...(data.status === 'evidence' ? ['sourceTitle'] : []),
+      ]
+      if (Object.keys(raw).some((key) => !keys.includes(key)))
         throw new Error('INVALID_DATA')
       const ref = reference(raw.reference),
         text = validText(raw.text, 65_536)
       if (ref.endOffset - ref.startOffset !== text.length)
         throw new Error('INVALID_DATA')
-      return { reference: ref, text }
+      return {
+        reference: ref,
+        text,
+        ...(raw.sourceTitle === undefined
+          ? {}
+          : { sourceTitle: validText(raw.sourceTitle, 200) }),
+      }
     })
     if (!evidence.length) throw new Error('INVALID_DATA')
     if (data.status === 'evidence') {
       const selection = object(data.selection)
       const omittedForBudget = count(selection.omittedForBudget)
       if (
-        Object.keys(selection).some((key) => key !== 'omittedForBudget') ||
+        Object.keys(selection).some(
+          (key) => !['omittedForBudget', 'ordering'].includes(key),
+        ) ||
+        (selection.ordering !== undefined &&
+          selection.ordering !== 'term_proximity') ||
         evidence.length + omittedForBudget > 20
       )
         throw new Error('INVALID_DATA')
@@ -230,7 +246,12 @@ export function parseChatAnswer(value: unknown, mode?: ChatMode): ChatAnswer {
         support: 'unverified',
         evidence,
         consistency: 'unchanged',
-        selection: { omittedForBudget },
+        selection: {
+          omittedForBudget,
+          ...(selection.ordering === 'term_proximity'
+            ? { ordering: 'term_proximity' as const }
+            : {}),
+        },
       }
     }
     return {
