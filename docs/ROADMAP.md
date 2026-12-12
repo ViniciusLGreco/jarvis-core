@@ -2,6 +2,8 @@
 
 Planejamento não representa funcionalidade disponível nem autorização para implementar. O estado atual está em [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
+Atualização 7.13A em 12/12/2026: contrato de evidências compostas projetado e protótipo isolado validado com 48 testes sintéticos. Associação depende de escopos explícitos verificáveis, nunca proximidade; sem integração ou solução geral para documentos livres. Adoção depende de decisões sobre parser/autoridade, metadados, hidratação, orçamento, publicação e reversão. Independente da ativação do fragmentador linguístico. [Projeto e limites](COMPOSITE_EVIDENCE.md).
+
 Atualização 7.12E em 12/12/2026: causas das três recusas comprovadas como incompatibilidade de evidência estrita completa, sem relaxar o seletor. Candidato experimental v2 reduz exploração redundante com sondagens exatas/fallback e cache textual limitada: 137→16 chamadas no caso de emojis, mantendo saída. Nove fixtures comparadas, sem refazer benchmark completo ou iniciar integração. [Resultados e limites](LINGUISTIC_CHUNKING_EFFICIENCY.md).
 
 Atualização 7.12D em 12/12/2026: avaliação comparativa sintética concluída, com 30 fontes principais e oito de estresse, tokenizer real e sem inferência. Menos cortes/tokens nos pares aceitos, mas mais tempo de planejamento e três recusas adicionais de identificados; recomendação é revisar antes de integrar. Nenhuma alteração dos algoritmos ou indexação persistente. [Evidências e limitações](LINGUISTIC_CHUNKING_EVALUATION.md).

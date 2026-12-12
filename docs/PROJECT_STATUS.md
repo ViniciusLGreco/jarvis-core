@@ -1,5 +1,17 @@
 # Estado do projeto
 
+## Consolidação local da Etapa 7.13A (12/12/2026)
+
+Por autorização do responsável, consolidação em um único commit local com a mensagem `feat: prototype verifiable composite evidence`, a partir de `main`, base `62f2277afc80f2870e97c96f5ea9468eb1c8470d`. O protótipo `explicit-record-composite-prototype-v1` permanece isolado, fora do build da API e não ativado. Revisados oito arquivos de código, fixtures, testes e documentação; testes e fixtures preservados, incluindo os cenários de associação indevida. A validação de 48/48 testes abaixo é histórica desta implementação e não foi repetida para consolidar.
+
+O contrato atende somente registros com escopo explicitamente verificável e não oferece solução universal para documentos livres. Autoridade dos manifestos, parser, IDs repetidos, persistência, publicação e reversão continuam decisões pendentes, sem integração autorizada. Produção, frontend, contratos HTTP, dependências e migrações permanecem inalterados; nenhum modelo, cache, credencial ou artefato gerado acompanha o conjunto. As declarações de ausência de commit na entrega abaixo registram seu estado histórico; esta consolidação autoriza somente o commit local, sem push, banco, migração ou reindexação. [Projeto e limitações](COMPOSITE_EVIDENCE.md).
+
+## Etapa 7.13A — projeto de evidências compostas (12/12/2026)
+
+Inspeção demonstrou que referências literais e conferência fonte/geração não comprovam pertencimento a uma seção; o extrator de IDs conserva índice/início zero e não associa atributos de continuidades. Criado protótipo separado `explicit-record-composite-prototype-v1`, com fixtures sintéticas, manifesto de snapshot completo, escopos explicitamente encerrados, referências originais por bloco e fatias UTF-16 sem lacunas/duplicação. Composição vinculada à entidade solicitada, orçamento integral e recusas para ambiguidades, alterações e invalidação simulada. **48/48 testes direcionados aprovados**, TypeScript sem emissão e lint; sem modelos, tokenizer ou banco.
+
+A gramática restrita não comprova associação em documentos livres nem resolve as três incompatibilidades históricas da 7.12D/E. Hash não autentica manifesto; publicação simulada não equivale a verificação real. Extrator atual e fragmentador de produção inalterados; candidato linguístico v2 continua isolado. Persistência de escopos, parser geral, hidratação autorizada, política de IDs repetidos, publicação/reversão e exposição futura permanecem propostas não implementadas. Sem alteração de HTTP/frontend/dependências/migrações, reindexação, commit ou push. [Contrato, evidências e decisões pendentes](COMPOSITE_EVIDENCE.md).
+
 ## Consolidação local das Etapas 7.12D–E (12/12/2026)
 
 Por autorização do responsável, este conjunto consolida avaliação comparativa e otimização em um único commit local com a mensagem `perf: evaluate and optimize linguistic chunking prototype`, a partir de `main`, base `1a83f60440deade969a9d626965a6300111df228`. O perfil `linguistic-packed-e5-prototype-v2` permanece experimental, isolado, fora do build da API e não ativado. Esta consolidação não aprova integração, congelamento geral ou homologação de produção; as declarações de ausência de commit nas etapas abaixo refletem o estado histórico de suas entregas.
