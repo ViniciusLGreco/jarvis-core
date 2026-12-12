@@ -8,10 +8,11 @@ import {
   extractiveAnswerSchema,
   abstainedAnswerSchema,
 } from './extractive-answer.js';
+import { semanticEvidenceSchema } from './semantic-evidence.js';
 
 export const chatQuestionSchema = z.strictObject({
   question: questionSchema,
-  mode: z.literal('extractive').optional(),
+  mode: z.enum(['extractive', 'semantic']).optional(),
 });
 const answer = {
   text: llmResultSchema.shape.text,
@@ -22,6 +23,7 @@ const answer = {
 /** Public projection only; never return provider identity or configuration. */
 export const chatAnswerSchema = z.discriminatedUnion('status', [
   extractiveAnswerSchema,
+  semanticEvidenceSchema,
   abstainedAnswerSchema,
   z.strictObject({
     status: z.literal('no_evidence'),

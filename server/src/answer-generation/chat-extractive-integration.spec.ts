@@ -130,16 +130,148 @@ describe('extractive HTTP contracts with production chunking and pg decoders (no
     configureHttpApp(app);
     await app.listen(0, '127.0.0.1');
   }
-  const post = (text = question) =>
+  const post = (text = question, mode = 'extractive') =>
     request(app!.getHttpServer())
       .post('/api/v1/chat/answers')
       .set('Authorization', authorization)
-      .send({ question: text, mode: 'extractive' });
+      .send({ question: text, mode });
   afterEach(async () => {
     await app?.close();
     await f?.retrieval.close();
     expect(f?.generate).not.toHaveBeenCalled();
     vi.restoreAllMocks();
+  });
+
+  it.each([1, 2])(
+    'delivers %i semantic sources through real HTTP, pg decoders and retrieval verification without LLM',
+    async (count) => {
+      await start();
+      const texts = [
+        'Design System: componentes 😀.\r\n',
+        'Design System não é somente uma biblioteca.',
+      ].slice(0, count);
+      const rows = texts.map((text, i) => ({
+        ...databaseRows(text)[0]!,
+        knowledgeSourceId: i ? 'ca0ebf1d-1f31-4c42-8888-b2c47f5de982' : id,
+      }));
+      f.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM unnest')
+          ? rows.map(({ knowledgeSourceId, generationId }) => ({
+              knowledgeSourceId,
+              generationId,
+            }))
+          : rows,
+      );
+      const response = await post(question, 'semantic');
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        status: 'evidence',
+        selection: { omittedForBudget: 0 },
+        support: 'unverified',
+        consistency: 'unchanged',
+        evidence: rows.map(
+          ({
+            text,
+            knowledgeSourceId,
+            generationId,
+            index,
+            startOffset,
+            endOffset,
+          }) => ({
+            text,
+            reference: {
+              knowledgeSourceId,
+              generationId,
+              index,
+              startOffset,
+              endOffset,
+            },
+          }),
+        ),
+      });
+      expect(f.embed).toHaveBeenCalledOnce();
+      expect(f.query).toHaveBeenCalledTimes(2);
+      if (count === 2) {
+        f.query.mockImplementation(async (sql: string) =>
+          sql.includes('FROM unnest')
+            ? [
+                {
+                  knowledgeSourceId: rows[0]!.knowledgeSourceId,
+                  generationId: rows[0]!.generationId,
+                },
+              ]
+            : rows,
+        );
+        expect((await post(question, 'semantic')).body).toEqual({
+          status: 'abstained',
+          support: 'unverified',
+          reason: 'stale_evidence',
+        });
+      }
+      expect(logged).not.toHaveBeenCalled();
+    },
+  );
+
+  it('returns explicit partial semantic evidence through HTTP using whole production chunks and checks only delivered sources', async () => {
+    await start();
+    const chunk = databaseRows(
+      'Design System: ' + 'padrões 😀. '.repeat(60),
+    )[0]!;
+    const rows = [1, 2, 3, 4, 5].map((suffix) => ({
+      ...chunk,
+      knowledgeSourceId: `10000000-0000-4000-8000-00000000000${suffix}`,
+    }));
+    f.query.mockImplementation(async (sql: string, parameters: string[][]) =>
+      sql.includes('FROM unnest')
+        ? parameters[0]!.map((knowledgeSourceId) => ({
+            knowledgeSourceId,
+            generationId: generation,
+          }))
+        : rows,
+    );
+    const response = await post('Para que serve um Design System?', 'semantic');
+    expect(response.status).toBe(200);
+    expect(response.body.status).toBe('evidence');
+    expect(response.body.evidence.length).toBeGreaterThan(0);
+    expect(response.body.evidence.length).toBeLessThan(5);
+    expect(response.body.selection).toEqual({
+      omittedForBudget: 5 - response.body.evidence.length,
+    });
+    expect(f.query.mock.calls[1]![1][0]).toEqual(
+      response.body.evidence.map(
+        (item: { reference: { knowledgeSourceId: string } }) =>
+          item.reference.knowledgeSourceId,
+      ),
+    );
+    for (const item of response.body.evidence) {
+      expect(item.text).toBe(chunk.text);
+      expect(item.reference).toMatchObject({
+        index: chunk.index,
+        generationId: generation,
+        startOffset: chunk.startOffset,
+        endOffset: chunk.endOffset,
+      });
+    }
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('does not leak generative output on a semantic request or semantic output on strict extraction', async () => {
+    await start();
+    vi.spyOn(f.rag, 'answer').mockResolvedValue({
+      status: 'no_evidence',
+      references: {},
+    } as never);
+    expect((await post(question, 'semantic')).body).toEqual({
+      error: 'CHAT_FAILED',
+    });
+    vi.spyOn(f.rag, 'answer').mockResolvedValue({
+      status: 'evidence',
+      selection: { omittedForBudget: 0 },
+      support: 'unverified',
+      evidence: [],
+      consistency: 'unchanged',
+    });
+    expect((await post()).body).toEqual({ error: 'CHAT_FAILED' });
   });
 
   it('accepts pg-decoded int4/float8/UUID/text, preserving a real middle chunk and UTF-16 offsets', async () => {

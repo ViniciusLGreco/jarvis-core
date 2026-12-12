@@ -19,9 +19,14 @@ import { OllamaLlmProvider } from './ollama-llm.provider.js';
 import { prepareRagContext } from './rag-context.js';
 import {
   selectExtractiveEvidence,
+  requiresStrictExtraction,
   type ExtractiveAnswer,
   type AbstainedAnswer,
 } from './extractive-answer.js';
+import {
+  selectSemanticEvidence,
+  type SemanticEvidence,
+} from './semantic-evidence.js';
 
 const configSchema = z.strictObject({
   ollama: z.unknown().optional(),
@@ -29,7 +34,7 @@ const configSchema = z.strictObject({
   minSimilarity: z.number().finite().min(-1).max(1),
 });
 const optionsSchema = z.strictObject({
-  mode: z.literal('extractive').optional(),
+  mode: z.enum(['extractive', 'semantic']).optional(),
   limit: z.int().min(1).max(20).default(10),
   sourceType: z.enum(KNOWLEDGE_SOURCE_TYPES).optional(),
   timeoutMs: z.int().min(1).max(60_000).default(10_000),
@@ -71,7 +76,7 @@ export type LegacyRagAnswerResult =
       references: RagAnswerReferences;
     });
 export type RagAnswerResult =
-  LegacyRagAnswerResult | ExtractiveAnswer | AbstainedAnswer;
+  LegacyRagAnswerResult | ExtractiveAnswer | SemanticEvidence | AbstainedAnswer;
 
 type Retrieval = Pick<
   KnowledgeRetrievalService,
@@ -123,6 +128,10 @@ export class RagAnswerService implements OnModuleDestroy {
       mode: 'extractive';
     },
   ): Promise<ExtractiveAnswer | AbstainedAnswer>;
+  answer(
+    question: unknown,
+    options: Omit<z.input<typeof optionsSchema>, 'mode'> & { mode: 'semantic' },
+  ): Promise<SemanticEvidence | ExtractiveAnswer | AbstainedAnswer>;
   answer(question: unknown, options?: unknown): Promise<RagAnswerResult>;
   async answer(
     question: unknown,
@@ -133,7 +142,7 @@ export class RagAnswerService implements OnModuleDestroy {
     const parsed = optionsSchema.safeParse(options);
     if (!parsed.success) throw new RagAnswerError('INVALID_OPTIONS');
     if (this.closed) throw new RagAnswerError('CLOSED');
-    if (parsed.data.mode !== 'extractive' && !this.llm)
+    if (parsed.data.mode === undefined && !this.llm)
       throw new RagAnswerError('UNAVAILABLE');
     const { signal, timeoutMs, limit, sourceType, settings } = parsed.data;
     if (signal?.aborted) throw new RagAnswerError('ABORTED');
@@ -192,17 +201,24 @@ export class RagAnswerService implements OnModuleDestroy {
             await drain(() => this.retrieval.whenIdle());
           }
           check();
-          const prompt = prepareRagContext(input.data, matches, {
+          const contextOptions = {
             maxContextBytes: this.config.maxContextBytes,
             minSimilarity: this.config.minSimilarity,
-          });
-          check();
-          if (parsed.data.mode === 'extractive') {
-            const selected = selectExtractiveEvidence(
-              prompt,
-              matches,
-              this.config.minSimilarity,
-            );
+          };
+          if (parsed.data.mode !== undefined) {
+            const semantic =
+              parsed.data.mode === 'semantic' &&
+              !requiresStrictExtraction(input.data);
+            const selected = semantic
+              ? selectSemanticEvidence(input.data, matches, contextOptions)
+              : {
+                  ...selectExtractiveEvidence(
+                    prepareRagContext(input.data, matches, contextOptions),
+                    matches,
+                    this.config.minSimilarity,
+                  ),
+                  selection: undefined,
+                };
             check();
             if ('reason' in selected)
               return {
@@ -241,13 +257,21 @@ export class RagAnswerService implements OnModuleDestroy {
                 support: 'unverified',
                 reason: 'stale_evidence',
               };
-            return {
-              status: 'extractive',
-              support: 'unverified',
+            const evidence = {
+              support: 'unverified' as const,
               evidence: selected.evidence,
-              consistency: 'unchanged',
+              consistency: 'unchanged' as const,
             };
+            return selected.selection !== undefined
+              ? {
+                  status: 'evidence',
+                  ...evidence,
+                  selection: selected.selection,
+                }
+              : { status: 'extractive', ...evidence };
           }
+          const prompt = prepareRagContext(input.data, matches, contextOptions);
+          check();
           if (prompt.context.status === 'empty') {
             return {
               status: 'no_evidence',

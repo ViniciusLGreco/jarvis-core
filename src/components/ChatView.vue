@@ -5,8 +5,16 @@ import { MAX_QUESTION_LENGTH } from '../lib/chat-contract.ts'
 import ChatAnswer from './ChatAnswer.vue'
 
 const chat = createChatState()
-const { session, pairingCode, sessionError, draft, pending, error, turns } =
-  chat
+const {
+  session,
+  pairingCode,
+  sessionError,
+  draft,
+  mode,
+  pending,
+  error,
+  turns,
+} = chat
 let poll: ReturnType<typeof setInterval> | undefined
 let checking = false
 async function refresh(requestNew = false) {
@@ -40,10 +48,11 @@ onBeforeUnmount(() => {
         fica apenas nesta tela e não é enviada como memória.
       </p>
       <p>
-        Modo extrativo conservador: pergunte sobre um assunto, como
-        “O que é um Design System?”, ou use identificadores como SETOR-123.
-        São exibidos trechos literais com identificação documental;
-        não há síntese ou fallback automático para o modelo.
+        Consulte evidências de um assunto, como “O que é um Design System?”, ou
+        use identificadores como SETOR-123. São exibidos trechos literais com
+        suas fontes. Múltiplas fontes não comprovam concordância nem uma
+        resposta integral à pergunta. Identificadores seguem a seleção extrativa
+        estrita. Não há síntese automática.
       </p>
     </header>
     <div v-if="session !== 'authorized'" class="chat-access" aria-live="polite">
@@ -80,7 +89,7 @@ onBeforeUnmount(() => {
             {{ turn.error }}
           </p>
           <p v-else role="status">
-            Consultando fontes e preparando a resposta…
+            Consultando fontes e conferindo evidências…
           </p>
         </article>
       </div>
@@ -89,6 +98,15 @@ onBeforeUnmount(() => {
         :aria-busy="pending"
         @submit.prevent="chat.send()"
       >
+        <label for="chat-mode">Modo de consulta</label>
+        <select id="chat-mode" v-model="mode" :disabled="pending">
+          <option value="semantic">
+            Evidências semânticas · múltiplas fontes
+          </option>
+          <option value="extractive">
+            Extrativo estrito · regras conservadoras
+          </option>
+        </select>
         <label for="chat-question">Sua pergunta</label>
         <textarea
           id="chat-question"
@@ -183,15 +201,21 @@ label {
   font-size: 0.85rem;
   margin-bottom: 0.6rem;
 }
-textarea {
+textarea,
+select {
   width: 100%;
-  resize: vertical;
-  min-height: 5rem;
   padding: 0.8rem;
   color: var(--text);
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+textarea {
+  resize: vertical;
+  min-height: 5rem;
+}
+select {
+  margin-bottom: 0.8rem;
 }
 .chat-actions {
   display: flex;
@@ -219,6 +243,7 @@ button:disabled {
 }
 button:focus-visible,
 textarea:focus-visible,
+select:focus-visible,
 :deep(summary:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 3px;

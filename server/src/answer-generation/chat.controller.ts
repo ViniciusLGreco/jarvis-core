@@ -47,18 +47,22 @@ export class ChatController {
         settings: { temperature: 0, maxOutputTokens: 256 },
       });
       if (
-        input.data.mode === 'extractive' &&
+        input.data.mode !== undefined &&
+        !(input.data.mode === 'semantic' && result.status === 'evidence') &&
         result.status !== 'extractive' &&
         result.status !== 'abstained'
       )
         throw new Error('INVALID_CHAT_RESULT');
       const publicResult = chatAnswerSchema.safeParse(
-        result.status === 'extractive'
+        result.status === 'extractive' || result.status === 'evidence'
           ? {
               status: result.status,
               support: result.support,
               evidence: result.evidence,
               consistency: result.consistency,
+              ...(result.status === 'evidence'
+                ? { selection: result.selection }
+                : {}),
             }
           : result.status === 'abstained'
             ? {

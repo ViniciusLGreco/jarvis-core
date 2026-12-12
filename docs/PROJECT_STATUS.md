@@ -1,5 +1,92 @@
 # Estado do projeto
 
+## Consolidação e aceite funcional da Etapa 7.10 — 12/12/2026
+
+O responsável informou a conclusão da homologação real e considerou atendidos os critérios funcionais principais da etapa:
+
+| Pergunta | Resultado informado pelo responsável |
+| --- | --- |
+| “O que é um Design System?” | Quatro evidências, incluindo a nota cadastrada, com referências preservadas; uma evidência omitida por limite de contexto, com indicação na interface |
+| “Para que serve um Design System?” | Quatro evidências pertinentes; uma evidência omitida por limite de contexto, com indicação na interface |
+| “Qual é a senha do meu roteador?” | Abstenção correta |
+
+O aceite se refere à consulta documental semântica com evidências e omissões explícitas. Não aprova síntese generativa, concordância entre fontes, verificação factual ou completude das respostas. Permanecem as limitações observadas de **fragmentação dos trechos**, **relevância variável** e **ausência de síntese**: o consumidor exibe blocos literais da indexação, que podem não formar uma explicação contínua, e sua utilidade deve ser avaliada individualmente. Preservados o extrativo estrito, os identificadores AZUL-17/VERDE-23, o piso de 0,7, o orçamento de 2.048 bytes, as referências e a conferência final dos exibidos.
+
+Nesta consolidação, apenas documentação foi atualizada; implementação e testes existentes foram preservados. A homologação acima é informação fornecida pelo responsável, sem repetição operacional pelo agente, acesso a credenciais ou PostgreSQL principal. Os testes, builds, lints e TypeScript aprovados nas rodadas anteriores estão registrados nas seções históricas abaixo; não foram repetidas suítes nesta consolidação. A revisão final abrange diff, arquivos novos, nomes/conteúdo dos arquivos destinados ao commit, links locais e `git diff --check`, sem incluir caches, segredos ou temporários. Não houve migração, reindexação, download, nova inferência ou alteração de infraestrutura/banco. Autorizado um único commit local com a mensagem `feat: add semantic evidence retrieval for natural queries`, sem push.
+
+Verificações finais executadas: 24 arquivos revisados (incluindo os dois novos); nenhum caminho de credencial/cache/temporário no conjunto e nenhum indício de credencial nas verificações de conteúdo; 116 destinos de links locais existentes nos seis documentos, offsets UTF-16 do exemplo JSON conferidos e `git diff --check` aprovado. Essas verificações não leram arquivos de ambiente ou valores de credenciais e não removeram caches locais ignorados pelo Git.
+
+Pendências: avaliação mais ampla de relevância e fragmentação no corpus, sem bloquear o aceite funcional informado. Não há proposta ou implementação de síntese automática nesta etapa. Os registros abaixo de homologação pendente descrevem o estado anterior a este aceite.
+
+## Ajuste da Etapa 7.10 após homologação relatada — 12/12/2026
+
+Informação fornecida pelo responsável: “O que é um Design System?” retornou `context_budget`, “Para que serve um Design System?” retornou `insufficient_evidence` e a pergunta pela senha do roteador retornou corretamente insuficiência na ausência de documentos pertinentes. Não foram consultados corpus, scores, PostgreSQL principal ou telemetria nesta rodada. A reprodução abaixo demonstra limitações do código, sem afirmar que a guarda lexical foi a única causa da recusa real.
+
+Causas demonstradas: o modo semântico desvia de `prepareRagContext` em `RagAnswerService` e usa `selectSemanticEvidence`, que exigia que **todos os candidatos elegíveis** coubessem juntos no envelope de contexto de 2.048 bytes. Logo, um excesso provocava abstenção mesmo com blocos completos utilizáveis. A guarda lexical compartilhada exigia `serve`, `design` e `system` no texto para a pergunta funcional, rejeitando definições sem o verbo.
+
+Correção restrita ao modo semântico: percorrer candidatos na ordem recuperada, incluir blocos completos que caibam e continuar após uma omissão, sem recorte, concatenação ou deduplicação por conteúdo. Se nenhum couber, permanece `context_budget`. O resultado `evidence` agora exige `selection: { omittedForBudget: N }`, preservado pelo HTTP, ponte e cliente; a interface sinaliza **Evidências parciais** quando `N > 0` e informa que a publicação dos omitidos não foi conferida. Zero omissões não comprova completude do corpus nem resposta integral.
+
+Somente o prefixo inicial `Para que serve` é removido antes da guarda lexical **semântica**, com tolerância a maiúsculas e espaços e exigência de término do verbo. Assunto e qualificadores restantes continuam obrigatórios em cada trecho, sem relaxar o piso de 0,7. Não foi alterada a lista compartilhada de palavras descartadas, o seletor extrativo nem `prepareRagContext` nesta rodada. Perguntas com IDs continuam no extrator estrito, inclusive dentro do modo semântico, conservando as proteções AZUL-17/VERDE-23.
+
+Cada evidência exibida conserva texto literal, UUID, geração, índice e offsets UTF-16. Todos os selecionados passam pela conferência final existente; invalidação de qualquer selecionado retém toda a entrega. Omissão por orçamento não autoriza validar apenas parte dos exibidos. Preservados erros sanitizados, timeout, cancelamento, admissão/drenagem e ausência de chamadas LLM, inclusive com Ollama configurado. Orçamento, limiar, banco, embeddings, infraestrutura, segredos e instruções `AGENTS.md` preservados. Sem commit ou push.
+
+Arquivos alterados **nesta rodada**, sobre a 7.10 ainda não commitada:
+
+- `server/src/answer-generation/`: `semantic-evidence.ts`, `semantic-evidence.spec.ts`, `rag-answer.service.ts`, `chat.controller.ts` e `chat-extractive-integration.spec.ts`.
+- `src/lib/chat-contract.ts` e `src/components/ExtractiveEvidence.vue`.
+- `tests/chat-fixtures.ts`, `tests/chat.test.ts` e `tests/local-bridge.test.ts`.
+- `docs/CHAT.md`, `docs/ANSWER_GENERATION.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/ROADMAP.md` e este arquivo.
+
+Validações executadas, com fixtures isoladas e HTTP/Vue sintéticos:
+
+| Comando / escopo | Resultado |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/answer-generation/semantic-evidence.spec.ts src/answer-generation/extractive-answer.spec.ts src/answer-generation/chat-extractive-integration.spec.ts --maxWorkers=1 --reporter=dot` | 106 aprovados e uma falha na nova fixture HTTP, que usava três blocos pequenos e não ultrapassava o orçamento |
+| `server/`: `npm.cmd test -- src/answer-generation/chat-extractive-integration.spec.ts --maxWorkers=1 --reporter=dot` | **20/20**, após ajustar a fixture para cinco blocos reais do chunker, sem modificar limites de produção |
+| `server/`: `npm.cmd test -- src/answer-generation/rag-answer.service.spec.ts src/answer-generation/semantic-evidence.spec.ts --maxWorkers=1 --reporter=dot` | **120/120** aprovados. Total de **200 testes distintos aprovados** nos quatro arquivos em rodadas direcionadas |
+| `server/`: `npm.cmd test -- src/answer-generation/semantic-evidence.spec.ts --maxWorkers=1 --reporter=dot` | **27/27**, após explicitar a regressão da pergunta funcional no extrator e restringir o delimitador do prefixo |
+| Raiz: `node --test tests/chat.test.ts tests/local-bridge.test.ts` | **101/101**, incluindo contrato de omissões, aviso parcial em SSR Vue e ponte autenticada |
+| `npm.cmd run build` e `npm.cmd run lint`, nos dois pacotes | Aprovados; aviso SAX/`stream` existente no Vite preservado |
+| `server/`: `node_modules/.bin/tsc.cmd --noEmit --incremental false` | Aprovado, incluindo testes; corrigido estreitamento da união interna entre seleção estrita e semântica, sem mudar o contrato extrativo |
+| Revisão documental e Git | `git diff --check` aprovado; 115 destinos de links locais existentes nos seis documentos; exemplo JSON com seleção e offsets conferidos; os dois arquivos não rastreados revisados |
+
+Limitações: reconhecimento funcional restrito a esse prefixo; sem expansão geral de paráfrases, sinônimos ou flexões. A guarda ainda pode aceitar meras menções e não verifica finalidade, verdade, concordância ou contradição. A seleção segue ordem de recuperação, não maximiza quantidade/diversidade de fontes e não examina publicação dos omitidos. Até cinco resultados e 2.048 bytes de contexto no HTTP; se cada bloco individual for grande demais, haverá abstenção. API, ponte e frontend semânticos precisam da mesma versão ajustada, pois `selection` é obrigatório. Repetição operacional das três perguntas após o ajuste permanece pendente, sem nova inferência E5 ou acesso ao principal pelo agente. Git continua em `main`, HEAD `d5587f3bfc9fd21feb2853f71a86158cc7990595`, com o conjunto local da 7.10 para revisão; nenhum commit/push.
+
+## Etapa 7.10 — consulta semântica com evidências (12/12/2026)
+
+Registro histórico da implementação inicial; a política de orçamento integral descrita nesta seção foi substituída pelo ajuste acima. Os resultados de testes abaixo pertencem à rodada anterior.
+
+Implementada seleção separada para `mode: semantic` no `POST /api/v1/chat/answers`, com resultado `evidence`, `support: unverified`, `consistency: unchanged` e blocos literais individualmente referenciados. Reutiliza E5/pgvector, piso de 0,7 e guarda lexical atuais; admite UUIDs distintos sem presumir concordância. Identificadores explícitos/malformados continuam no seletor estrito. O modo `extractive`, inclusive sua regra de fonte única para perguntas naturais, e pedidos HTTP sem modo preservam seus comportamentos. [Arquitetura, contrato e limitações](CHAT.md#consulta-semântica-com-evidências--etapa-710).
+
+O montador anterior recorta sobreposições e pode omitir blocos; a integração escolhida usa seletor semântico próprio, compartilhando validação de proveniência e orquestração temporal. Conserva textos completos, UTF-16, UUID/geração/índice/intervalos, referências com textos iguais e sobreposições. O conjunto elegível inteiro precisa caber no orçamento serializado existente; qualquer estouro ou invalidação final retém todos os blocos. Não há resposta parcialmente validada, síntese ou chamada LLM. A interface oferece os dois modos, usa consulta semântica por padrão e diferencia evidências encontradas de resposta verificada. Não foi necessário ampliar infraestrutura ou alterar SQL.
+
+Informação fornecida pelo responsável: pergunta sobre Design System recusada mesmo após cadastrar uma definição, devido a múltiplas fontes. Não foi feita nova inspeção do corpus real; a correção e as regressões foram verificadas com fixtures isoladas. Nenhuma credencial ou arquivo de ambiente foi lido; PostgreSQL principal, migrações, índices, modelos e serviços preservados, sem reindexação, download, instalação, E2E com escrita, telemetria, commit ou push. `server/AGENTS.md` preservado.
+
+Arquivos alterados nesta etapa:
+
+- Servidor, em `server/src/answer-generation/`: novos `semantic-evidence.ts` e `semantic-evidence.spec.ts`; alterações em `extractive-answer.ts`, `rag-context.ts`, `rag-answer.service.ts`, `chat-http.contract.ts`, `chat.controller.ts` e `chat-extractive-integration.spec.ts`.
+- Ponte: `dev/local-bridge.ts`.
+- Cliente e estado: `src/lib/chat-contract.ts`, `src/lib/chat-client.ts` e `src/lib/chat-state.ts`.
+- Vue: `src/components/ChatView.vue`, `src/components/ChatAnswer.vue` e `src/components/ExtractiveEvidence.vue`.
+- Testes do consumidor: `tests/chat-fixtures.ts`, `tests/chat.test.ts` e `tests/local-bridge.test.ts`.
+- Documentação: `docs/CHAT.md`, `docs/ANSWER_GENERATION.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/ROADMAP.md` e este arquivo.
+
+Validações executadas nesta rodada, sem banco ou modelo real:
+
+| Comando / escopo | Resultado |
+| --- | --- |
+| `server/`: `npm.cmd test -- src/answer-generation/semantic-evidence.spec.ts src/answer-generation/extractive-answer.spec.ts src/answer-generation/rag-answer.service.spec.ts src/answer-generation/chat.controller.spec.ts src/answer-generation/chat-extractive-integration.spec.ts src/answer-generation/rag-context.spec.ts --maxWorkers=1 --reporter=dot` | Primeira rodada: 271 aprovados e quatro falhas em fixtures novas. Os quatro arquivos sem falhas somaram 237 testes aprovados |
+| `server/`: `npm.cmd test -- src/answer-generation/semantic-evidence.spec.ts src/answer-generation/chat-extractive-integration.spec.ts --maxWorkers=1 --reporter=dot` | Após corrigir as fixtures: **38/38** aprovados, dois arquivos |
+| `server/`: `npm.cmd test -- src/answer-generation/semantic-evidence.spec.ts --maxWorkers=1 --reporter=dot` | Após acrescentar caso com Ollama configurado: **20/20** aprovados. Total de **276 testes distintos** aprovados nos seis arquivos, em rodadas direcionadas, sem repetir o conjunto completo |
+| Raiz: `node --test tests/chat.test.ts tests/local-bridge.test.ts` | **101/101**, sem skips, incluindo SSR Vue e ponte autenticada com upstream sintético |
+| `npm.cmd run build` e `npm.cmd run lint`, nos dois pacotes | Aprovados; build Vue inclui `vue-tsc`. Aviso existente de SAX/`stream` no Vite preservado |
+| `server/`: `node_modules/.bin/tsc.cmd --noEmit --incremental false` | Aprovado, incluindo testes |
+| Revisão final de documentação e Git | `git diff --check` aprovado; 115 destinos de links locais existentes nos seis documentos; offsets UTF-16 do exemplo JSON conferidos; os dois arquivos novos não rastreados revisados |
+
+As falhas iniciais eram parametrização de arrays em `it.each` e retorno SQL simulado de verificação com campos de bloco em vez de somente UUID/geração. Corrigidas antes da conclusão. A cobertura inclui uma/múltiplas fontes com redações diferentes, textos iguais sem deduplicação por conteúdo, sobreposições, irrelevância/ausência, piso e limite exatos, integridade/literalidade UTF-16, orçamento integral, invalidação parcial retendo todo o conjunto, erro sanitizado, timeout/cancelamento durante verificação com admissão retida até drenar, AZUL-17/VERDE-23 e recusa de fallback generativo em HTTP/ponte/cliente. A ausência de chamadas LLM também foi verificada com Ollama configurado.
+
+Limitações: sem homologação operacional ou medição de precisão/recall no corpus real. A guarda lexical pode rejeitar paráfrases e aceitar meras menções; não verifica verdade, contradição, concordância nem cobertura integral da pergunta. Até cinco blocos recuperados e contexto HTTP de 2.048 bytes; múltiplos blocos completos/sobrepostos podem ultrapassar esse teto e resultar em abstenção. O snapshot final não impede alterações posteriores. Implementação e validação determinística concluídas; homologação real permanece pendente. Base Git: `d5587f3bfc9fd21feb2853f71a86158cc7990595`, alterações locais para revisão, sem commit ou push.
+
 ## Consolidação da Etapa 7.9 — 10/12/2026
 
 Removidos os componentes temporários de diagnóstico: logs de fase/decisão/carga E5, callbacks de captura lexical, observador de marcador, visualizador PowerShell e utilitário externo aposentado. Preservados os testes funcionais, inclusive decodificação pg, offsets UTF-16, erros sanitizados e guardas de inicialização E5; os testes exclusivos de instrumentação foram removidos ou adaptados. Nenhuma mudança da política lexical, do piso de similaridade, do veto de múltiplas fontes ou da arquitetura funcional.

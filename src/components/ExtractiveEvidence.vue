@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { abstentionMessages } from '../lib/chat-contract.ts'
-import type { ExtractiveAnswer, AbstainedAnswer } from '../lib/chat-contract.ts'
-const { answer } = defineProps<{ answer: ExtractiveAnswer | AbstainedAnswer }>()
+import type {
+  ExtractiveAnswer,
+  SemanticEvidence,
+  AbstainedAnswer,
+} from '../lib/chat-contract.ts'
+const { answer } = defineProps<{
+  answer: ExtractiveAnswer | SemanticEvidence | AbstainedAnswer
+}>()
 </script>
 
 <template>
@@ -15,6 +21,26 @@ const { answer } = defineProps<{ answer: ExtractiveAnswer | AbstainedAnswer }>()
       {{ abstentionMessages[answer.reason] }}
     </p>
     <template v-else>
+      <p v-if="answer.status === 'evidence'">
+        <strong>Evidências encontradas · resposta não verificada</strong>
+      </p>
+      <p v-if="answer.status === 'evidence'" class="evidence-notice">
+        Cada trecho é atribuído somente à sua fonte. Redações diferentes são
+        apresentadas separadamente; não foi verificada concordância, contradição
+        ou se os trechos respondem integralmente à pergunta.
+      </p>
+      <p
+        v-if="
+          answer.status === 'evidence' && answer.selection.omittedForBudget > 0
+        "
+        class="evidence-notice"
+        role="status"
+      >
+        Evidências parciais:
+        {{ answer.selection.omittedForBudget }} candidato(s) omitido(s) por
+        limite de contexto. A publicação dos candidatos omitidos não foi
+        conferida. Somente os trechos exibidos passaram pela conferência final.
+      </p>
       <p class="evidence-notice">
         Publicação das evidências conferida ao final da consulta. Elas podem
         mudar depois. Nenhuma resposta foi solicitada ao modelo.

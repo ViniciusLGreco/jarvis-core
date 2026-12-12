@@ -64,12 +64,18 @@ export type ExtractiveAnswer = {
   evidence: { reference: SourceReference; text: string }[]
   consistency: 'unchanged'
 }
+export type ChatMode = 'extractive' | 'semantic'
+export type SemanticEvidence = Omit<ExtractiveAnswer, 'status'> & {
+  status: 'evidence'
+  selection: { omittedForBudget: number }
+}
 export type AbstainedAnswer = {
   status: 'abstained'
   support: 'unverified'
   reason: keyof typeof abstentionMessages
 }
-export type ChatAnswer = LegacyChatAnswer | ExtractiveAnswer | AbstainedAnswer
+export type ChatAnswer =
+  LegacyChatAnswer | ExtractiveAnswer | SemanticEvidence | AbstainedAnswer
 export type LegacyChatAnswer =
   | { status: 'no_evidence'; references: AnswerReferences }
   | {
@@ -98,18 +104,22 @@ function validText(value: unknown, max: number): string {
 }
 export function parseChatQuestion(value: unknown): {
   question: string
-  mode?: 'extractive'
+  mode?: ChatMode
 } {
   const data = object(value)
   if (
     Object.keys(data).some((key) => !['question', 'mode'].includes(key)) ||
     !Object.hasOwn(data, 'question') ||
-    (Object.hasOwn(data, 'mode') && data.mode !== 'extractive')
+    (Object.hasOwn(data, 'mode') &&
+      data.mode !== 'extractive' &&
+      data.mode !== 'semantic')
   )
     throw new Error('INVALID_DATA')
   return {
     question: validText(data.question, MAX_QUESTION_LENGTH),
-    ...(data.mode === 'extractive' ? { mode: 'extractive' as const } : {}),
+    ...(data.mode === 'extractive' || data.mode === 'semantic'
+      ? { mode: data.mode }
+      : {}),
   }
 }
 function count(value: unknown): number {
@@ -154,21 +164,29 @@ function provided(value: unknown): ProvidedReference {
     throw new Error('INVALID_DATA')
   return { citationId: data.citationId, reference: reference(data.reference) }
 }
-export function parseChatAnswer(
-  value: unknown,
-  mode?: 'extractive',
-): ChatAnswer {
+export function parseChatAnswer(value: unknown, mode?: ChatMode): ChatAnswer {
   const data = object(value)
   if (
-    mode === 'extractive' &&
+    mode !== undefined &&
+    !(mode === 'semantic' && data.status === 'evidence') &&
     data.status !== 'extractive' &&
     data.status !== 'abstained'
   )
     throw new Error('INVALID_DATA')
-  if (data.status === 'extractive' || data.status === 'abstained') {
+  if (
+    data.status === 'extractive' ||
+    data.status === 'evidence' ||
+    data.status === 'abstained'
+  ) {
     const keys =
-      data.status === 'extractive'
-        ? ['status', 'support', 'evidence', 'consistency']
+      data.status !== 'abstained'
+        ? [
+            'status',
+            'support',
+            'evidence',
+            'consistency',
+            ...(data.status === 'evidence' ? ['selection'] : []),
+          ]
         : ['status', 'support', 'reason']
     if (
       Object.keys(data).some((key) => !keys.includes(key)) ||
@@ -199,8 +217,24 @@ export function parseChatAnswer(
       return { reference: ref, text }
     })
     if (!evidence.length) throw new Error('INVALID_DATA')
+    if (data.status === 'evidence') {
+      const selection = object(data.selection)
+      const omittedForBudget = count(selection.omittedForBudget)
+      if (
+        Object.keys(selection).some((key) => key !== 'omittedForBudget') ||
+        evidence.length + omittedForBudget > 20
+      )
+        throw new Error('INVALID_DATA')
+      return {
+        status: 'evidence',
+        support: 'unverified',
+        evidence,
+        consistency: 'unchanged',
+        selection: { omittedForBudget },
+      }
+    }
     return {
-      status: 'extractive',
+      status: data.status,
       support: 'unverified',
       evidence,
       consistency: 'unchanged',

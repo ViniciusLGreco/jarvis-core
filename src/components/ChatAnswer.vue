@@ -6,7 +6,11 @@ const { answer } = defineProps<{ answer: ChatAnswer }>()
 
 <template>
   <ExtractiveEvidence
-    v-if="answer.status === 'extractive' || answer.status === 'abstained'"
+    v-if="
+      answer.status === 'extractive' ||
+      answer.status === 'evidence' ||
+      answer.status === 'abstained'
+    "
     :answer="answer"
   />
   <div v-else class="chat-answer">

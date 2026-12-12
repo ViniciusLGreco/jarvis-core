@@ -144,6 +144,14 @@ A exigência de IDs no seletor impedia consultas documentais naturais, apesar da
 
 Separada a ativação: E5 configurado permite extração sem criar cliente/provedor LLM; Ollama permanece obrigatório para pedidos generativos, indisponíveis com o mesmo HTTP 503 se não configurado. Sem migração, nova consulta, dependência ou serviço. Testes determinísticos verificam rastreabilidade, abstenção e regressões; não homologam o corpus persistente nem qualidade semântica geral. [Critérios e limitações](CHAT.md#perguntas-naturais--etapa-79).
 
+## Consulta semântica com evidências — Etapa 7.10
+
+A recusa por fontes concorrentes da 7.9 não demonstra contradição e impede consultas documentais gerais. Escolhido acrescentar `mode: semantic` no POST existente e o estado `evidence`, mantendo omissão de modo e `extractive` compatíveis. Um seletor separado compartilha recuperação, guarda lexical, piso de 0,7, validação de proveniência e conferência final do RAG. Perguntas com IDs explícitos/malformados continuam no caminho estrito, sem fallback.
+
+O montador anterior remove sobreposições e pode omitir blocos. O seletor semântico usa blocos completos no mesmo orçamento serializado. Após a homologação relatada, substituída a recusa por excesso do conjunto pela seleção em ordem de recuperação dos blocos que couberem, mantendo cada referência. `selection.omittedForBudget` explicita omissões; somente fontes exibidas têm publicação conferida e qualquer invalidação entre elas retém toda a entrega. Se nenhum bloco couber, permanece `context_budget`. UUIDs distintos, textos iguais e sobreposições conservam referências independentes; não há versão vencedora ou concordância presumida.
+
+O ajuste lexical mínimo remove apenas o prefixo inicial `Para que serve` no modo semântico, antes da guarda anterior. Não amplia globalmente a lista de palavras descartadas nem aceita apenas parte dos termos do assunto. O modo extrativo permanece inalterado. O frontend oferece ambos os modos, com consulta semântica como padrão visual, indicação de seleção parcial e suporte factual sempre não verificado. Sem aumento do orçamento, redução do piso, dependência de Ollama, síntese, novos serviços, migrações ou reindexação. Validação determinística não aprova qualidade do corpus real. [Contrato e limitações](CHAT.md#consulta-semântica-com-evidências--etapa-710).
+
 ## Propostas ainda não implementadas
 
 - Integração e validação real do isolamento E2E na Etapa 3.11; os componentes da 3.11.4A foram implementados e testados por simulações, com CLI/bootstrap bloqueados. Consulte [E2E_ISOLATION.md](E2E_ISOLATION.md).

@@ -154,24 +154,41 @@ function terms(text: string): string[] {
     (match) => match[0],
   );
 }
-function selectNaturalEvidence(
-  prompt: RagPrompt,
+/** Keep explicit and malformed IDs on the strict path, including in semantic mode. */
+export function requiresStrictExtraction(question: string): boolean {
+  return identifiers(question).length > 0 || malformedIdentifier(question);
+}
+
+export function naturalEvidenceCandidates(
+  question: string,
   matches: readonly SemanticKnowledgeMatch[],
   minSimilarity: number,
-): Selection {
-  const anchors = [...new Set(terms(prompt.question.text))].filter(
+): SemanticKnowledgeMatch[] | undefined {
+  const anchors = [...new Set(terms(question))].filter(
     (term) => !questionWords.has(term),
   );
-  if (!anchors.length) return { reason: 'unsupported_question' };
-  // Reuse the existing floor only as an eligibility guard, never factual proof.
-  // Every informative term must occur in each complete retrieved block itself.
-  const candidates = matches.filter((row) => {
+  if (!anchors.length) return undefined;
+  return matches.filter((row) => {
     const words = new Set(terms(row.text));
     return (
       row.similarity >= minSimilarity &&
       anchors.every((term) => words.has(term))
     );
   });
+}
+function selectNaturalEvidence(
+  prompt: RagPrompt,
+  matches: readonly SemanticKnowledgeMatch[],
+  minSimilarity: number,
+): Selection {
+  // Reuse the existing floor only as an eligibility guard, never factual proof.
+  // Every informative term must occur in each complete retrieved block itself.
+  const candidates = naturalEvidenceCandidates(
+    prompt.question.text,
+    matches,
+    minSimilarity,
+  );
+  if (!candidates) return { reason: 'unsupported_question' };
   if (!candidates.length) return { reason: 'insufficient_evidence' };
   // Do not choose a winner by score/margin or reconcile concurrent accounts.
   if (new Set(candidates.map((row) => row.knowledgeSourceId)).size !== 1)

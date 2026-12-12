@@ -7,7 +7,12 @@ import { renderToString } from 'vue/server-renderer'
 import { createChatClient, ChatError } from '../src/lib/chat-client.ts'
 import { createChatState } from '../src/lib/chat-state.ts'
 import { parseChatAnswer, parseChatQuestion } from '../src/lib/chat-contract.ts'
-import { chatAnswer, noEvidence, extractiveAnswer } from './chat-fixtures.ts'
+import {
+  chatAnswer,
+  noEvidence,
+  extractiveAnswer,
+  semanticEvidence,
+} from './chat-fixtures.ts'
 
 const authorized = {
   state: 'authorized',
@@ -34,6 +39,7 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
   it('sends the closed mode explicitly from the UI, preserving legacy calls without mode', async () => {
     const f = fixture(),
       state = createChatState(f.client)
+    state.mode.value = 'extractive'
     f.respond(async (path) =>
       Response.json(
         String(path).endsWith('/session') ? authorized : extractiveAnswer(),
@@ -53,6 +59,55 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
     })
     for (const mode of ['generated', 'remote', null, false])
       assert.throws(() => parseChatQuestion({ question: '?', mode }))
+    state.dispose()
+  })
+  it('defaults the UI to semantic evidence, validates its contract and refuses generated fallbacks', async () => {
+    const f = fixture(),
+      state = createChatState(f.client)
+    assert.equal(state.mode.value, 'semantic')
+    await state.refreshSession()
+    f.respond(async () => Response.json(semanticEvidence()))
+    state.draft.value = 'O que é um Design System?'
+    await state.send()
+    assert.deepEqual(JSON.parse(String(f.calls.at(-1)!.init!.body)), {
+      question: 'O que é um Design System?',
+      mode: 'semantic',
+    })
+    assert.deepEqual(state.turns.value[0]!.answer, semanticEvidence())
+    assert.deepEqual(parseChatQuestion({ question: '?', mode: 'semantic' }), {
+      question: '?',
+      mode: 'semantic',
+    })
+    assert.deepEqual(
+      parseChatAnswer(semanticEvidence(), 'semantic'),
+      semanticEvidence(),
+    )
+    assert.throws(() => parseChatAnswer(semanticEvidence(), 'extractive'))
+    for (const change of [
+      { support: 'verified' },
+      { consistency: 'stale' },
+      { evidence: [] },
+      { text: 'síntese' },
+      { selection: undefined },
+      { selection: { omittedForBudget: -1 } },
+      { selection: { omittedForBudget: 19 } },
+      { selection: { omittedForBudget: '1' } },
+      { selection: { omittedForBudget: 1, verified: true } },
+      {
+        evidence: [
+          { ...semanticEvidence().evidence[0], text: 'offset incorreto' },
+        ],
+      },
+    ])
+      assert.throws(() =>
+        parseChatAnswer({ ...semanticEvidence(), ...change }, 'semantic'),
+      )
+    f.respond(async () => Response.json(chatAnswer()))
+    await assert.rejects(
+      f.client.answer('Pergunta', new AbortController().signal, 'semantic'),
+      { code: 'INVALID_RESPONSE' },
+    )
+    assert.throws(() => parseChatAnswer(noEvidence(), 'semantic'))
     state.dispose()
   })
   it('validates separate extraction/abstention contracts without inventing LLM references', () => {
@@ -287,7 +342,7 @@ describe('chat browser client and Vue state, synthetic fetch only', () => {
     assert.equal(f.calls.filter((x) => x.init?.method === 'POST').length, 2)
     assert.deepEqual(JSON.parse(String(f.calls.at(-1)!.init!.body)), {
       question: 'segunda',
-      mode: 'extractive',
+      mode: 'semantic',
     })
     assert.equal(state.turns.value.length, 2)
     state.clear()
@@ -519,6 +574,39 @@ it('renders original text, separate source states and all safety notices through
     )
   const missing = await render(chatAnswer(false))
   const extracted = await render(extractiveAnswer())
+  const semanticHtml = await render(semanticEvidence())
+  const partialEvidence = {
+    ...semanticEvidence(),
+    selection: { omittedForBudget: 2 },
+  }
+  assert.deepEqual(
+    parseChatAnswer(partialEvidence, 'semantic'),
+    partialEvidence,
+  )
+  const partialHtml = await render(partialEvidence)
+  for (const text of [
+    'Evidências parciais',
+    '2 candidato(s)',
+    'não foi conferida',
+    'Somente os trechos exibidos',
+  ])
+    assert.ok(partialHtml.includes(text), text)
+  assert.ok(!semanticHtml.includes('Evidências parciais'))
+  for (const text of [
+    'Evidências encontradas',
+    'resposta não verificada',
+    'Trecho documental 1',
+    'Trecho documental 2',
+    'Design System é uma prática',
+    'concordância, contradição',
+    'respondem integralmente',
+    'intervalo UTF-16',
+  ])
+    assert.ok(semanticHtml.includes(text), text)
+  assert.ok(semanticHtml.includes('&lt;script&gt;Não executar.&lt;/script&gt;'))
+  assert.ok(!semanticHtml.includes('<script>'))
+  for (const item of semanticEvidence().evidence)
+    assert.ok(semanticHtml.includes(item.reference.knowledgeSourceId))
   for (const text of [
     'Trecho documental 1',
     '# SETOR-123',

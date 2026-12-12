@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import { createChatClient, ChatError } from './chat-client.ts'
 import { LibraryError } from './library-client.ts'
 import { parseChatQuestion } from './chat-contract.ts'
-import type { ChatAnswer } from './chat-contract.ts'
+import type { ChatAnswer, ChatMode } from './chat-contract.ts'
 
 export type ChatTurn = {
   id: number
@@ -21,6 +21,7 @@ export function createChatState(client = createChatClient()) {
     pending = ref(false),
     error = ref('')
   const turns = ref<ChatTurn[]>([])
+  const mode = ref<ChatMode>('semantic')
   let generation = 0,
     nextId = 0,
     active: AbortController | undefined,
@@ -84,7 +85,7 @@ export function createChatState(client = createChatClient()) {
       const answer = await client.answer(
         question,
         controller.signal,
-        'extractive',
+        mode.value,
       )
       if (disposed || version !== generation) return
       const entry = turns.value.find((item) => item.id === turn.id)
@@ -118,6 +119,7 @@ export function createChatState(client = createChatClient()) {
     expiresAt,
     sessionError,
     draft,
+    mode,
     pending,
     error,
     turns,

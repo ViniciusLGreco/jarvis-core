@@ -62,6 +62,14 @@ function validateProvenance(matches: Match[]): void {
   }
 }
 
+/** Shared retrieval integrity boundary; no model, database or content deduplication. */
+export function validateRetrievedMatches(results: unknown): Match[] {
+  const matches = matchesSchema.safeParse(results);
+  if (!matches.success) throw new GenerationError('INVALID_CONTEXT');
+  validateProvenance(matches.data);
+  return matches.data;
+}
+
 /**
  * Pure consumer of KnowledgeRetrievalService.search results; no I/O or model.
  * Keeps retrieval order. Only accepted intervals count towards deduplication.

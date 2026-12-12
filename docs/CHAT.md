@@ -6,12 +6,12 @@ A avaliação das Etapas 7.7/7.8 reprovou a geração livre por mistura factual.
 
 ## HTTP e ativação
 
-`POST /api/v1/chat/answers` exige o Bearer de proprietário único do guard global. Aceita `{ "question": "…" }` para o caminho anterior e `{ "question": "…", "mode": "extractive" }` para o modo fechado. A pergunta continua não vazia, até 4.096 unidades UTF-16, sem controles binários ou substitutos Unicode isolados. Entradas inválidas recebem `400 / CHAT_INVALID_QUESTION`, sem ecoar dados. Não aceita outros modos, provedor, host, modelo, filtros, deadline ou parâmetros de inferência do navegador. A tela Conversa agora envia explicitamente `mode: extractive` em cada pergunta.
+`POST /api/v1/chat/answers` exige o Bearer de proprietário único do guard global. Aceita `{ "question": "…" }` para o caminho anterior, `{ "question": "…", "mode": "extractive" }` para o modo fechado e, na 7.10, `{ "question": "…", "mode": "semantic" }` para evidências de múltiplas fontes. A pergunta continua não vazia, até 4.096 unidades UTF-16, sem controles binários ou substitutos Unicode isolados. Entradas inválidas recebem `400 / CHAT_INVALID_QUESTION`, sem ecoar dados. Não aceita outros modos, provedor, host, modelo, filtros, deadline ou parâmetros de inferência do navegador. A tela Conversa envia explicitamente o modo escolhido; o padrão visual passa a ser `semantic`, com opção de extração estrita.
 
 O módulo é registrado no runtime e na composição E2E, com a recuperação singleton de `KnowledgeModule`. A composição E2E não recebe a configuração runtime de chat. Na 7.9, a ativação separa extração de geração; o endpoint permanece autenticado:
 
-- `KNOWLEDGE_E5_MODEL_DIRECTORY`: diretório absoluto dos artefatos E5 já instalados e verificados pelo adaptador. Necessário para ambos os caminhos; sem ele, `503 / CHAT_UNAVAILABLE`.
-- `CHAT_OLLAMA_MODEL`: necessário somente para pedidos sem `mode` (geração experimental). Identidade explícita com tag convencional, por exemplo `jarvis-qwen3:teste`; sem URL, registry, namespace, curinga ou seletores `:local`/`:cloud`. Ausente, o serviço não constrói cliente/provedor LLM, permite `mode: extractive` e responde `503 / CHAT_UNAVAILABLE` aos pedidos generativos antes de recuperar ou carregar E5. Configuração presente e inválida continua rejeitada.
+- `KNOWLEDGE_E5_MODEL_DIRECTORY`: diretório absoluto dos artefatos E5 já instalados e verificados pelo adaptador. Necessário para todos os caminhos; sem ele, `503 / CHAT_UNAVAILABLE`.
+- `CHAT_OLLAMA_MODEL`: necessário somente para pedidos sem `mode` (geração experimental). Identidade explícita com tag convencional, por exemplo `jarvis-qwen3:teste`; sem URL, registry, namespace, curinga ou seletores `:local`/`:cloud`. Ausente, o serviço não constrói cliente/provedor LLM, permite `mode: extractive` e `mode: semantic` e responde `503 / CHAT_UNAVAILABLE` aos pedidos generativos antes de recuperar ou carregar E5. Configuração presente e inválida continua rejeitada.
 
 Construir o serviço não carrega modelos nem consulta Ollama. Cada geração preserva preflight de versão autorizada (`0.40.19`/`0.40.21`), cloud efetivamente desabilitado, metadados/identidade exatos e loopback. O consumidor fixa `127.0.0.1:11434`, janela 2.048, teto de mensagens 4.096 bytes, saída até 256 tokens, contexto 2.048 bytes, limiar 0,7, cinco resultados e temperatura zero. `think`, `truncate` e `shift` continuam falsos, `keep_alive: 0`, sem ferramentas, downloads ou provedores remotos. Pergunta válida no HTTP ainda pode exceder o orçamento total do prompt e ser recusada pelo serviço.
 
@@ -62,11 +62,54 @@ C/D e as perguntas naturais passaram em fixtures, com adaptadores E5/SQL simulad
 
 O modo extrativo requer E5 e PostgreSQL, sem modelo ou daemon Ollama obrigatório. Não foi medida uma nova faixa de RAM; mantenha as guardas operacionais existentes. Nenhum serviço foi iniciado para validar esta entrega.
 
+## Consulta semântica com evidências — Etapa 7.10
+
+O responsável relatou que múltiplas fontes causavam `ambiguous_scope` mesmo após cadastrar uma definição de Design System. A restrição de fonte única é uma política do extrator 7.9, não demonstração de contradição. O modo `extractive` conserva integralmente essa política. A 7.10 acrescenta seleção separada em `semantic-evidence.ts`, reutilizando o mesmo recuperador E5/pgvector, admissão, conferência temporal e ciclo de vida do `RagAnswerService`; não há modelo, índice, serviço, SQL ou migração novos.
+
+O novo modo retorna blocos completos na ordem recuperada, desde que cada um alcance o piso existente de **0,7** e contenha todos os termos informativos da pergunta pela guarda lexical da 7.9. Após o relato de homologação real, há uma única adaptação de formulação, exclusiva do modo semântico: remover o prefixo inicial `Para que serve`, sem distinguir maiúsculas e tolerando espaços. Assim, “Para que serve um Design System?” exige `design` e `system`, sem exigir `serve` literalmente. O verbo não é descartado globalmente e todos os qualificadores restantes continuam obrigatórios; “Para que serve um Design System para senhas?” ainda exige `senhas`. Essa guarda não reconhece sinônimos/flexões em geral nem prova que o trecho responde à pergunta. Sem termos informativos: `unsupported_question`; sem candidatos: `insufficient_evidence`. UUIDs distintos são aceitos e redações diferentes são mostradas separadamente, sem presumir concordância ou detectar contradições. Os vetos lexicais de ambiguidade do extrator não se aplicam às perguntas gerais desse modo.
+
+Perguntas com identificadores explícitos ou grafias malformadas detectadas pela gramática anterior são encaminhadas ao seletor estrito, mesmo em `mode: semantic`; podem retornar `extractive` ou `abstained`. AZUL-17/VERDE-23 continuam exigindo cabeçalhos, início da fonte, cobertura de todos os IDs e ausência dos vetos anteriores. Não há fallback semântico para uma recusa por ID.
+
+Exemplo do novo HTTP 200:
+
+```json
+{
+  "status": "evidence",
+  "support": "unverified",
+  "consistency": "unchanged",
+  "selection": { "omittedForBudget": 1 },
+  "evidence": [{
+    "reference": {
+      "knowledgeSourceId": "10000000-0000-4000-8000-000000000001",
+      "generationId": "20000000-0000-4000-8000-000000000001",
+      "index": 1,
+      "startOffset": 40,
+      "endOffset": 66
+    },
+    "text": "Design System: padrões 😀."
+  }]
+}
+```
+
+Cada texto é copiado literalmente do bloco recuperado; os offsets UTF-16 são os originais, com fim exclusivo. A validação estrutural e de proveniência reutiliza a fronteira do contexto RAG: offsets/comprimento, Unicode, geração única por fonte e igualdade literal nas sobreposições. Não se juntam textos nem se eliminam referências por conteúdo igual, inclusive entre fontes distintas. Sobreposições permanecem completas e consomem orçamento, em vez de serem recortadas pelo montador generativo/extrativo. A garantia de literalidade parte do resultado de recuperação confiável; não há releitura independente do corpo original.
+
+O orçamento usa o mesmo envelope serializado de contexto em bytes UTF-8, com referências e escapes JSON. Apenas candidatos elegíveis ocupam esse orçamento no modo semântico. Na implementação inicial, o conjunto inteiro precisava caber em 2.048 bytes, causando `context_budget` mesmo com blocos utilizáveis. Após homologação, o seletor percorre os candidatos na ordem recuperada, inclui somente blocos completos que caibam e continua após uma omissão para permitir blocos menores posteriores. Não divide, encurta, concatena ou deduplica textos. Apenas se nenhum candidato elegível couber retorna `abstained / context_budget`. A API continua recuperando no máximo cinco resultados, sem aumentar orçamento ou reduzir piso; não há prova de completude do corpus.
+
+O novo campo obrigatório de resultados `evidence`, `selection.omittedForBudget`, conta somente candidatos elegíveis omitidos por orçamento. O valor é inteiro não negativo e sua soma com a quantidade exibida não pode ultrapassar vinte (limite interno de recuperação; HTTP continua em cinco). Um valor positivo aciona **“Evidências parciais”** na interface. Zero não significa corpus exaustivo nem resposta completa. Candidatos omitidos não têm texto/referências entregues e **não passam pela conferência final de publicação**; a interface explicita essa limitação. Este campo não é acrescentado às respostas extrativas ou generativas. Ponte e frontend precisam acompanhar a versão ajustada da API semântica; respostas sem esse campo são rejeitadas pelo novo consumidor semântico.
+
+Antes de entregar, todos os pares fonte/geração **selecionados para exibição** passam pela consulta final existente de publicação, fonte ativa, revisão/hash. Qualquer invalidação de um selecionado retém **todos os selecionados** (`abstained / stale_evidence`). Seleção parcial por orçamento não permite validação parcial do conjunto exibido. Não há retry, substituição de fonte ou nova busca. Falha de verificação permanece erro sanitizado; deadline total de 60 segundos, desconexão/cancelamento, exclusão mútua e drenagem são compartilhados com os caminhos anteriores. As fontes podem mudar após o snapshot final; `unchanged` não significa suporte factual verificado.
+
+HTTP, ponte e cliente rejeitam respostas generativas como fallback para ambos os modos explícitos. Pedidos `extractive` também rejeitam o novo estado `evidence`; omissão de `mode` mantém o comportamento HTTP anterior. A interface oferece os dois modos e renderiza cada bloco escapado com sua referência, sob **“Evidências encontradas · resposta não verificada”**. Não há síntese, consumo LLM inventado ou afirmação de resposta integral. A seleção semântica não chama o LLM nem seu preflight, mesmo se Ollama estiver configurado.
+
+Na homologação inicial relatada, definição de Design System foi recusada por orçamento, finalidade por insuficiência e senha de roteador corretamente sem evidência. O ajuste foi validado com fixtures e HTTP/Vue sintéticos, sem consultar corpus, scores, telemetria ou PostgreSQL principal pelo agente. Após o ajuste, o responsável informou a homologação real concluída: quatro evidências para “O que é um Design System?”, incluindo a nota cadastrada com referências preservadas, e quatro evidências pertinentes para “Para que serve um Design System?”. Ambas indicaram uma evidência omitida por orçamento. A pergunta pela senha do roteador manteve abstenção correta. O responsável considerou atendidos os critérios funcionais principais da 7.10; não houve repetição operacional nesta consolidação. [Aceite e registros históricos](PROJECT_STATUS.md).
+
+Permanecem **fragmentação dos trechos, relevância variável e ausência de síntese**, limitações observadas na homologação. Blocos completos da indexação podem apresentar conteúdo fragmentado e não constituem uma explicação contínua. A presença de termos e o score não garantem pertinência integral de cada trecho ou cobertura da pergunta. A etapa entrega evidências atribuídas para consulta individual, com suporte factual não verificado, sem produzir uma resposta sintetizada.
+
 ## Respostas e erros
 
 Falhas de recuperação/contexto/seleção permanecem erros sanitizados, sem conversão em abstenção. Falha na conferência final impede a entrega; fonte invalidada produz `stale_evidence`. A instrumentação e o visualizador temporários da investigação foram removidos na consolidação; não há marcador de ativação, captura lexical ou utilitário externo. [Resultados e limitações observados](PROJECT_STATUS.md#consolidação-da-etapa-79--10122026).
 
-A tabela e o contrato de referências abaixo descrevem o caminho anterior, sem `mode`. Os estados extrativos estão na seção própria acima. Respostas HTTP 200 projetam somente os campos públicos, sem identidade/configuração de provedor ou discriminante interno `purpose`:
+A tabela e o contrato de referências abaixo descrevem o caminho anterior, sem `mode`. Os estados extrativos e semânticos estão nas seções próprias acima. Respostas HTTP 200 projetam somente os campos públicos, sem identidade/configuração de provedor ou discriminante interno `purpose`:
 
 | Estado | Campos e apresentação |
 | --- | --- |
@@ -129,7 +172,7 @@ Para as verificações complementares, em rodada separada autorizada, reutilizar
 
 ## Operação cotidiana do MVP — Etapa 7.8
 
-Este procedimento é manual e não depende do Codex. Requer Node/dependências já instalados, Docker Desktop em modo Linux, PostgreSQL/pgvector previamente preparado e autorizado e artefatos E5 locais. Na 7.9, Ollama `0.40.21`/modelo `jarvis-qwen3:teste` são necessários somente para geração experimental; a tela usa extração. Para uso exclusivamente extrativo, dispense o passo 4 e as verificações/encerramento do daemon. Não baixa modelos, instala serviços ou aplica migrações.
+Este procedimento é manual e não depende do Codex. Requer Node/dependências já instalados, Docker Desktop em modo Linux, PostgreSQL/pgvector previamente preparado e autorizado e artefatos E5 locais. Ollama `0.40.21`/modelo `jarvis-qwen3:teste` são necessários somente para geração experimental; a tela oferece evidências semânticas e extração estrita. Para qualquer um desses dois modos documentais, dispense o passo 4 e as verificações/encerramento do daemon. Não baixa modelos, instala serviços ou aplica migrações.
 
 ### Antes de iniciar
 
@@ -149,7 +192,7 @@ $env:NODE_ENV = 'development'
 $env:PORT = '3000'
 $env:API_AUTH_TOKEN_FILE = Read-Host 'Caminho absoluto do token externo autorizado'
 $env:KNOWLEDGE_E5_MODEL_DIRECTORY = Read-Host 'Diretório absoluto do E5 local verificado'
-# Exclusivamente extrativo: remover apenas a variável do processo atual.
+# Modos documentais sem LLM: remover apenas a variável do processo atual.
 Remove-Item Env:CHAT_OLLAMA_MODEL -ErrorAction SilentlyContinue
 npm.cmd run start:dev
 ```

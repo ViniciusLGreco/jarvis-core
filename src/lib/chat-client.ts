@@ -5,7 +5,7 @@ import {
   parseChatAnswer,
   parseChatQuestion,
 } from './chat-contract.ts'
-import type { ChatErrorCode } from './chat-contract.ts'
+import type { ChatErrorCode, ChatMode } from './chat-contract.ts'
 
 export class ChatError extends Error {
   readonly code: ChatErrorCode | 'NETWORK' | 'INVALID_RESPONSE'
@@ -33,9 +33,9 @@ export function createChatClient(send: typeof fetch = fetch) {
       csrf = undefined
       authorization.clear()
     },
-    async answer(question: string, signal: AbortSignal, mode?: 'extractive') {
+    async answer(question: string, signal: AbortSignal, mode?: ChatMode) {
       if (!csrf) throw new LibraryError('LOCAL_SESSION_REQUIRED')
-      let body: { question: string; mode?: 'extractive' }
+      let body: { question: string; mode?: ChatMode }
       try {
         body = parseChatQuestion({
           question,

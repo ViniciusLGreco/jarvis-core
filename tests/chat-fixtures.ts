@@ -1,8 +1,29 @@
 import type {
   ExtractiveAnswer,
+  SemanticEvidence,
   LegacyChatAnswer,
   SourceReference,
 } from '../src/lib/chat-contract.ts'
+export function semanticEvidence(): SemanticEvidence {
+  return {
+    status: 'evidence',
+    selection: { omittedForBudget: 0 },
+    support: 'unverified',
+    consistency: 'unchanged',
+    evidence: [
+      'Design System: padrões 😀. <script>Não executar.</script>',
+      'Design System é uma prática de documentação.',
+    ].map((text, i) => ({
+      text,
+      reference: {
+        ...(i ? source2 : source1),
+        index: 1,
+        startOffset: 20,
+        endOffset: 20 + text.length,
+      },
+    })),
+  }
+}
 export function extractiveAnswer(): ExtractiveAnswer {
   const text = '# SETOR-123\nAção 😀. <script>Não executar.</script>'
   return {

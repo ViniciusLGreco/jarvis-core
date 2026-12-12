@@ -314,7 +314,7 @@ export function createLocalBridge(options: BridgeOptions) {
         throw new BridgeError(405, 'METHOD_NOT_ALLOWED')
       let backendPath = chatPath ? '/api/v1/chat/answers' : '/api/v1/knowledge',
         body: string | undefined
-      let chatMode: 'extractive' | undefined
+      let chatMode: 'extractive' | 'semantic' | undefined
       if (request.method === 'POST') {
         if (url.search) throw new BridgeError(400, 'INVALID_INPUT')
         if (

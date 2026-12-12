@@ -18,7 +18,12 @@ import type { ResolvedConfig } from 'vite'
 import { record, list, input } from './support.ts'
 import { readImportFile, importPayload } from '../src/lib/file-import.ts'
 import { chatErrorStatuses } from '../src/lib/chat-contract.ts'
-import { chatAnswer, noEvidence, extractiveAnswer } from './chat-fixtures.ts'
+import {
+  chatAnswer,
+  noEvidence,
+  extractiveAnswer,
+  semanticEvidence,
+} from './chat-fixtures.ts'
 
 async function fixture(t: TestContext, secure = false) {
   let time = Date.now()
@@ -141,6 +146,51 @@ async function fixture(t: TestContext, secure = false) {
 }
 
 describe('chat through the existing authenticated bridge', () => {
+  it('forwards explicit semantic mode with session and CSRF, preserves references and blocks generated fallback', async (t) => {
+    const f = await fixture(t),
+      body = JSON.stringify({
+        question: 'O que é um Design System?',
+        mode: 'semantic',
+      })
+    assert.equal(
+      (await f.call('POST', '/__local/chat/answers', body)).status,
+      401,
+    )
+    const auth = await f.authorize()
+    assert.equal(
+      (await f.call('POST', '/__local/chat/answers', body)).status,
+      403,
+    )
+    for (const value of [
+      semanticEvidence(),
+      { ...semanticEvidence(), selection: { omittedForBudget: 2 } },
+      extractiveAnswer(),
+      { status: 'abstained', support: 'unverified', reason: 'stale_evidence' },
+    ]) {
+      f.respond(async () => Response.json(value))
+      const result = await f.call('POST', '/__local/chat/answers', body, {
+        'X-Jarvis-CSRF': auth.csrf,
+      })
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.body, value)
+      assert.deepEqual(
+        JSON.parse(String(f.calls.at(-1)!.init!.body)),
+        JSON.parse(body),
+      )
+      assert.ok(!result.text.includes(f.token))
+    }
+    for (const value of [
+      chatAnswer(),
+      { ...semanticEvidence(), consistency: 'stale' },
+    ]) {
+      f.respond(async () => Response.json(value))
+      const result = await f.call('POST', '/__local/chat/answers', body, {
+        'X-Jarvis-CSRF': auth.csrf,
+      })
+      assert.equal(result.status, 502)
+      assert.ok(!result.text.includes('Design System'))
+    }
+  })
   it('authenticates extraction and forwards only its explicit mode, preserving both new response states', async (t) => {
     const f = await fixture(t)
     const body = JSON.stringify({ question: 'SETOR-123?', mode: 'extractive' })
