@@ -1,6 +1,6 @@
 # Jarvis Core
 
-Cérebro digital inteligente pessoal para centralizar conhecimentos, documentos, memórias, preferências, decisões e aprendizados. O objetivo é oferecer recuperação contextual, conversas fundamentadas em fontes e execução autorizada de tarefas, por etapas.
+Assistente pessoal de conhecimento em desenvolvimento. O projeto organiza documentos em uma biblioteca local e oferece consulta experimental com recuperação de fontes (RAG). A documentação técnica registra os testes, o que já foi verificado e os limites do chat.
 
 ## Estado atual
 
